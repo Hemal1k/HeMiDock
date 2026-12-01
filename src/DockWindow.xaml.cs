@@ -80,6 +80,8 @@ public sealed partial class DockWindow : Window, IPanelWindow
     {
         InitializeComponent();
         _status = new StatusParts(StatusButton);                        // the status icons, the same as on the top bar
+        ClockRow.Children.Insert(0, _status.ClockMoon);                 // Do not disturb: the moon left of the time and date
+        _status.ClockShown = () => ClockButton.Visibility == Visibility.Visible;
         _hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
         _mon = monitor;
         _main = main;
@@ -282,6 +284,10 @@ public sealed partial class DockWindow : Window, IPanelWindow
         // the time centred above the date (Do not disturb shows among the status icons, not at the clock)
         ClockStack.HorizontalAlignment = HorizontalAlignment.Center;
         TimeText.HorizontalAlignment = DateText.HorizontalAlignment = TimeLine.HorizontalAlignment = HorizontalAlignment.Center;
+        // the moon of Do not disturb as big as the status icons, left of the clock (at a side edge above it)
+        ClockRow.Orientation = Vertical ? Orientation.Vertical : Orientation.Horizontal;
+        _status.ClockMoon.Width = _status.ClockMoon.Height = Math.Max(12, S.StatusIconSize);
+        _status.ClockMoon.Margin = Vertical ? new Thickness(0, 0, 0, 4) : new Thickness(0, 0, 10, 0);
         TimeText.FontSize = S.ClockFontSize;
         DateText.FontSize = S.DateFontSize;
         UsbGlyph.FontSize = S.StatusIconSize;                           // the status icons size themselves (StatusParts)

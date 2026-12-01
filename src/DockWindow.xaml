@@ -48,8 +48,8 @@
             <Button x:Name="StatusButton" Style="{StaticResource DockButton}" Padding="8,6" Click="Status_Click" />
 
             <Button x:Name="ClockButton" Style="{StaticResource DockButton}" Padding="8,2" Click="Clock_Click" RightTapped="Clock_RightTapped">
-                <!-- the number of new notifications beside the clock (not over it) -->
-                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <!-- Do not disturb (StatusParts.ClockMoon) left of the time and date; the number of new notifications beside the clock (not over it) -->
+                <StackPanel x:Name="ClockRow" Orientation="Horizontal" VerticalAlignment="Center">
                     <StackPanel x:Name="ClockStack" VerticalAlignment="Center">
                         <!-- the time centred above the date (Do not disturb shows among the status icons) -->
                         <StackPanel x:Name="TimeLine" Orientation="Horizontal" HorizontalAlignment="Center">

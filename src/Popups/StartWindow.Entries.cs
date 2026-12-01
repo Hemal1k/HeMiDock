@@ -318,16 +318,17 @@ sealed partial class StartWindow
             if (StartPins.GroupOf(en.Key) != null) Add(L.T("Remove from group"), () => StartPins.RemoveFromGroup(en.Key));
             if (App.Dock?.IsPinned(en.PinKey) == true) Add(L.T("Unpin from taskbar"), () => App.Dock?.Unpin(en.PinKey));
             else Add(L.T("Pin to taskbar"), () => App.Dock?.Pin(en.PinKey));
-            // like the Start menu of Windows: a Store app asks in the menu and is removed, a program runs its own uninstaller
+            // like the Start menu of Windows: a Store app is removed after a question, a program runs its own uninstaller
             menu.Items.Add(new MenuFlyoutSeparator());
             if (AppUninstall.IsRemovablePackage(en.Key))
-            {
-                var sure = new MenuFlyoutSubItem { Text = L.T("Uninstall") };
-                var yes = new MenuFlyoutItem { Text = L.T("Uninstall {0}", en.Name) };
-                yes.Click += (_, _) => { CloseNow(); _ = AppUninstall.RemovePackageAsync(en.Key, en.Name); };
-                sure.Items.Add(yes);
-                menu.Items.Add(sure);
-            }
+                Add(L.T("Uninstall"), async () =>
+                {
+                    bool yes = await Dialogs.Confirm(this, L.T("Uninstall {0}", en.Name),
+                        L.T("This app and its data will be removed from this PC."), L.T("Uninstall"));
+                    if (!yes) return;
+                    CloseNow();
+                    _ = AppUninstall.RemovePackageAsync(en.Key, en.Name);
+                });
             else if (en.ExePath != null || AppShell.IsShellKey(en.Key) || en.Key.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
                 Add(L.T("Uninstall"), () => { CloseNow(); AppUninstall.RunUninstaller(en.LocationPath is { } at && File.Exists(at) ? at : en.ExePath); });
         }

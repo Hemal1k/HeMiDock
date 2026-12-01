@@ -194,14 +194,26 @@ sealed class StatusParts
     readonly bool _topBar;
 
     /// <summary>
-    /// Do not disturb at the clock: a small moon beside the time (the bar puts it into its clock) instead of the big one
+    /// Do not disturb at the clock: the moon left of the time and date (the bar puts it into its clock) instead of the one
     /// among the status icons – that one only while the clock is not shown (<see cref="ClockShown"/>).
     /// </summary>
-    public FontIcon ClockMoon { get; } = new()
+    public Viewbox ClockMoon { get; } = new()
     {
-        Glyph = "", FontSize = 10, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center,
-        Margin = new Thickness(0, 0, 4, 0), Visibility = Visibility.Collapsed
+        Width = 14, Height = 14, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center,
+        Margin = new Thickness(0, 0, 4, 0), Visibility = Visibility.Collapsed, Child = MoonDrawing()
     };
+
+    /// <summary>The moon of Do not disturb on a 16 × 16 canvas: an outlined crescent like the other status icons (the user's choice).</summary>
+    static Canvas MoonDrawing()
+    {
+        var canvas = new Canvas { Width = 16, Height = 16 };
+        canvas.Children.Add(new Microsoft.UI.Xaml.Shapes.Path
+        {
+            Data = (Geometry)Microsoft.UI.Xaml.Markup.XamlBindingHelper.ConvertValue(typeof(Geometry), "M9.3,1.6 A6.5,6.5 0 1 0 14.6,10.9 A5.3,5.3 0 0 1 9.3,1.6 Z"),
+            Stroke = ThemeBrush.Get("TextFillColorPrimaryBrush"), StrokeThickness = 1.3, StrokeLineJoin = PenLineJoin.Round
+        });
+        return canvas;
+    }
 
     /// <summary>Is the clock of the bar shown (then Do not disturb is the moon at it).</summary>
     public Func<bool> ClockShown { get; set; }
@@ -211,7 +223,8 @@ sealed class StatusParts
     /// <summary>The moon of Do not disturb at the clock or among the icons (also when the clock is shown or hidden).</summary>
     public void ShowDnd()
     {
-        bool on = S.ShowStatusSigns && _dndOn, atClock = on && ClockShown?.Invoke() == true;
+        bool on = S.ShowStatusSigns && _dndOn;
+        bool atClock = on && ClockShown?.Invoke() == true;
         _dnd.Visibility = V(on && !atClock);
         ClockMoon.Visibility = V(atClock);
     }

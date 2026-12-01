@@ -7,12 +7,16 @@ namespace HeMiDock;
 /// <summary>Settings folder (%AppData%\HeMiDock).</summary>
 static class AppPaths
 {
-    public static string Folder { get; } = DataFolder.Resolve();
+    /// <summary>%AppData%\HeMi\HeMiDock: the app itself (installed for this user), Config and Logs.</summary>
+    public static string Base { get; } = DataFolder.Resolve();
+
+    /// <summary>The settings and everything the dock keeps (pinned, workspaces, backups…): Base\Config (since 1.15.0).</summary>
+    public static string Folder { get; } = DataFolder.Config(Base);
 
     public static string Of(string fileName) => Path.Combine(Folder, fileName);
 
     /// <summary>Log files (only in debug mode, see <see cref="Diag"/>).</summary>
-    public static string Logs => Path.Combine(Folder, "Logs");
+    public static string Logs => Path.Combine(Base, "Logs");
 }
 
 /// <summary>Author, version and build of the app (Settings → About).</summary>

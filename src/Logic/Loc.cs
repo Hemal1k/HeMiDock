@@ -265,6 +265,7 @@ static class L
         ["Reset to defaults"] = "Obnovit výchozí",
         ["Uninstall"] = "Odinstalovat",
         ["Uninstall {0}"] = "Odinstalovat {0}",
+        ["This app and its data will be removed from this PC."] = "Aplikace a její data budou z tohoto počítače odebrány.",
         ["All settings of HeMiDock go back to how they were after installing. Pinned apps stay."] = "Všechna nastavení HeMiDocku se vrátí do stavu po instalaci. Připnuté aplikace zůstanou.",
         ["Reset"] = "Obnovit",
         ["Dock"] = "Dok",

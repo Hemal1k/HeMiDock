@@ -27,15 +27,49 @@ static class DataFolder
                 }
                 catch { return old; }
             }
-        FixPaths(folder, olds);
+        FixPaths(folder, olds.Select(o => (o, folder)).ToList());
         return folder;
+    }
+
+    /// <summary>
+    /// The folder Config in the data folder (since 1.15.0, the user's wish: the app and its settings apart). What older
+    /// versions kept in the data folder itself is moved into it once – everything but the files of the app, Assets and
+    /// Logs – and the full paths in the settings pointing to the moved things are fixed.
+    /// </summary>
+    public static string Config(string folder)
+    {
+        string config = Path.Combine(folder, "Config");
+        try
+        {
+            Directory.CreateDirectory(config);
+            var moved = new List<(string From, string To)>();
+            foreach (var file in Directory.GetFiles(folder))
+            {
+                string name = Path.GetFileName(file), ext = Path.GetExtension(name).ToLowerInvariant();
+                if (ext is ".dll" or ".exe" or ".pdb" or ".pri" || name.StartsWith("HeMiDock.", StringComparison.OrdinalIgnoreCase)
+                    || name.StartsWith("unins", StringComparison.OrdinalIgnoreCase)) continue;
+                string to = Path.Combine(config, name);
+                if (File.Exists(to)) continue;
+                try { File.Move(file, to); moved.Add((file, to)); } catch { }
+            }
+            foreach (var dir in Directory.GetDirectories(folder))
+            {
+                string name = Path.GetFileName(dir), to = Path.Combine(config, name);
+                if (name is "Assets" or "Logs" or "Config" || Directory.Exists(to)) continue;
+                if (Directory.EnumerateFiles(dir, "*.dll").Any() || Directory.EnumerateFiles(dir, "*.mui").Any()) continue;   // the app's
+                try { Directory.Move(dir, to); moved.Add((dir, to)); } catch { }
+            }
+            if (moved.Count > 0) FixPaths(config, moved);
+        }
+        catch { }
+        return config;
     }
 
     /// <summary>
     /// The settings hold full paths into the data folder (the shortcuts of the dock in Pinned, own icons …): after the move
     /// they point to the new place (checked at every start – a few small files).
     /// </summary>
-    static void FixPaths(string folder, string[] olds)
+    static void FixPaths(string folder, List<(string From, string To)> olds)
     {
         try
         {
@@ -43,11 +77,13 @@ static class DataFolder
             foreach (var file in Directory.GetFiles(folder, "*.json"))
             {
                 string text = File.ReadAllText(file), fixedText = text;
-                foreach (var old in olds)
+                foreach (var (from, to) in olds)
                 {
+                    // a folder with its separator (HeMiDock is not HeMiDock.WinUI), a file as it is
+                    string sep = Directory.Exists(to) ? @"\" : "", old = from + sep, now = to + sep;
                     // as JSON writes it (\\) and as it is
-                    fixedText = fixedText.Replace(old.Replace(@"\", @"\\") + @"\\", folder.Replace(@"\", @"\\") + @"\\", StringComparison.OrdinalIgnoreCase)
-                                         .Replace(old + @"\", folder + @"\", StringComparison.OrdinalIgnoreCase);
+                    fixedText = fixedText.Replace(old.Replace(@"\", @"\\"), now.Replace(@"\", @"\\"), StringComparison.OrdinalIgnoreCase)
+                                         .Replace(old, now, StringComparison.OrdinalIgnoreCase);
                 }
                 if (fixedText != text) File.WriteAllText(file, fixedText);
             }

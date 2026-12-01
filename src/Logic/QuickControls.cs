@@ -24,6 +24,8 @@ sealed class QuickControl
     public Func<double, Task> Set { get; init; }
     /// <summary>The items of a choice.</summary>
     public Func<List<string>> Options { get; init; }
+    /// <summary>Icons of the options (Choice): only they show when the names do not fit.</summary>
+    public string[] OptionGlyphs { get; init; }
     public Action Run { get; init; }
     /// <summary>An action that needs a second Enter (Restart, Shut down).</summary>
     public bool Confirm { get; init; }
@@ -79,7 +81,7 @@ static class QuickControls
         yield return new() { Id = "saver", Name = "Battery saver", Glyph = "", Type = ControlType.Toggle, Keywords = "battery saver|energy saver|battery|uspora baterie|uspora energie|baterie",
             Get = () => Value(() => Bool(BatterySaver.IsOn)), Set = v => Do(() => BatterySaver.Set(v > 0.5)) };
         yield return new() { Id = "power", Name = "Power mode", Glyph = "", Type = ControlType.Choice, Keywords = "power mode|performance|efficiency|balanced|rezim napajeni|napajeni|vykon|usporny|vyvazeny",
-            Options = () => new() { L.T("Best power efficiency"), L.T("Balanced"), L.T("Best performance") },
+            Options = () => new() { L.T("Best power efficiency"), L.T("Balanced"), L.T("Best performance") }, OptionGlyphs = new[] { "", "", "" },
             Get = () => Value(() => PowerMode.Current is Guid g && Array.IndexOf(PowerModes, g) is int i && i >= 0 ? i : null),
             Set = v => Do(() => PowerMode.Set(PowerModes[Math.Clamp((int)v, 0, 2)])) };
         yield return new() { Id = "output", Name = "Sound output", Glyph = "", Type = ControlType.Choice, Keywords = "sound output|output|speakers|headphones|audio device|zvukovy vystup|vystup|reproduktory|sluchatka|zvukove zarizeni",

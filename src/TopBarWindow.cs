@@ -306,7 +306,7 @@ sealed class TopBarWindow : Window, IPanelWindow
         _date.Visibility = V(S.ShowDate);
         _desktop.Visibility = V(S.ShowDesktopButton);
         _time.FontSize = Math.Max(12, S.ClockFontSize + 1.5);
-        _status.ClockMoon.FontSize = Math.Max(9, Math.Round(_time.FontSize * 0.75));
+        _status.ClockMoon.Width = _status.ClockMoon.Height = Math.Max(11, Math.Round(_time.FontSize * 0.95));
         _date.FontSize = Math.Max(11, S.DateFontSize + 1);
         foreach (var (id, el) in _parts.Where(p => p.Id.StartsWith("w:"))) el.Visibility = V(QuickLayout.OnBar(id[2..]));
         _line.Visibility = V(S.DockOutline || S.LowGraphics);          // a line along the lower edge (with the outline)

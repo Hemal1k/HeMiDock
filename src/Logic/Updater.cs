@@ -288,9 +288,11 @@ static class HeMiLauncher
     {
         get
         {
-            string roaming = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "HeMi", "HeMiLauncher", "updates.txt");
+            // HeMi Launcher 1.8.0+: in its Config folder; 1.7: %AppData%\HeMi\HeMiLauncher; older: %LocalAppData%
+            string launcher = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "HeMi", "HeMiLauncher");
+            string config = Path.Combine(launcher, "Config", "updates.txt"), roaming = Path.Combine(launcher, "updates.txt");
             string local = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HeMi", "HeMiLauncher", "updates.txt");
-            return File.Exists(roaming) || !File.Exists(local) ? roaming : local;
+            return new[] { config, roaming, local }.FirstOrDefault(File.Exists) ?? config;
         }
     }
 

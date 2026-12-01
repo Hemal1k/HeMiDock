@@ -450,7 +450,7 @@ sealed partial class DockWindow
             }, ""));
             if (entry.Pin.IconPath != null) menu.Items.Add(Item(L.T("Original icon"), () => EditPins(_ => entry.Pin.IconPath = null), ""));
         }
-        if (entry.Pin != null) menu.Items.Add(Item(L.T("Unpin from taskbar"), () => EditPins(p => p.Remove(entry.Pin))));
+        if (entry.Pin != null) menu.Items.Add(Item(L.T("Unpin from taskbar"), () => EditPins(p => p.Remove(entry.Pin)), ""));
         else if (entry.ExePath != null) menu.Items.Add(Item(L.T("Pin to taskbar"), () => Pin(entry.ExePath), ""));
         if (entry.IsRunning)
         {

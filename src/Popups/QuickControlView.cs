@@ -70,13 +70,19 @@ static class QuickControlView
                 // the options share the width the name leaves: long names of devices end with "…" instead of running over
                 // the name and out of the row (a StackPanel did not shrink them)
                 var row = new Grid { ColumnSpacing = 4, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right, Tag = -1 };
+                var labels = new List<TextBlock>();
                 for (int i = 0; i < options.Count; i++)
                 {
                     int index = i;
                     row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MaxWidth = 170 });
+                    var label = new TextBlock { Text = options[i], TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+                    labels.Add(label);
+                    string glyph = c.OptionGlyphs is { } gs && i < gs.Length ? gs[i] : null;
                     var b = new Button
                     {
-                        Content = new TextBlock { Text = options[i], TextTrimming = TextTrimming.CharacterEllipsis }, Padding = new Thickness(10, 4, 10, 4),
+                        Content = glyph == null ? label : new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, HorizontalAlignment = HorizontalAlignment.Center,
+                            Children = { new FontIcon { Glyph = glyph, FontSize = 14 }, label } },
+                        Padding = new Thickness(10, 4, 10, 4),
                         HorizontalAlignment = HorizontalAlignment.Stretch, CornerRadius = new CornerRadius(6), IsEnabled = false
                     };
                     ToolTipService.SetToolTip(b, options[i]);
@@ -85,6 +91,19 @@ static class QuickControlView
                     row.Children.Add(b);
                 }
                 right = row;
+                if (c.OptionGlyphs != null)
+                {
+                    // the names do not fit (the user's wish, 2026-12): only the icons, the names stay in the tooltips
+                    double need = 0;                                           // measured once, while the names still show
+                    grid.SizeChanged += (_, _) =>
+                    {
+                        if (need == 0)
+                            foreach (var l in labels) { l.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity)); need += 20 + 14 + 6 + l.DesiredSize.Width + 4; }
+                        double free = grid.ActualWidth - icon.ActualWidth - texts.ActualWidth - 2 * grid.ColumnSpacing;
+                        var show = need <= free ? Visibility.Visible : Visibility.Collapsed;
+                        foreach (var l in labels) l.Visibility = show;
+                    };
+                }
                 grid.ColumnDefinitions[1].Width = GridLength.Auto;             // the name whole, the options in the rest
                 grid.ColumnDefinitions[2].Width = new GridLength(1, GridUnitType.Star);
                 c.Widget = row;
