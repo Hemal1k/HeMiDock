@@ -10,7 +10,7 @@ namespace HeMiDock;
 sealed record StatusSnapshot(
     List<string> Mic, List<string> Cam, List<string> Place, bool Dnd, string Vpn, bool MicMuted, IntPtr[] Layouts, IntPtr Layout, int Removable,
     (string Glyph, bool Connected, string Tip, bool Both) Net, (float Level, bool Mute, string Name)? Audio,
-    (int Percent, bool Plugged, bool Charging, bool Saver, int SecondsLeft)? Battery, bool UpdateRestart, bool Security);
+    (int Percent, bool Plugged, bool Charging, bool Saver, int SecondsLeft)? Battery, bool MaximumPerformance, bool UpdateRestart, bool Security);
 
 /// <summary>
 /// The state of the status icons, read in the background: it took 65 ms on the thread of the interface every few seconds
@@ -42,7 +42,7 @@ static class StatusData
             Dnd.IsOn, Vpn.Active(), AudioControl.MicNow() is { Mute: true },
             InputLanguage.Layouts(), InputLanguage.Current,
             s.ShowRemovable ? RemovableDrives.Now().Count : 0,
-            StatusInfo.Network(), AudioControl.Now(), StatusInfo.Battery(), s.ShowStatusSigns && SystemPower.UpdatePending,
+            StatusInfo.Network(), AudioControl.Now(), StatusInfo.Battery(), SystemPower.MaximumPerformance, s.ShowStatusSigns && SystemPower.UpdatePending,
             s.ShowSecurity && SecurityStatus.Refresh());
     }
 }
@@ -177,6 +177,8 @@ sealed class StatusParts
     readonly FontIcon _netCable = new() { Glyph = "", HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Visibility = Visibility.Collapsed };
     Grid _netBox;
     readonly BatteryIcon _bat = new();
+    readonly Path _powerSaver = PowerIcon("M13.8,2.2 C7.2,1.6 2.1,4.7 2.1,9.2 C2.1,12.1 4.3,14 7.1,14 C11.5,14 14.2,9.4 13.8,2.2 Z M3.4,12.8 C5.8,10.1 8.4,7.7 12.1,4.3");
+    readonly Path _powerPerformance = PowerIcon("M2,12 A6,6 0 1 1 14,12 M8,8 L11.5,4.5 M3,12 H13");
     readonly TextBlock _weatherText = Text(), _volText = Text(), _batText = Text();
     readonly Grid _btIcon = new() { VerticalAlignment = VerticalAlignment.Center };
     readonly Line _btOff;
@@ -254,6 +256,14 @@ sealed class StatusParts
     static DockSettings S => DockSettings.Current;
 
     static FontIcon Glyph(string g) => new() { Glyph = g, FontSize = 15, VerticalAlignment = VerticalAlignment.Center };
+    static Path PowerIcon(string geometry) => new()
+    {
+        Data = (Geometry)Microsoft.UI.Xaml.Markup.XamlBindingHelper.ConvertValue(typeof(Geometry), geometry),
+        Width = 16, Height = 16, Stretch = Stretch.Uniform, Stroke = ThemeBrush.Get("TextFillColorPrimaryBrush"),
+        StrokeThickness = 1.35, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
+        StrokeLineJoin = PenLineJoin.Round, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed,
+        IsHitTestVisible = false
+    };
     // cut to the height of the letters (as the keyboard language): with the room of the line the numbers sat higher than the icons
     static TextBlock Text() => new() { FontSize = 12, VerticalAlignment = VerticalAlignment.Center, TextLineBounds = TextLineBounds.Tight };
 
@@ -293,7 +303,7 @@ sealed class StatusParts
         _appUpdate.Children.Add(_appUpdateIcon);
         _appUpdate.Tapped += (_, e) => { e.Handled = true; AppUpdateMenu(_appUpdate); };
         _appUpdate.RightTapped += (_, e) => { e.Handled = true; AppUpdateMenu(_appUpdate); };
-        foreach (var e in new UIElement[] { _appUpdate, _updateIcon, _security, _privacy, _place, _dnd, _vpn, _micMute, _weather, _weatherText, _netBox, _btPanel, _volPanel, _batPanel }) _icons.Children.Add(e);
+        foreach (var e in new UIElement[] { _appUpdate, _updateIcon, _security, _privacy, _place, _dnd, _vpn, _micMute, _weather, _weatherText, _netBox, _btPanel, _volPanel, _powerSaver, _powerPerformance, _batPanel }) _icons.Children.Add(e);
         if (host != null) { Button = host; host.Content = _icons; }      // the dock: its own button (its place, click and wheel)
         else
         {
@@ -489,6 +499,13 @@ sealed class StatusParts
         _bt.FontSize = Math.Round(S.StatusIconSize * 1.1);
         _vol.FontSize = Math.Round(S.StatusIconSize * 1.1);
         _bat.Size = S.StatusIconSize + 1;
+        _powerSaver.Width = _powerSaver.Height = _powerPerformance.Width = _powerPerformance.Height = S.StatusIconSize;
+        bool saving = d.Battery is { Saver: true };
+        bool performance = !saving && d.MaximumPerformance;
+        _powerSaver.Visibility = V(saving);
+        _powerPerformance.Visibility = V(performance);
+        if (saving) ToolTipService.SetToolTip(_powerSaver, L.T("Battery saver"));
+        if (performance) ToolTipService.SetToolTip(_powerPerformance, L.T("Best performance"));
         _btOff.Width = _btOff.Height = Math.Round(S.StatusIconSize * 0.85);   // as big as the icon, not the whole bar
         var (mic, cam) = (d.Mic, d.Cam);
         _privacy.Visibility = V(mic.Count + cam.Count > 0);
