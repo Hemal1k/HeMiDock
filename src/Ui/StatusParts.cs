@@ -108,9 +108,8 @@ static class BluetoothWatch
     static long _checkedAt;
 
     /// <summary>
-    /// With the reading of the status icons (every 5 seconds): the connected devices listed again, so a device connected or
-    /// disconnected shows within 5 seconds; once for the dock and the top bar together (they read at the same moment). The
-    /// radio switched on or off comes at once by its own event.
+    /// With the reading of the status icons (about every 2 seconds): the connected devices are listed again, so a device
+    /// connected or disconnected is reflected promptly; once for the dock and the top bar together. A radio switch is immediate.
     /// </summary>
     public static Task RecheckAsync()
     {
