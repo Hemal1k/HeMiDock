@@ -10,7 +10,7 @@ namespace HeMiDock;
 sealed record StatusSnapshot(
     List<string> Mic, List<string> Cam, List<string> Place, bool Dnd, string Vpn, bool MicMuted, IntPtr[] Layouts, IntPtr Layout, int Removable,
     (string Glyph, bool Connected, string Tip, bool Both) Net, (float Level, bool Mute, string Name)? Audio,
-    (int Percent, bool Plugged, bool Charging, bool Saver, int SecondsLeft)? Battery, bool MaximumPerformance, bool UpdateRestart, bool Security);
+    (int Percent, bool Plugged, bool Charging, bool Saver, int SecondsLeft)? Battery, bool EnergySaving, bool MaximumPerformance, bool UpdateRestart, bool Security);
 
 /// <summary>
 /// The state of the status icons, read in the background: it took 65 ms on the thread of the interface every few seconds
@@ -35,6 +35,8 @@ static class StatusData
     static StatusSnapshot Read()
     {
         var s = DockSettings.Current;
+        var battery = StatusInfo.Battery();
+        bool plugged = battery?.Plugged ?? true;
         return new StatusSnapshot(
             s.ShowPrivacy ? Privacy.InUse("microphone") : new List<string>(),
             s.ShowCameraUse ? Privacy.InUse("webcam") : new List<string>(),
@@ -42,7 +44,9 @@ static class StatusData
             Dnd.IsOn, Vpn.Active(), AudioControl.MicNow() is { Mute: true },
             InputLanguage.Layouts(), InputLanguage.Current,
             s.ShowRemovable ? RemovableDrives.Now().Count : 0,
-            StatusInfo.Network(), AudioControl.Now(), StatusInfo.Battery(), SystemPower.MaximumPerformance, s.ShowStatusSigns && SystemPower.UpdatePending,
+            StatusInfo.Network(), AudioControl.Now(), battery,
+            SystemPower.EnergySaving(plugged) || battery is { Saver: true },
+            SystemPower.MaximumPerformance(plugged), s.ShowStatusSigns && SystemPower.UpdatePending,
             s.ShowSecurity && SecurityStatus.Refresh());
     }
 }
@@ -500,7 +504,7 @@ sealed class StatusParts
         _vol.FontSize = Math.Round(S.StatusIconSize * 1.1);
         _bat.Size = S.StatusIconSize + 1;
         _powerSaver.Width = _powerSaver.Height = _powerPerformance.Width = _powerPerformance.Height = S.StatusIconSize;
-        bool saving = d.Battery is { Saver: true };
+        bool saving = d.EnergySaving || d.Battery is { Saver: true };
         bool performance = !saving && d.MaximumPerformance;
         _powerSaver.Visibility = V(saving);
         _powerPerformance.Visibility = V(performance);
