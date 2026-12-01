@@ -82,7 +82,7 @@ sealed partial class StartWindow
 
     VariableSizedWrapGrid TileGridFor(int count)
     {
-        var g = TileGrid();
+        var g = TileGrid(_layout == 0 ? Math.Max(200, Math.Min(440, S.StartWidth - 72)) : null);
         g.MaximumRowsOrColumns = Math.Clamp(count, 1, 5);
         if (FullScreen) g.Width = g.MaximumRowsOrColumns * FullTile;
         return g;
