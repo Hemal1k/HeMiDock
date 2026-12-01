@@ -512,8 +512,16 @@ sealed class StatusParts
         if (d.Battery is { } b && S.ShowBattery)
         {
             _batPanel.Visibility = Visibility.Visible;
-            _bat.Show(b.Percent, b.Plugged);
+            _bat.Show(b.Percent, b.Plugged, b.Charging);
             _batText.Text = S.ShowBatteryPercent ? b.Percent + " %" : "";
+            string batteryState = b.Charging ? "Cargando" : b.Plugged ? "Conectado a la corriente" : "Con batería";
+            string batteryTip = $"{batteryState} · {b.Percent} %";
+            if (b.SecondsLeft > 0 && !b.Charging)
+            {
+                var remaining = TimeSpan.FromSeconds(b.SecondsLeft);
+                batteryTip += $" · {remaining.Hours} h {remaining.Minutes} min restantes";
+            }
+            ToolTipService.SetToolTip(_batPanel, batteryTip);
         }
         else _batPanel.Visibility = Visibility.Collapsed;
         bool weather = S.WeatherOn && Weather.Text.Length > 0;
