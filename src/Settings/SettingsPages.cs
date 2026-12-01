@@ -63,7 +63,7 @@ sealed partial class SettingsWindow
         var guide = new Button { Content = L.T("Open") };
         guide.Click += (_, _) => SetupWindow.Open();
         Card(general, "Setup guide", null, guide);                     // the looks are chosen there (the row of looks here was taken away)
-        ChoiceRow(general, "Language", null, nameof(DockSettings.Language), "Automatic", "English", "Čeština");
+        ChoiceRow(general, "Language", null, nameof(DockSettings.Language), "Automatic", "English", "Čeština", "Español");
         ToggleRow(general, "Start at sign-in", "Also turns off the delay of Windows for the apps started at sign-in", nameof(DockSettings.StartAtSignIn));
         ToggleRow(general, "Turn off the highlight of windows and the dock", null, nameof(DockSettings.NoOutline));
         ToggleRow(general, "Advanced editing", "Move the parts of the dock and the top bar with the mouse and change their size, rename apps in Start and change their icons",
