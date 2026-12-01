@@ -360,7 +360,7 @@ static class L
         ["Icon size"] = "Tamaño del icono",
         ["Do not disturb, VPN, muted microphone, restart for updates"] = "No molestar, VPN, micrófono silenciado y reinicio para completar actualizaciones",
         ["Shut down or sign out"] = "Apagar o cerrar sesión",
-        ["Right-click Start or press Win+X. The items of \\\"Shut down or sign out\\\" are the same as those of the power button of Start. The arrows change the order in the menu."] = "Haz clic derecho en Inicio o presiona Win+X. Las opciones de «Apagar o cerrar sesión» son las mismas que las del botón de encendido de Inicio. Usa las flechas para cambiar su orden en el menú.",
+        ["Right-click Start or press Win+X. The items of \"Shut down or sign out\" are the same as those of the power button of Start. The arrows change the order in the menu."] = "Haz clic derecho en Inicio o presiona Win+X. Las opciones de «Apagar o cerrar sesión» son las mismas que las del botón de encendido de Inicio. Usa las flechas para cambiar su orden en el menú.",
         ["Move up"] = "Mover hacia arriba",
         ["Move down"] = "Mover hacia abajo",
         ["Updates of Windows: restart to finish them"] = "Actualizaciones de Windows: reinicia para completarlas",
