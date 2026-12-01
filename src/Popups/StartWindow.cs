@@ -42,6 +42,10 @@ sealed partial class StartWindow : PopupWindow
     FontIcon _switchGlyph;
     bool _showAll;
     DropMarker _marker;
+    Grid _modernColumns, _modernPinnedPanel;
+    FrameworkElement _modernAllPanel, _pinnedDropArea;
+    Button _modernExpandButton;
+    bool _allAppsExpanded = true;
 
     static DockSettings S => DockSettings.Current;
     bool FullScreen => _layout == 2;
@@ -162,18 +166,57 @@ sealed partial class StartWindow : PopupWindow
         _root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         _root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         _root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
         var field = SearchField(14);
         field.Margin = new Thickness(0, 0, 0, 12);
         _root.Children.Add(field);
 
-        var page = new StackPanel { Spacing = 8 };
-        var pinnedHead = new Grid();
-        pinnedHead.Children.Add(Heading(L.T("Pinned")));
-        page.Children.Add(pinnedHead);
-        page.Children.Add(_pinned);
-        var allHead = new Grid();
-        allHead.Children.Add(Heading(L.T("All apps")));
-        var view = new Button { Style = DockButton, HorizontalAlignment = HorizontalAlignment.Right, Padding = new Thickness(8, 4, 8, 4), Content = new TextBlock { Text = L.T(S.StartAppsGrid ? "View: Grid" : "View: List"), FontSize = 12 } };
+        _modernColumns = new Grid { ColumnSpacing = 16 };
+        _modernColumns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        _modernColumns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        // Left: pinned apps only. There is deliberately no redundant "Pinned" heading.
+        _modernPinnedPanel = new Grid();
+        _modernPinnedPanel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        _modernPinnedPanel.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        var pinToolbar = new Grid { Height = 30 };
+        _modernExpandButton = new Button
+        {
+            Style = DockButton, Width = 30, Height = 28, MinWidth = 0,
+            HorizontalAlignment = HorizontalAlignment.Right, Padding = new Thickness(5),
+            Content = new FontIcon { Glyph = "", FontSize = 11 }
+        };
+        ToolTipService.SetToolTip(_modernExpandButton, L.T("All apps"));
+        _modernExpandButton.Click += (_, _) => SetModernAllAppsExpanded(true);
+        pinToolbar.Children.Add(_modernExpandButton);
+        _modernPinnedPanel.Children.Add(pinToolbar);
+        var pinnedScroll = new ScrollViewer { Content = _pinned, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        Grid.SetRow(pinnedScroll, 1);
+        _modernPinnedPanel.Children.Add(pinnedScroll);
+        _pinnedDropArea = _modernPinnedPanel;
+        _modernColumns.Children.Add(_modernPinnedPanel);
+
+        // Right: the complete app catalogue, independently scrollable and collapsible.
+        var allPanel = new Grid();
+        allPanel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        allPanel.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        var allHead = new Grid { ColumnSpacing = 4, Margin = new Thickness(0, 0, 0, 6) };
+        allHead.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        allHead.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        allHead.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var allTitle = Heading(L.T("All apps"));
+        allHead.Children.Add(allTitle);
+        var collapse = new Button
+        {
+            Style = DockButton, Width = 30, Height = 28, MinWidth = 0, Padding = new Thickness(5),
+            Content = new FontIcon { Glyph = "", FontSize = 11 }
+        };
+        ToolTipService.SetToolTip(collapse, L.T("Back"));
+        collapse.Click += (_, _) => SetModernAllAppsExpanded(false);
+        Grid.SetColumn(collapse, 1);
+        allHead.Children.Add(collapse);
+
+        var view = new Button { Style = DockButton, Padding = new Thickness(8, 4, 8, 4), Content = new TextBlock { Text = L.T(S.StartAppsGrid ? "View: Grid" : "View: List"), FontSize = 12 } };
         var viewMenu = new MenuFlyout();
         foreach (var (text, grid) in new[] { ("Grid", true), ("List", false) })
         {
@@ -182,19 +225,30 @@ sealed partial class StartWindow : PopupWindow
             viewMenu.Items.Add(item);
         }
         view.Flyout = viewMenu;
+        Grid.SetColumn(view, 2);
         allHead.Children.Add(view);
-        page.Children.Add(allHead);
-        page.Children.Add(_allList);
+        allPanel.Children.Add(allHead);
+
+        var allContent = new StackPanel { Spacing = 8 };
+        allContent.Children.Add(_allList);
         if (S.StartShowRecent && RecentFiles.Load(6) is { Count: > 0 } recent)
         {
-            page.Children.Add(Heading(L.T("Recent files")));
-            foreach (var r in recent) page.Children.Add(Row(r));
+            allContent.Children.Add(Heading(L.T("Recent files")));
+            foreach (var r in recent) allContent.Children.Add(Row(r));
         }
-        _home = new ScrollViewer { Content = page, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        var allScroll = new ScrollViewer { Content = allContent, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        Grid.SetRow(allScroll, 1);
+        allPanel.Children.Add(allScroll);
+        _modernAllPanel = allPanel;
+        Grid.SetColumn(allPanel, 1);
+        _modernColumns.Children.Add(allPanel);
+
+        _home = _modernColumns;
         _main = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch, Content = _home };
         var middle = new Grid { Children = { _main, _resultsView } };
         Grid.SetRow(middle, 1);
         _root.Children.Add(middle);
+
         if (S.StartShowUser || S.StartShowPower)
         {
             var bottom = new Grid { Margin = new Thickness(0, 10, 0, 0) };
@@ -206,8 +260,26 @@ sealed partial class StartWindow : PopupWindow
             Grid.SetRow(bottom, 2);
             _root.Children.Add(bottom);
         }
+
+        // Folders and groups open as a card over the current menu, not as a replacement page.
+        _folderLayer = new Grid { Visibility = Visibility.Collapsed, Background = new SolidColorBrush(global::Windows.UI.Color.FromArgb(0x60, 0, 0, 0)) };
+        Grid.SetRowSpan(_folderLayer, 3);
+        _folderLayer.Tapped += (_, e) => { if (ReferenceEquals(e.OriginalSource, _folderLayer) && !_tapEndedNaming) CloseFolder(); e.Handled = true; };
+        _root.Children.Add(_folderLayer);
+        SetModernAllAppsExpanded(true);
         AddResizeGrip(width: true);
         return Wrap(_root);
+    }
+
+    void SetModernAllAppsExpanded(bool expanded)
+    {
+        _allAppsExpanded = expanded;
+        if (_modernColumns == null || _modernPinnedPanel == null) return;
+        _modernColumns.ColumnDefinitions[1].Width = expanded ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+        Grid.SetColumnSpan(_modernPinnedPanel, expanded ? 1 : 2);
+        if (_modernAllPanel != null) _modernAllPanel.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
+        if (_modernExpandButton != null) _modernExpandButton.Visibility = expanded ? Visibility.Collapsed : Visibility.Visible;
+        BuildPinned();
     }
 
     FrameworkElement BuildClassic()

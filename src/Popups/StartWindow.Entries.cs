@@ -33,9 +33,22 @@ sealed partial class StartWindow
         if (e.Kind == EntryKind.AppFolder && e.Children is { Count: > 0 } kids && StartPins.IsGroup(e.Key))
         {
             // a group shows the icons of its first apps, like a folder of a phone
-            var mini = new VariableSizedWrapGrid { Orientation = Orientation.Horizontal, MaximumRowsOrColumns = 2, ItemWidth = size / 2, ItemHeight = size / 2, Width = size, Height = size };
-            foreach (var k in kids.Take(4)) mini.Children.Add(IconOf(k, size / 2 - 4));
-            icon = new Border { Child = mini, CornerRadius = new CornerRadius(8), Background = Res("ControlFillColorDefaultBrush") };
+            // A fixed 2×2 cell layout keeps the folder square with 2, 3 or 4 apps; empty cells stay empty.
+            var mini = new Grid { Width = size, Height = size };
+            mini.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            mini.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            mini.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            mini.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            int index = 0;
+            foreach (var k in kids.Take(4))
+            {
+                var cell = new Border { Padding = new Thickness(3), Child = IconOf(k, size / 2 - 6), HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch };
+                Grid.SetRow(cell, index / 2);
+                Grid.SetColumn(cell, index % 2);
+                mini.Children.Add(cell);
+                index++;
+            }
+            icon = new Border { Width = size, Height = size, Child = mini, CornerRadius = new CornerRadius(8), Background = Res("ControlFillColorDefaultBrush") };
         }
         FrameworkElement name = e.Key == _naming && e.Key != null
             ? NameEditor(e, FullScreen ? 13 : 12)
@@ -93,8 +106,8 @@ sealed partial class StartWindow
         button.Tag = e;
         button.Click += (_, _) => { if (!_pinDragged) Launch(e, AdminKeys); };   // not after a drag
         button.ContextRequested += (_, a) => { a.Handled = true; EntryMenu(e, pinned).ShowAt(button, new FlyoutShowOptions { Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft }); };
-        if (!pinned) return;
-        _pinButtons.Add(button);
+        if (!pinned && _layout != 0) return;
+        if (pinned) _pinButtons.Add(button);
         // the drag of WinUI did not start on the buttons: the mouse is followed through Windows itself, the picture of the
         // app goes with it, a line / frame shows where it goes
         button.AddHandler(UIElement.PointerPressedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler((_, a) =>
@@ -135,11 +148,28 @@ sealed partial class StartWindow
                 button.Opacity = 1;
                 KeepOpen = false;
                 string openGroup = StartPins.GroupOf(e.Key);
-                if (target.Button?.Tag is StartEntry other)
+                if (!pinned)
+                {
+                    // In the modern look, dragging an app from the catalogue into the left column pins it.
+                    bool insidePinned = target.Button != null || InsidePinnedArea(now);
+                    if (insidePinned)
+                    {
+                        StartPins.Add(e.Key);
+                        if (target.Button?.Tag is StartEntry other)
+                        {
+                            if (target.Where == 0)
+                            {
+                                if (StartPins.Group(e.Key, other.Key) is { } made) NameNewGroup(made);
+                            }
+                            else StartPins.Move(e.Key, other.Key, after: target.Where > 0);
+                        }
+                    }
+                }
+                else if (target.Button?.Tag is StartEntry other)
                 {
                     if (target.Where == 0)
                     {
-                        if (StartPins.Group(e.Key, other.Key) is { } made) NameNewGroup(made);   // a new group: its name is asked at once
+                        if (StartPins.Group(e.Key, other.Key) is { } made) NameNewGroup(made);
                     }
                     else StartPins.Move(e.Key, other.Key, after: target.Where > 0);
                 }
@@ -149,6 +179,20 @@ sealed partial class StartWindow
             };
             follow.Start();
         }), true);
+    }
+
+    bool InsidePinnedArea(Native.POINT p)
+    {
+        if (_pinnedDropArea is not FrameworkElement area || !area.IsLoaded || area.XamlRoot == null || _frame.XamlRoot == null
+            || !Native.GetWindowRect(Hwnd, out var win)) return false;
+        try
+        {
+            double scale = _frame.XamlRoot.RasterizationScale;
+            var at = new Windows.Foundation.Point((p.X - win.Left) / scale, (p.Y - win.Top) / scale);
+            var rect = area.TransformToVisual(_frame).TransformBounds(new Windows.Foundation.Rect(0, 0, area.ActualWidth, area.ActualHeight));
+            return rect.Contains(at);
+        }
+        catch { return false; }
     }
 
     bool _pinDragged;
