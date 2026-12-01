@@ -121,6 +121,27 @@ static class SearchEngine
         new("Programs and Features", "appwiz uninstall", "appwiz.cpl", true),
         new("Power Options", "powercfg power plan", "powercfg.cpl", true),
         new("Environment Variables", "path variables system properties", "SystemPropertiesAdvanced.exe", true),
+        new("Device encryption", "bitlocker encryption sifrovani zarizeni", "ms-settings:deviceencryption"),
+        new("BitLocker Drive Encryption", "bitlocker encryption recovery key sifrovani obnovovaci klic", "shell:::{D9EF8727-CAC2-4e60-809E-86F80A666C91}", true),
+        new("Credential Manager", "passwords credentials hesla prihlasovaci udaje", "shell:::{1206F5F1-0569-412C-8FEC-3204630DFB70}", true),
+        new("User Accounts", "users account uzivatelske ucty", "shell:::{60632754-c523-4b62-b45c-4172da012619}", true),
+        new("Windows Defender Firewall", "firewall brana", "firewall.cpl", true),
+        new("Sound (classic)", "mmsys playback recording devices zvuk prehravani nahravani", "mmsys.cpl", true),
+        new("Mouse properties", "mouse pointer mys ukazatel", "main.cpl", true),
+        new("System Properties", "sysdm computer name remote system restore vlastnosti systemu", "sysdm.cpl", true),
+        new("Region (classic)", "intl formats region format", "intl.cpl", true),
+        new("Internet Options", "inetcpl internet moznosti", "inetcpl.cpl", true),
+        new("Indexing Options", "index search indexovani hledani", "shell:::{87D66A43-7B11-4A28-9811-C86EE395ACF7}", true),
+        new("File Explorer Options", "folder options hidden files extensions moznosti slozky skryte soubory pripony", "shell:::{6DFD7C5C-2451-11d3-A299-00C04F8EF6AF}", true),
+        new("Windows Tools", "administrative tools nastroje pro spravu", "shell:::{D20EA4E1-3957-11d2-A40B-0C5020524153}", true),
+        new("Task Scheduler", "taskschd plan scheduled tasks planovac uloh", "taskschd.msc", true),
+        new("Local Group Policy Editor", "gpedit policy zasady", "gpedit.msc", true),
+        new("Local Users and Groups", "lusrmgr users groups uzivatele skupiny", "lusrmgr.msc", true),
+        new("Disk Cleanup", "cleanmgr cleanup space vycisteni disku", "cleanmgr.exe", true),
+        new("Defragment and Optimize Drives", "dfrgui defrag trim optimize defragmentace optimalizace", "dfrgui.exe", true),
+        new("Recovery Drive", "recoverydrive usb recovery obnovovaci jednotka", "RecoveryDrive.exe", true),
+        new("Performance Monitor", "perfmon performance vykon", "perfmon.exe", true),
+        new("Certificates", "certmgr certificates certifikaty", "certmgr.msc", true),
     };
 
     static readonly string System32 = Environment.GetFolderPath(Environment.SpecialFolder.System);
@@ -129,7 +150,7 @@ static class SearchEngine
     /// <summary>A part of the Control Panel: its applets (.cpl), the panel itself and the system properties.</summary>
     static bool IsControlPanel(Def d) =>
         d.Target.EndsWith(".cpl", StringComparison.OrdinalIgnoreCase) || d.Target.Equals("control.exe", StringComparison.OrdinalIgnoreCase)
-        || d.Target.StartsWith("SystemProperties", StringComparison.OrdinalIgnoreCase);
+        || d.Target.StartsWith("SystemProperties", StringComparison.OrdinalIgnoreCase) || d.Target.StartsWith("shell:::", StringComparison.Ordinal);
 
     /// <summary>The file of a tool of Windows for its icon (a console .msc, a program).</summary>
     static string ToolFile(string target)

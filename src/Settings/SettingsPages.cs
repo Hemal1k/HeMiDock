@@ -443,7 +443,7 @@ sealed partial class SettingsWindow
             Grid.SetColumn(b, links.Children.Count);
             links.Children.Add(b);
         }
-        Link("Project on GitHub", () => Fg.Open(Updater.RepoUrl));
+        Link("GitHub", () => Fg.Open(Updater.RepoUrl));
         Link("What's new", () => Fg.Open(Updater.RepoUrl + "/releases"));
         Link("Report a problem", () => Fg.Open(Updater.IssuesUrl));
         Link("Licenses", () => Fg.Open(System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "ThirdPartyNotices.txt")));
@@ -454,17 +454,6 @@ sealed partial class SettingsWindow
         });
         Header(about, "Diagnostics");
         ToggleRow(about, "Debug mode", null, nameof(DockSettings.DebugMode));
-        var export = new Button { Content = L.T("Save to desktop") };
-        export.Click += async (_, _) =>
-        {
-            if (!await Dialogs.Confirm(this, L.T("Diagnostic data"),
-                L.T("The zip file contains the logs and settings of HeMiDock, a description of this PC and its monitors, the list of running processes and the paths of apps and files opened from the dock. The address of the internet calendar is hidden and your user folder is shortened to %USERPROFILE%. Please check it before you share it."),
-                L.T("Save"))) return;
-            string zip = Diag.Export();
-            if (zip != null) Fg.Run("explorer.exe", $"/select,\"{zip}\"");
-            else _ = Dialogs.Info(this, L.T("Diagnostic data"), L.T("The diagnostic data could not be saved."));
-        };
-        Depends(Card(about, "Diagnostic data", "Logs, settings and system information in one zip file", export), () => DockSettings.Current.DebugMode);
 
         var more = _index.Where(x => AdvancedOptions.Any(o => L.T(o) == x.Title)).ToList();
         foreach (var hit in more) _advanced.Add(hit.Card);

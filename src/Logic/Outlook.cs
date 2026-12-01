@@ -204,6 +204,12 @@ static class OutlookCalendar
             Diag.Write("Outlook", $"{result.Count} appointments in {index} calendars {from:d} – {to:d}");
             return result;
         }
+        // RPC_E_CALL_REJECTED / RETRYLATER: Outlook is busy (starting, syncing) – read again with the next refresh, not a fault
+        catch (COMException ex) when (ex.HResult is unchecked((int)0x80010001) or unchecked((int)0x8001010A))
+        {
+            Diag.Write("Outlook", "busy, read later");
+            return null;
+        }
         catch (Exception ex)
         {
             Log.Write("Outlook calendar", ex);

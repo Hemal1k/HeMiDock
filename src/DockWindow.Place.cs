@@ -102,6 +102,17 @@ sealed partial class DockWindow
 
     double _fill;                                                      // the free room after the apps (see DockMinLength)
 
+    /// <summary>Placed again a few times after a change of the monitors, until Windows has finished it.</summary>
+    public async void Settle()
+    {
+        foreach (int ms in new[] { 300, 1000, 2500, 5000 })
+        {
+            await Task.Delay(ms);
+            if (_closed) return;
+            Place();
+        }
+    }
+
     Windows.Graphics.RectInt32 _from, _to;
     double _moveStart;
     bool _moving, _placedOnce;

@@ -227,7 +227,7 @@ sealed partial class DockWindow
         button.DropCompleted += (_, _) => _dragPin = null;
         var menu = Menu();
         menu.Items.Add(line ? Item(L.T("Change to a space"), () => EditPins(p => entry.Pin.Line = false)) : Item(L.T("Change to a separator"), () => EditPins(p => entry.Pin.Line = true)));
-        menu.Items.Add(Item(line ? L.T("Remove separator") : L.T("Remove space"), () => EditPins(p => p.Remove(entry.Pin))));
+        menu.Items.Add(Item(line ? L.T("Remove separator") : L.T("Remove space"), () => EditPins(p => p.Remove(entry.Pin)), ""));
         button.ContextFlyout = menu;
         return button;
     }
@@ -391,6 +391,7 @@ sealed partial class DockWindow
         var menu = Menu();
         var first = Item(entry.Name ?? L.T("Open"), () => { MarkLaunching(entry.ExePath ?? entry.IconPath); Launcher.Start(entry); });
         first.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
+        first.Icon = MenuPicture(entry.Pin?.IconPath ?? entry.IconPath, isFile: entry.Pin?.IconPath != null || entry.Pin is { AppId: null });   // the app's icon in the head row too
         menu.Items.Add(first);
         if (entry.IsRunning)
         {
@@ -410,7 +411,7 @@ sealed partial class DockWindow
         if (recent.Count > 0)
         {
             menu.Items.Add(new MenuFlyoutSeparator());
-            menu.Items.Add(new MenuFlyoutItem { Text = L.T("Recent"), IsEnabled = false });
+            menu.Items.Add(new MenuFlyoutItem { Text = L.T("Recent"), IsEnabled = false, Icon = new FontIcon { Glyph = "" } });
             foreach (var file in recent)
             {
                 var item = Item(System.IO.Path.GetFileName(file), () => Fg.Open(file));
@@ -421,10 +422,10 @@ sealed partial class DockWindow
         }
         menu.Items.Add(new MenuFlyoutSeparator());
         if (entry.ExePath != null && File.Exists(entry.ExePath))
-            menu.Items.Add(Item(L.T("Run as administrator"), () => AppShell.Launch(entry.Pin?.Path ?? entry.ExePath, admin: true)));
+            menu.Items.Add(Item(L.T("Run as administrator"), () => AppShell.Launch(entry.Pin?.Path ?? entry.ExePath, admin: true), ""));
         else if (entry.Pin?.Path is { } packaged && AppShell.PackageCanElevate(packaged))   // a desktop app of the Store (Terminal, …)
-            menu.Items.Add(Item(L.T("Run as administrator"), () => AppShell.Launch(packaged, admin: true)));
-        if (entry.ExePath != null && File.Exists(entry.ExePath)) menu.Items.Add(Item(L.T("Open file location"), () => Fg.Run("explorer.exe", $"/select,\"{entry.ExePath}\"")));
+            menu.Items.Add(Item(L.T("Run as administrator"), () => AppShell.Launch(packaged, admin: true), ""));
+        if (entry.ExePath != null && File.Exists(entry.ExePath)) menu.Items.Add(Item(L.T("Open file location"), () => Fg.Run("explorer.exe", $"/select,\"{entry.ExePath}\""), ""));
         if (entry.Pin != null && S.DockEditMode)
         {
             // own name and picture of a pinned icon (edit mode of the dock)
@@ -432,7 +433,7 @@ sealed partial class DockWindow
             {
                 if (await TextPrompt.AskAsync(L.T("Rename"), L.T("Name in the dock (empty = the app's name)"), entry.Pin.Name ?? entry.Name) is { } name)
                     EditPins(_ => entry.Pin.Name = string.IsNullOrWhiteSpace(name) ? AppShell.AppName(entry.Pin.Path ?? entry.IconPath) : name.Trim());
-            }));
+            }, ""));
             menu.Items.Add(Item(L.T("Change icon…"), async () =>
             {
                 _menusOpen++;
@@ -446,15 +447,15 @@ sealed partial class DockWindow
                 }
                 catch (Exception ex) { Log.Write("Change icon", ex); }
                 _menusOpen--;
-            }));
-            if (entry.Pin.IconPath != null) menu.Items.Add(Item(L.T("Original icon"), () => EditPins(_ => entry.Pin.IconPath = null)));
+            }, ""));
+            if (entry.Pin.IconPath != null) menu.Items.Add(Item(L.T("Original icon"), () => EditPins(_ => entry.Pin.IconPath = null), ""));
         }
         if (entry.Pin != null) menu.Items.Add(Item(L.T("Unpin from taskbar"), () => EditPins(p => p.Remove(entry.Pin))));
-        else if (entry.ExePath != null) menu.Items.Add(Item(L.T("Pin to taskbar"), () => Pin(entry.ExePath)));
+        else if (entry.ExePath != null) menu.Items.Add(Item(L.T("Pin to taskbar"), () => Pin(entry.ExePath), ""));
         if (entry.IsRunning)
         {
             int n = entry.Windows.Count;
-            menu.Items.Add(Item(n > 1 ? L.T("Close all windows ({0})", n) : L.T("Close window"), () => { foreach (var w in entry.Windows) Launcher.Close(w); }));
+            menu.Items.Add(Item(n > 1 ? L.T("Close all windows ({0})", n) : L.T("Close window"), () => { foreach (var w in entry.Windows) Launcher.Close(w); }, ""));
         }
         return menu;
     }

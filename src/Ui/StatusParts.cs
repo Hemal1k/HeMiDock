@@ -1,4 +1,4 @@
-using Microsoft.UI.Xaml;
+﻿using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
@@ -142,6 +142,9 @@ static class BluetoothWatch
             Battery = battery;
             if (changed) Changed?.Invoke();
         }
+        // E_ABORT: Windows broke off the listing (sleep, the radio switched off meanwhile) – the next reading in 5 s, not a fault
+        // (it filled the error log of a laptop three times a day)
+        catch (System.Runtime.InteropServices.COMException ex) when (ex.HResult == unchecked((int)0x80004004)) { Diag.Write("Bluetooth", "listing broken off by Windows"); }
         catch (Exception ex) { Log.Write("Bluetooth devices", ex); }
         _checking = false;
     }
@@ -286,10 +289,10 @@ sealed class StatusParts
 
     volatile bool _volumePosted;
 
-    /// <summary>Like iOS: the icon is bright only with a device connected, dim without one, crossed out while off.</summary>
+    /// <summary>Like iOS: the icon is bright only with a device connected, dim without one, not shown while off.</summary>
     public void ShowBluetooth()
     {
-        _btPanel.Visibility = V(BluetoothWatch.Present && S.ShowBluetooth);
+        _btPanel.Visibility = V(BluetoothWatch.Present && BluetoothWatch.On && S.ShowBluetooth);   // turned off: no icon at all
         bool linked = BluetoothWatch.On && BluetoothWatch.Connected.Count > 0;
         _bt.Opacity = !BluetoothWatch.On ? 0.5 : linked ? 1 : 0.6;
         _btOff.Visibility = V(!BluetoothWatch.On);
@@ -476,7 +479,7 @@ sealed class StatusParts
         _netCable.Visibility = V(d.Net.Both);
         _netCable.FontSize = Math.Round(S.StatusIconSize * 0.6);
         _net.Margin = d.Net.Both ? new Thickness(0, 0, Math.Round(S.StatusIconSize * 0.45), 0) : new Thickness(0);
-        _netBox.Visibility = V(S.ShowWifi);
+        _netBox.Visibility = V(S.ShowWifi && (connected || !StatusHub.WifiOff));   // Wi-Fi turned off and no cable: no icon at all
         _ = BluetoothWatch.RecheckAsync();
         ShowBluetooth();
         var tips = new List<string> { tip };

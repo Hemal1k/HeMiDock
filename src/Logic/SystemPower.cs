@@ -1,4 +1,4 @@
-using System.Runtime.InteropServices;
+﻿using System.Runtime.InteropServices;
 
 namespace HeMiDock;
 
@@ -109,8 +109,7 @@ static class SystemPower
         Marshal.GetDelegateForFunctionPointer<T>(Marshal.ReadIntPtr(Marshal.ReadIntPtr(obj), (3 + slot) * IntPtr.Size));   // after the 3 of IUnknown
 
     /// <summary>
-    /// With the enhanced shutdown of Windows Update on (Orchestrator\EnhancedShutdownEnabled), Windows installs the prepared
-    /// updates at a shutdown only when the shutdown was announced to its orchestrator first – this is what the shutdown of
+    /// Windows installs the prepared updates at a shutdown only when the shutdown was announced to its orchestrator first – this is what the shutdown of
     /// Windows itself does (shutdownux UsoCommitHelper::SetAndModifyShutdownFlags); without it the flag to install them was
     /// ignored. The orchestrator may also hand back other flags, which are used then. Without it: the flags as they are.
     /// </summary>
@@ -118,24 +117,36 @@ static class SystemPower
     {
         try
         {
-            using (var o = Microsoft.Win32.RegistryKey.OpenBaseKey(Microsoft.Win32.RegistryHive.LocalMachine, Microsoft.Win32.RegistryView.Registry64)
-                .OpenSubKey(@"SOFTWARE\Microsoft\WindowsUpdate\Orchestrator"))
-                if (o?.GetValue("EnhancedShutdownEnabled") == null) return flags;
+            // always (not only with EnhancedShutdownEnabled): a laptop without the value kept its updates after the restart
             var clsid = ClsidUpdateSessionOrchestrator;
             var iid = IidUpdateSessionOrchestrator;
-            if (CoCreateInstance(ref clsid, IntPtr.Zero, 4 /*CLSCTX_LOCAL_SERVER*/, ref iid, out IntPtr orchestrator) != 0) return flags;
+            if (CoCreateInstance(ref clsid, IntPtr.Zero, 4 /*CLSCTX_LOCAL_SERVER*/, ref iid, out IntPtr orchestrator) is int created and not 0)
+            {
+                Log.Note("Shut down", $"update orchestrator not reachable: 0x{created:X}");
+                return flags;
+            }
             try
             {
-                if (Method<CreateUxUpdateManagerFn>(orchestrator, 3)(orchestrator, out IntPtr manager) != 0 || manager == IntPtr.Zero) return flags;
+                if (Method<CreateUxUpdateManagerFn>(orchestrator, 3)(orchestrator, out IntPtr manager) != 0 || manager == IntPtr.Zero)
+                {
+                    Log.Note("Shut down", "update orchestrator: no UX manager");
+                    return flags;
+                }
                 try
                 {
                     foreach (var (managerIid, slot) in UxUpdateManagers)
                     {
                         var want = managerIid;
                         if (Marshal.QueryInterface(manager, in want, out IntPtr ux) != 0) continue;
-                        try { return Method<SetAndModifyShutdownFlagsFn>(ux, slot)(ux, flags, out uint changed) == 0 ? changed : flags; }
+                        try
+                        {
+                            int hr = Method<SetAndModifyShutdownFlagsFn>(ux, slot)(ux, flags, out uint changed);
+                            Log.Note("Shut down", $"announced to Windows Update: 0x{hr:X}, flags 0x{flags:X} → 0x{changed:X}");
+                            return hr == 0 ? changed : flags;
+                        }
                         finally { Marshal.Release(ux); }
                     }
+                    Log.Note("Shut down", "update orchestrator: no known IUxUpdateManager on this Windows");
                 }
                 finally { Marshal.Release(manager); }
             }

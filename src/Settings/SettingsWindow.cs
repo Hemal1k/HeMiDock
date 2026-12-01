@@ -76,11 +76,7 @@ sealed partial class SettingsWindow : Window
         var file = new Button { Width = 44, Padding = new Thickness(0), Content = new FontIcon { Glyph = "\uE8CB", FontSize = 15 } };   // arrows up / down: export and import
         ToolTipService.SetToolTip(file, L.T("Settings file"));
         file.Flyout = FileMenu();
-        var reset = new Button { Content = L.T("Reset to defaults") };
-        reset.Click += (_, _) => DockSettings.Current.ResetToDefaults();
-        footer.Children.Add(file);
-        footer.Children.Add(reset);
-        _reset = reset;
+        footer.Children.Add(file);                                       // "Reset to defaults" is in its menu (with a question), not a button any more
         _footer = footer;
         Grid.SetRow(footer, 2);
         left.Children.Add(footer);
@@ -129,7 +125,6 @@ sealed partial class SettingsWindow : Window
         Activated += (_, e) => { if (e.WindowActivationState == WindowActivationState.Deactivated) StopRecording(); };
     }
 
-    Button _reset;
     StackPanel _footer;
     bool? _compact;
 
@@ -145,7 +140,6 @@ sealed partial class SettingsWindow : Window
         _nav.Width = compact ? 64 : 270 - 24;
         _nav.Margin = compact ? new Thickness(4, 8, 4, 0) : new Thickness(12, 0, 12, 0);
         _search.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
-        _reset.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
         _footer.Margin = compact ? new Thickness(12) : new Thickness(16, 12, 16, 16);
         foreach (var item in _nav.Items.OfType<StackPanel>())
         {
@@ -869,7 +863,7 @@ sealed partial class SettingsWindow : Window
     {
         var menu = new MenuFlyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.TopEdgeAlignedLeft };
         void Add(string text, Action click) { var i = new MenuFlyoutItem { Text = L.T(text) }; i.Click += (_, _) => click(); menu.Items.Add(i); }
-        Add("Open settings folder", () => { Directory.CreateDirectory(AppPaths.Folder); Fg.Run("explorer.exe", $"\"{AppPaths.Folder}\""); });
+        Add("Open app folder", () => { Directory.CreateDirectory(AppPaths.Folder); Fg.Run("explorer.exe", $"\"{AppPaths.Folder}\""); });
         menu.Items.Add(new MenuFlyoutSeparator());
         Add("Export…", async () =>
         {
@@ -903,6 +897,12 @@ sealed partial class SettingsWindow : Window
             }
             if (!DockSettings.Current.Import(file.Path, pins))
                 await Dialogs.Info(this, L.T("Import settings"), L.T("This file does not contain HeMiDock settings."));
+        });
+        menu.Items.Add(new MenuFlyoutSeparator());
+        Add("Reset to defaults", async () =>
+        {
+            if (await Dialogs.Confirm(this, L.T("Reset to defaults"), L.T("All settings of HeMiDock go back to how they were after installing. Pinned apps stay."), L.T("Reset")))
+                DockSettings.Current.ResetToDefaults();
         });
         return menu;
     }

@@ -47,6 +47,33 @@ static class PowerMenu
 {
     public sealed record Entry(string Id, Action Run);
 
+    /// <summary>The symbol of an item of the menu (Segoe Fluent Icons), as the power buttons of Start; null for an unknown one.</summary>
+    public static string Glyph(string id) => id switch
+    {
+        "Shut down" or SystemPower.UpdateShutDown => "",
+        "Restart" or SystemPower.UpdateRestart => "",
+        "Sleep" => "",
+        "Hibernate" => "",
+        "Sign out" => "",
+        "Lock" => "",
+        "Installed apps" => "",
+        "Power options" => "",
+        "Event Viewer" => "",
+        "System" => "",
+        "Device Manager" => "",
+        "Network connections" => "",
+        "Disk Management" => "",
+        "Computer Management" => "",
+        "Terminal" or "Run" => "",
+        "Terminal (Admin)" => "",
+        "Task Manager" => "",
+        "Settings" => "",
+        "File Explorer" => "",
+        "Search" => "",
+        "Desktop" => "",
+        _ => null
+    };
+
     /// <summary>Groups of items (the English text is the id, translated with <see cref="L.T(string)"/>).</summary>
     public static readonly Entry[][] Groups =
     {

@@ -272,7 +272,14 @@ public partial class App : Application
         if (open != null) OpenLater(open);
         WarmUp();
         // monitors connected / disconnected, the monitor or the "all monitors" setting changed: the docks follow
-        Microsoft.Win32.SystemEvents.DisplaySettingsChanged += (_, _) => Ui.Post(ArrangeDocks);
+        Microsoft.Win32.SystemEvents.DisplaySettingsChanged += (_, _) => Ui.Post(() =>
+        {
+            ArrangeDocks();
+            // Windows changes the monitors in steps (the work area, the scaling, the bars of other apps come later): placed
+            // only at once, a dock stayed where the old monitor had its edge – in the middle of the new one (log 2026-11-30)
+            foreach (var d in Docks) d.Settle();
+            TopBar?.Settle();
+        });
         DockSettings.Current.PropertyChanged += (_, _) =>
         {
             var s = DockSettings.Current;

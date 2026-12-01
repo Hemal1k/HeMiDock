@@ -30,7 +30,7 @@ AppPublisher=Richard Hemala
 AppPublisherURL=https://github.com/Hemal1k/HeMiDock
 AppSupportURL=https://github.com/Hemal1k/HeMiDock/issues
 AppUpdatesURL=https://github.com/Hemal1k/HeMiDock/releases
-DefaultDirName={autopf}\HeMi\HeMiDock
+DefaultDirName={code:DefaultDir}
 UsePreviousAppDir=no
 DisableDirPage=yes
 DisableProgramGroupPage=yes
@@ -173,6 +173,15 @@ end;
 function DockWasRunning: Boolean;
 begin
   Result := WizardSilent and (WasRunning or (Pos('/UPDATE', Uppercase(GetCmdTail)) > 0));
+end;
+
+// For this user: next to the settings in %AppData%\HeMi\HeMiDock (2026-12); for all users: Program Files\HeMi\HeMiDock.
+function DefaultDir(Param: String): String;
+begin
+  if IsAdminInstallMode then
+    Result := ExpandConstant('{commonpf}\HeMi\HeMiDock')
+  else
+    Result := ExpandConstant('{userappdata}\HeMi\HeMiDock');
 end;
 
 function FindOldFolder: String;

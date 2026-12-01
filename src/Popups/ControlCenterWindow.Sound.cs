@@ -38,38 +38,37 @@ sealed partial class ControlCenterWindow
             device.Click += (_, _) => ShowSound();
             panel.Children.Add(device);
         }
-        if (AudioControl.MicNow() != null)
-        {
-            (_mic, _micValue) = SliderRow(panel, "", v => AudioControl.SetMicLevel((float)(v / 100)), AudioControl.ToggleMicMute); _micGlyph = _lastIcon;
-            // the name of the microphone under it, like the output above (a click opens the devices)
-            if (AudioControl.MicName() is { Length: > 0 } micName)
-            {
-                var input = new Button { Style = DockButton, Padding = new Thickness(4, 2, 4, 2), Margin = new Thickness(26, 0, 0, 0),
-                    Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { new TextBlock { Text = AudioDevices.Shown(micName), FontSize = 11, MaxWidth = 260, Foreground = Res("TextFillColorSecondaryBrush"), TextTrimming = TextTrimming.CharacterEllipsis }, new FontIcon { Glyph = "\uE76C", FontSize = 9 } } } };
-                ToolTipService.SetToolTip(input, L.T("Choose a sound input"));
-                input.Click += (_, _) => ShowSound();
-                panel.Children.Add(input);
-            }
-        }
         // the sound settings of Windows in the bottom right corner, as big as the arrow above
-        var settings = new Button { Style = DockButton, Padding = new Thickness(6, 4, 6, 4), HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 2, 0, 0), Content = new FontIcon { Glyph = "", FontSize = SoundIcons } };
+        var settings = new Button { Style = DockButton, Padding = new Thickness(6, 4, 6, 4), VerticalAlignment = VerticalAlignment.Center, Content = new FontIcon { Glyph = "", FontSize = SoundIcons } };
         ToolTipService.SetToolTip(settings, L.T("Sound settings"));
         settings.Click += (_, _) => Open("ms-settings:sound");
-        settings.Margin = new Thickness(0);
-        settings.VerticalAlignment = VerticalAlignment.Center;
-        // on the line of the last device name (the microphone), so the card does not get higher by a line of its own
-        if (panel.Children.Count > 0 && panel.Children[^1] is Button last && last != settings)
+        // the microphone only as a small mute button beside it (the user, 2026-12-01: the card was too high); its level is on
+        // the Sound page
+        var tools = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+        _mic = null; _micValue = null; _micGlyph = null;
+        if (AudioControl.MicNow() is { } micNow)
+        {
+            var micIcon = new FontIcon { Glyph = micNow.Mute ? "" : "", FontSize = SoundIcons };
+            var mic = new Button { Style = DockButton, Padding = new Thickness(6, 4, 6, 4), VerticalAlignment = VerticalAlignment.Center, Content = micIcon };
+            ToolTipService.SetToolTip(mic, (AudioControl.MicName() is { Length: > 0 } micName ? AudioDevices.Shown(micName) + "\n" : "") + L.T("Mute / unmute the microphone"));
+            mic.Click += (_, _) => { AudioControl.ToggleMicMute(); SyncAudio(); };
+            _micGlyph = micIcon;
+            tools.Children.Add(mic);
+        }
+        tools.Children.Add(settings);
+        // on the line of the output's name, so the card does not get higher by a line of its own
+        if (panel.Children.Count > 0 && panel.Children[^1] is Button last)
         {
             panel.Children.Remove(last);
             var bottom = new Grid { ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } } };
             last.HorizontalAlignment = HorizontalAlignment.Left;
             last.VerticalAlignment = VerticalAlignment.Center;
             bottom.Children.Add(last);
-            Grid.SetColumn(settings, 1);
-            bottom.Children.Add(settings);
+            Grid.SetColumn(tools, 1);
+            bottom.Children.Add(tools);
             panel.Children.Add(bottom);
         }
-        else panel.Children.Add(settings);
+        else panel.Children.Add(tools);
         var card = Card(panel);
         card.PointerWheelChanged += (_, e) => { if (_volume != null) { _volume.Value = Math.Clamp(_volume.Value + (e.GetCurrentPoint(card).Properties.MouseWheelDelta > 0 ? 2 : -2), 0, 100); e.Handled = true; } };
         return card;
@@ -158,9 +157,8 @@ sealed partial class ControlCenterWindow
         DeviceList("Output", DataFlow.Render, output, "");
         var mixer = PageCard(L.T("Volume mixer"));
         _apps.Clear();
-        MMDevice dev = null;
-        try { dev = _enum.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia); } catch { }
-        var apps = dev != null ? AudioDevices.Apps(dev) : new();
+        var outputs = AudioDevices.Active(_enum, DataFlow.Render);
+        var apps = AudioDevices.Apps(outputs);
         if (apps.Count == 0) mixer.Children.Add(new TextBlock { Text = L.T("No app is playing sound"), Margin = new Thickness(8, 6, 8, 6), FontSize = 12.5, Foreground = Res("TextFillColorSecondaryBrush") });
         foreach (var app in apps)
         {
@@ -174,16 +172,26 @@ sealed partial class ControlCenterWindow
             _apps.Add((app, slider, value));
             mixer.Children.Add(row);
         }
-        DeviceList("Input", DataFlow.Capture, input, "");
+        _mic = null; _micValue = null; _micGlyph = null;
+        DeviceList("Input", DataFlow.Capture, input, "", inputCard =>
+        {
+            // the level of the microphone on top of its devices (it was on the main page)
+            if (AudioControl.MicNow() == null) return;
+            var level = new StackPanel();
+            (_mic, _micValue) = SliderRow(level, "", v => AudioControl.SetMicLevel((float)(v / 100)), AudioControl.ToggleMicMute); _micGlyph = _lastIcon;
+            ((FrameworkElement)level.Children[^1]).Margin = new Thickness(6, 4, 6, 4);
+            inputCard.Children.Insert(0, level);
+        });
         SyncAudio();
     }
 
     /// <summary>The active devices; the default one has a check mark, clicking another makes it the default.</summary>
-    void DeviceList(string title, DataFlow flow, string current, string glyph)
+    void DeviceList(string title, DataFlow flow, string current, string glyph, Action<StackPanel> top = null)
     {
         var devices = AudioDevices.Active(_enum, flow);
         if (devices.Count == 0) return;
         var card = PageCard(L.T(title));
+        top?.Invoke(card);
         foreach (var d in devices)
         {
             string id = d.ID, name = AudioDevices.Shown(d.FriendlyName);

@@ -279,11 +279,20 @@ static class Updater
 /// <summary>
 /// HeMi Launcher (installs and updates the HeMi apps): when it is on this PC, HeMiDock leaves its updates to it – no own
 /// checks, the Updates of the settings open the launcher, and the status icon of new versions shows what the launcher found
-/// for all HeMi apps (%LocalAppData%\HeMiLauncher\updates.txt, one line "&lt;id&gt; &lt;version&gt;" each).
+/// for all HeMi apps (%AppData%\HeMi\HeMiLauncher\updates.txt, one line "&lt;id&gt; &lt;version&gt;" each; %LocalAppData% with
+/// launchers before 2026-12).
 /// </summary>
 static class HeMiLauncher
 {
-    static string UpdatesFile => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HeMi", "HeMiLauncher", "updates.txt");
+    static string UpdatesFile
+    {
+        get
+        {
+            string roaming = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "HeMi", "HeMiLauncher", "updates.txt");
+            string local = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HeMi", "HeMiLauncher", "updates.txt");
+            return File.Exists(roaming) || !File.Exists(local) ? roaming : local;
+        }
+    }
 
     /// <summary>
     /// The exe of the launcher (it writes where it is at each start; null when it is not there any more, or when the path

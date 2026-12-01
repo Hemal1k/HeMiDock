@@ -1,4 +1,4 @@
-using System.Net.NetworkInformation;
+﻿using System.Net.NetworkInformation;
 using NAudio.CoreAudioApi;
 
 namespace HeMiDock;
@@ -13,7 +13,7 @@ static class ClockText
         var culture = System.Globalization.CultureInfo.CurrentCulture;
         string format = S.ClockMode switch
         {
-            1 => S.ShowSeconds ? "HH:mm:ss" : "HH:mm",
+            1 => S.ShowSeconds ? "H:mm:ss" : "H:mm",                  // 24 hours without a leading zero (3:18, not 03:18)
             2 => S.ShowSeconds ? "h:mm:ss tt" : "h:mm tt",
             _ => S.ShowSeconds ? culture.DateTimeFormat.LongTimePattern : culture.DateTimeFormat.ShortTimePattern
         };
@@ -150,7 +150,20 @@ static class AudioControl
             }
         }
 
-        public (float Level, bool Mute, string Name)? State { get { _ = Device; lock (_stateGate) return _state; } }
+        /// <summary>
+        /// The last state. On the thread of the interface it never opens the device: right after another default was chosen
+        /// (a monitor with speakers plugged in) Windows took up to 4 s to hand it, and the dock stood still meanwhile (debug log
+        /// 2026-11-30) – there it is taken in the background and told by <see cref="Changed"/>.
+        /// </summary>
+        public (float Level, bool Mute, string Name)? State
+        {
+            get
+            {
+                if (SynchronizationContext.Current is { } ui && ui == Ui.Context && Volatile.Read(ref _device) == null) Retake();
+                else _ = Device;
+                lock (_stateGate) return _state;
+            }
+        }
 
         /// <summary>
         /// Another device is the default now (or one was removed): taken again at the next use. The old one is let go in the

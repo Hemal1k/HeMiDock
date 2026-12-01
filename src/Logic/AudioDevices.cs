@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Runtime.InteropServices;
 using NAudio.CoreAudioApi;
 
@@ -83,10 +83,20 @@ static class AudioDevices
         }
     }
 
-    /// <summary>Apps with sound on the device (system sounds first), each once.</summary>
-    public static List<AppSound> Apps(MMDevice device)
+    /// <summary>
+    /// Apps with sound on all the outputs (system sounds first), each once: the mixer stays the same when another output is
+    /// chosen (it showed the apps of the default output only, and they changed with it – the user, 2026-12-01); the volume of
+    /// an app is set on all its outputs.
+    /// </summary>
+    public static List<AppSound> Apps(IEnumerable<MMDevice> devices)
     {
         var apps = new Dictionary<string, AppSound>(StringComparer.CurrentCultureIgnoreCase);
+        foreach (var device in devices) AddApps(device, apps);
+        return apps.Values.OrderByDescending(a => a.System).ThenBy(a => a.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+    }
+
+    static void AddApps(MMDevice device, Dictionary<string, AppSound> apps)
+    {
         try
         {
             var manager = device.AudioSessionManager;
@@ -122,6 +132,5 @@ static class AudioDevices
             }
         }
         catch (Exception ex) { Log.Write("AudioDevices.Apps", ex); }
-        return apps.Values.OrderByDescending(a => a.System).ThenBy(a => a.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
     }
 }

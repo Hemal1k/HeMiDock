@@ -61,8 +61,8 @@ sealed partial class DockWindow
     {
         e.Handled = true;
         var menu = Menu();
-        menu.Items.Add(Item(L.T("Date and time settings"), () => Fg.Open("ms-settings:dateandtime")));
-        menu.Items.Add(Item(L.T("Notifications"), () => Fg.Open("ms-settings:notifications")));
+        menu.Items.Add(Item(L.T("Date and time settings"), () => Fg.Open("ms-settings:dateandtime"), ""));
+        menu.Items.Add(Item(L.T("Notifications"), () => Fg.Open("ms-settings:notifications"), ""));
         menu.ShowAt(ClockButton, new FlyoutShowOptions { Placement = MenuPlacement });
     }
 
@@ -70,10 +70,10 @@ sealed partial class DockWindow
     {
         e.Handled = true;
         var menu = Menu();
-        var open = Item(L.T("Open"), RecycleBin.Open);
+        var open = Item(L.T("Open"), RecycleBin.Open, "");
         open.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
         menu.Items.Add(open);
-        var empty = Item(L.T("Empty Recycle Bin"), () => { RecycleBin.Empty(_hwnd); _binCount = -2; UpdateBin(); });
+        var empty = Item(L.T("Empty Recycle Bin"), () => { RecycleBin.Empty(_hwnd); _binCount = -2; UpdateBin(); }, "");
         empty.IsEnabled = RecycleBin.Count() != 0;
         menu.Items.Add(empty);
         menu.ShowAt(BinButton, new FlyoutShowOptions { Placement = MenuPlacement });
@@ -88,10 +88,10 @@ sealed partial class DockWindow
         if (S.DockEditMode)
         {
             // after the pinned apps – then dragged where they belong
-            menu.Items.Add(Item(L.T("Add space"), () => EditPins(p => p.Add(new PinnedApp { Spacer = true }))));
-            menu.Items.Add(Item(L.T("Add separator"), () => EditPins(p => p.Add(new PinnedApp { Spacer = true, Line = true }))));
-            if (S.DockOrder.Length > 0) menu.Items.Add(Item(L.T("Original order of the parts"), () => S.DockOrder = ""));
-            menu.Items.Add(Item(L.T("Finish editing"), () => S.DockEditMode = false));
+            menu.Items.Add(Item(L.T("Add space"), () => EditPins(p => p.Add(new PinnedApp { Spacer = true })), ""));
+            menu.Items.Add(Item(L.T("Add separator"), () => EditPins(p => p.Add(new PinnedApp { Spacer = true, Line = true })), ""));
+            if (S.DockOrder.Length > 0) menu.Items.Add(Item(L.T("Original order of the parts"), () => S.DockOrder = "", ""));
+            menu.Items.Add(Item(L.T("Finish editing"), () => S.DockEditMode = false, ""));
             menu.Items.Add(new MenuFlyoutSeparator());
         }
         menu.Items.Add(Item(L.T("Task Manager"), () => Fg.Open("taskmgr.exe"), ""));
@@ -115,17 +115,17 @@ sealed partial class DockWindow
         foreach (var group in groups.Except(last))
         {
             if (menu.Items.Count > 0) menu.Items.Add(new MenuFlyoutSeparator());
-            foreach (var e in group) menu.Items.Add(Item(L.T(e.Id), e.Run));
+            foreach (var e in group) menu.Items.Add(Item(L.T(e.Id), e.Run, PowerMenu.Glyph(e.Id)));
         }
         // like Windows: the power items in one submenu "Shut down or sign out", then Desktop
         if (power.Count > 0)
         {
             if (menu.Items.Count > 0) menu.Items.Add(new MenuFlyoutSeparator());
-            var sub = new MenuFlyoutSubItem { Text = L.T("Shut down or sign out") };
-            foreach (var e in power) sub.Items.Add(Item(L.T(e.Id), e.Run));
+            var sub = new MenuFlyoutSubItem { Text = L.T("Shut down or sign out"), Icon = new FontIcon { Glyph = "" } };
+            foreach (var e in power) sub.Items.Add(Item(L.T(e.Id), e.Run, PowerMenu.Glyph(e.Id)));
             menu.Items.Add(sub);
         }
-        foreach (var e in last.SelectMany(g => g)) menu.Items.Add(Item(L.T(e.Id), e.Run));
+        foreach (var e in last.SelectMany(g => g)) menu.Items.Add(Item(L.T(e.Id), e.Run, PowerMenu.Glyph(e.Id)));
         if (aboveStart && StartButton.Visibility == Visibility.Visible) menu.ShowAt(StartButton, new FlyoutShowOptions { Placement = MenuPlacement });
         else ShowMenuAt(menu);
     }

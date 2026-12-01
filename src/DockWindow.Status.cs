@@ -147,7 +147,7 @@ sealed partial class DockWindow
             menu.Items.Add(item);
         }
         menu.Items.Add(new MenuFlyoutSeparator());
-        menu.Items.Add(Item(L.T("Language settings"), () => Fg.Open("ms-settings:regionlanguage")));
+        menu.Items.Add(Item(L.T("Language settings"), () => Fg.Open("ms-settings:regionlanguage"), ""));
         menu.ShowAt(LangButton, new FlyoutShowOptions { Placement = MenuPlacement });
     }
 
@@ -179,7 +179,7 @@ sealed partial class DockWindow
     void UpdateClock()
     {
         ClockButton.Visibility = V(S.ShowClock && (RightSide || !_main && !S.TopBarOn));
-        _status.ShowDnd();                                              // the moon at the clock or, without it, among the icons
+        _status.ShowDnd();                                              // the Do not disturb moon among the status icons
         if (ClockButton.Visibility != Visibility.Visible) return;
         var now = DateTime.Now;
         TimeText.Text = ClockText.Time(now);

@@ -20,7 +20,7 @@ static class QuickLayout
     public static readonly (string Id, string Name)[] Tiles =
     {
         ("net", "Network"), ("cell", "Mobile data"), ("dnd", "Do not disturb"), ("bt", "Bluetooth"), ("airplane", "Airplane mode"), ("night", "Night light"), ("cast", "Cast"), ("access", "Accessibility"),
-        ("vpn", "VPN"), ("display", "Monitors"), ("awake", "Scheduled shutdown")
+        ("vpn", "VPN"), ("display", "Monitors"), ("awake", "Sleep and shutdown")
     };
 
     static List<string> Split(string s) => (s ?? "").Split('|', StringSplitOptions.RemoveEmptyEntries).ToList();
@@ -345,6 +345,15 @@ static class PowerMode
 {
     [DllImport("powrprof.dll")] static extern uint PowerGetEffectiveOverlayScheme(out Guid mode);
     [DllImport("powrprof.dll")] static extern uint PowerSetActiveOverlayScheme(Guid mode);
+    // the mode chosen in Settings, for the charger and for the battery (Windows 11): the effective overlay can be another
+    // one for a while (it said Balanced while Settings had Best performance – the user, 2026-12-01)
+    [DllImport("powrprof.dll")] static extern uint PowerGetUserConfiguredACPowerMode(out Guid mode);
+    [DllImport("powrprof.dll")] static extern uint PowerGetUserConfiguredDCPowerMode(out Guid mode);
+    [DllImport("powrprof.dll")] static extern uint PowerSetUserConfiguredACPowerMode(in Guid mode);
+    [DllImport("powrprof.dll")] static extern uint PowerSetUserConfiguredDCPowerMode(in Guid mode);
+
+    /// <summary>On the charger (or a PC without a battery).</summary>
+    static bool OnAc => !Native.GetSystemPowerStatus(out var st) || st.ACLineStatus != 0;
 
     public static readonly Guid Efficiency = new("961cc777-2547-4f9d-8174-7d86181b8a7a");
     public static readonly Guid Balanced = Guid.Empty;
@@ -372,7 +381,14 @@ static class PowerMode
 
     static void Read()
     {
-        try { _known = PowerGetEffectiveOverlayScheme(out var g) == 0 ? g : null; }
+        try
+        {
+            Guid g;
+            uint r;
+            try { r = OnAc ? PowerGetUserConfiguredACPowerMode(out g) : PowerGetUserConfiguredDCPowerMode(out g); }
+            catch (EntryPointNotFoundException) { r = PowerGetEffectiveOverlayScheme(out g); }   // older Windows
+            _known = r == 0 ? g : null;
+        }
         catch { _known = null; }
         _readAt = Environment.TickCount64;
     }
@@ -381,6 +397,9 @@ static class PowerMode
     {
         try
         {
+            // as Settings does: the chosen mode for the current power source, and in force now
+            try { _ = OnAc ? PowerSetUserConfiguredACPowerMode(mode) : PowerSetUserConfiguredDCPowerMode(mode); }
+            catch (EntryPointNotFoundException) { }
             bool ok = PowerSetActiveOverlayScheme(mode) == 0;
             if (ok) { _known = mode; _readAt = Environment.TickCount64; }
             return ok;

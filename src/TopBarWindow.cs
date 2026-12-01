@@ -99,9 +99,9 @@ sealed class TopBarWindow : Window, IPanelWindow
         {
             e.Handled = true;
             var menu = NewMenu();
-            menu.Items.Add(Item(L.T("Previous"), async () => await BarMedia.PreviousAsync()));
-            menu.Items.Add(Item(L.T("Play / pause"), async () => await BarMedia.PlayPauseAsync()));
-            menu.Items.Add(Item(L.T("Next"), async () => await BarMedia.NextAsync()));
+            menu.Items.Add(Item(L.T("Previous"), async () => await BarMedia.PreviousAsync(), ""));
+            menu.Items.Add(Item(L.T("Play / pause"), async () => await BarMedia.PlayPauseAsync(), ""));
+            menu.Items.Add(Item(L.T("Next"), async () => await BarMedia.NextAsync(), ""));
             menu.ShowAt(_media, new FlyoutShowOptions { Placement = FlyoutPlacementMode.Bottom });
         };
         _monitorText.Foreground = ThemeBrush.Get("TextFillColorSecondaryBrush");
@@ -154,7 +154,7 @@ sealed class TopBarWindow : Window, IPanelWindow
             ("system", _system), ("app", _app), ("desks", _desks), ("monitor", _monitor), ("media", _media), ("tray", _trayPart), ("keys", _keysPart), ("lang", _lang),
             ("search", _search), ("taskview", _taskView), ("sysbin", _bin), ("downloads", _downloads), ("status", _status.Button), ("clock", _clock), ("desktop", _desktop)
         });
-        foreach (var (id, glyph, name) in new[] { ("night", "", "Night light"), ("cast", "", "Cast"), ("access", "", "Accessibility"), ("display", "", "Monitors"), ("awake", "", "Scheduled shutdown"), ("brightness", "", "Display"), ("power", "", "Power mode") })
+        foreach (var (id, glyph, name) in new[] { ("night", "", "Night light"), ("cast", "", "Cast"), ("access", "", "Accessibility"), ("display", "", "Monitors"), ("awake", "", "Sleep and shutdown"), ("brightness", "", "Display"), ("power", "", "Power mode") })
         {
             var widget = BarButton(glyph, L.T(name));
             widget.Click += (_, _) => { ControlCenterWindow.OpenWith = id; App.Anchor = this; PopupWindow.Toggle("control", () => new ControlCenterWindow()); };
@@ -162,7 +162,7 @@ sealed class TopBarWindow : Window, IPanelWindow
             {
                 e.Handled = true;
                 var menu = NewMenu();
-                menu.Items.Add(Item(L.T("Back to the control center"), () => QuickLayout.SetOnBar(id, false)));
+                menu.Items.Add(Item(L.T("Back to the control center"), () => QuickLayout.SetOnBar(id, false), ""));
                 menu.ShowAt(widget, new FlyoutShowOptions { Placement = FlyoutPlacementMode.Bottom });
             };
             _parts.Add(("w:" + id, widget));
@@ -447,7 +447,7 @@ sealed class TopBarWindow : Window, IPanelWindow
             menu.Items.Add(item);
         }
         menu.Items.Add(new MenuFlyoutSeparator());
-        menu.Items.Add(Item(L.T("Language settings"), () => Fg.Open("ms-settings:regionlanguage")));
+        menu.Items.Add(Item(L.T("Language settings"), () => Fg.Open("ms-settings:regionlanguage"), ""));
         menu.ShowAt(_lang, new FlyoutShowOptions { Placement = FlyoutPlacementMode.Bottom });
     }
 
@@ -520,8 +520,8 @@ sealed class TopBarWindow : Window, IPanelWindow
         var menu = NewMenu();
         if (S.DockEditMode)
         {
-            if (S.TopBarOrder.Length > 0) menu.Items.Add(Item(L.T("Original order of the parts"), () => S.TopBarOrder = ""));
-            menu.Items.Add(Item(L.T("Finish editing"), () => S.DockEditMode = false));
+            if (S.TopBarOrder.Length > 0) menu.Items.Add(Item(L.T("Original order of the parts"), () => S.TopBarOrder = "", ""));
+            menu.Items.Add(Item(L.T("Finish editing"), () => S.DockEditMode = false, ""));
             menu.Items.Add(new MenuFlyoutSeparator());
         }
         menu.Items.Add(Item(L.T("Task Manager"), () => Fg.Open("taskmgr.exe"), "\uE9D9"));
@@ -584,6 +584,17 @@ sealed class TopBarWindow : Window, IPanelWindow
     }
 
     // ───────────────────────── place, auto-hide, full screen ─────────────────────────
+
+    /// <summary>Placed again a few times after a change of the monitors, until Windows has finished it.</summary>
+    public async void Settle()
+    {
+        foreach (int ms in new[] { 300, 1000, 2500, 5000 })
+        {
+            await Task.Delay(ms);
+            if (_closed) return;
+            Place();
+        }
+    }
 
     /// <summary>Along the whole top edge of the monitor of the dock, as high as the bar; the strip is reserved like for the dock.</summary>
     void Place()

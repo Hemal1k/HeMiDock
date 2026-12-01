@@ -69,7 +69,7 @@ sealed partial class ControlCenterWindow
     }
 
     /// <summary>A row of a card: the chosen one has an accent symbol and a check mark.</summary>
-    static Button PageRow(string glyph, string text, bool on, Action click, string sub = null, string backGlyph = null)
+    static Button PageRow(string glyph, string text, bool on, Action click, string sub = null, string backGlyph = null, bool crossed = false)
     {
         var texts = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         texts.Children.Add(new TextBlock { Text = L.T(text), FontSize = 12.5, FontWeight = on ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal, TextTrimming = TextTrimming.CharacterEllipsis });
@@ -77,7 +77,12 @@ sealed partial class ControlCenterWindow
         var grid = new Grid { ColumnSpacing = 10, ColumnDefinitions = { new ColumnDefinition { Width = new GridLength(26) }, new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } } };
         // the signal of a network: the whole fan faint under the bars it has (one bar alone was just a dot)
         if (backGlyph != null) grid.Children.Add(new FontIcon { Glyph = backGlyph, FontSize = 15, Opacity = 0.3, Foreground = Res("TextFillColorPrimaryBrush") });
-        grid.Children.Add(new FontIcon { Glyph = glyph, FontSize = 15, Foreground = on ? Res("AccentTextFillColorPrimaryBrush") : Res("TextFillColorPrimaryBrush") });
+        var ink = on ? Res("AccentTextFillColorPrimaryBrush") : Res("TextFillColorPrimaryBrush");
+        grid.Children.Add(new FontIcon { Glyph = glyph, FontSize = 15, Foreground = ink });
+        // a slash over the symbol (sleep blocked: the moon crossed out), drawn like the bell of Do not disturb
+        if (crossed)
+            grid.Children.Add(new Microsoft.UI.Xaml.Shapes.Line { X1 = 0, Y1 = 0, X2 = 15, Y2 = 15, Width = 15, Height = 15, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+                StrokeThickness = 1.8, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, Stroke = ink });
         Grid.SetColumn(texts, 1);
         grid.Children.Add(texts);
         if (on)

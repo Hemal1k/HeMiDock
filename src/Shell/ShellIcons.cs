@@ -1,4 +1,4 @@
-using System.Runtime.InteropServices;
+﻿using System.Runtime.InteropServices;
 
 namespace HeMiDock;
 
@@ -42,6 +42,15 @@ static class ShellIcons
             return (pixels, bmp.bmWidth, bmp.bmHeight);
         }
         catch (FileNotFoundException) { return null; }                 // a pinned or recent item that is gone (deleted, uninstalled): no icon, nothing to log
+        // a network drive not connected yet (P:\… right after the sign-in, outside the company network): its icon comes with the
+        // next reading; once into the debug log, not as an error
+        catch (DirectoryNotFoundException)
+        {
+            bool first;
+            lock (BadPaths) first = BadPaths.Add(path);
+            if (first) Diag.Write("Icon", "not reachable now: " + path);
+            return null;
+        }
         catch (ArgumentException) when (!LooksLikePath(path))
         {
             // not a path at all (log.txt had binary data read as text): once per text into the debug log with where it came from

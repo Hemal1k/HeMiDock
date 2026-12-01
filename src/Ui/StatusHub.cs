@@ -48,6 +48,21 @@ static class StatusHub
     }
 
     static bool _started;
+    static RadioSwitch _wifiRadio;
+
+    /// <summary>The Wi-Fi radio is turned off (not only disconnected): then the icon is not shown at all, unless a cable is connected.</summary>
+    public static bool WifiOff => _wifiRadio?.State == Windows.Devices.Radios.RadioState.Off;
+
+    static async Task WatchWifiAsync()
+    {
+        try
+        {
+            if (_wifiRadio != null || (_wifiRadio = await RadioSwitch.FindAsync(Windows.Devices.Radios.RadioKind.WiFi)) == null) return;
+            _wifiRadio.StateChanged += Refresh;
+            Refresh();
+        }
+        catch (Exception ex) { Diag.Write("Status", "Wi-Fi radio not readable: " + ex.Message); }
+    }
 
     static void Start()
     {
@@ -65,6 +80,7 @@ static class StatusHub
         // the charger plugged in or out, the battery, sleep and wake
         Microsoft.Win32.SystemEvents.PowerModeChanged += OnPower;
         Weather.Changed += Refresh;
+        _ = WatchWifiAsync();
         Diag.Write("Status", "hub started");
     }
 

@@ -72,7 +72,9 @@ sealed partial class ControlCenterWindow : PopupWindow
             if (_awakeState != null) _awakeState.Text = AwakeText();
         };
         // the network through the one StatusHub of the app (a burst of the events of Windows comes as one notice)
-        _netChanged = async () => { if (_openPage == "wifi" && _adapter != null) await BuildNetworksAsync(); else if (_openPage == null) BuildMain(); };
+        // only while it is open: hidden, it built the main page again at every change of the network (up to 1.3 s of a frozen
+        // dock on a laptop with a VPN, debug log 2026-11-30); opened again it builds it anyway
+        _netChanged = async () => { if (!_visibleNow) return; if (_openPage == "wifi" && _adapter != null) await BuildNetworksAsync(); else if (_openPage == null) BuildMain(); };
         StatusHub.NetworkChanged += _netChanged;
         // the sound at once when Windows tells a change (keys, the dock, another app), not with the next poll
         Action audio = () => { if (_audioPosted) return; _audioPosted = true; Ui.Post(() => { _audioPosted = false; if (_visibleNow) AudioChanged(); }); };
@@ -347,7 +349,7 @@ sealed partial class ControlCenterWindow : PopupWindow
             "access" => ("", L.T("Accessibility"), L.T("Settings"), false, () => Open("ms-settings:easeofaccess"), null),
             "vpn" => ("", "VPN", Vpn.Active() ?? (Vpn.Profiles().Count > 0 ? L.T("Not connected") : L.T("Settings")), Vpn.Active() != null, () => { if (Vpn.Active() == null && Vpn.Profiles().Count == 0) { CloseNow(); Vpn.Toggle(); } else { Vpn.Toggle(); BuildMain(); } }, null),
             "display" => ("", L.T("Monitors"), L.T("Settings"), false, ShowMonitors, null),
-            "awake" => ("", L.T("Scheduled shutdown"), AwakeText(), KeepAwake.IsOn || KeepAwake.ShutdownAt != null, ShowAwake, null),
+            "awake" => ("", L.T("Sleep and shutdown"), AwakeText(), KeepAwake.IsOn || KeepAwake.ShutdownAt != null, ShowAwake, null),
             _ => null
         };
         if (t is not { } tile) return null;
