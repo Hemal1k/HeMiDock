@@ -8,6 +8,31 @@ namespace HeMiDock;
 /// </summary>
 static class SystemPower
 {
+    [System.Runtime.InteropServices.DllImport("powrprof.dll")]
+    static extern uint PowerGetActiveScheme(IntPtr userRootPowerKey, out IntPtr activePolicyGuid);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    static extern IntPtr LocalFree(IntPtr memory);
+
+    static readonly Guid HighPerformanceScheme = new("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c");
+    static readonly Guid UltimatePerformanceScheme = new("e9a42b02-d5df-448d-aa00-03f14749eb61");
+
+    /// <summary>True only for Windows' known High performance / Ultimate performance plans; custom plans stay neutral.</summary>
+    public static bool MaximumPerformance
+    {
+        get
+        {
+            IntPtr memory = IntPtr.Zero;
+            try
+            {
+                if (PowerGetActiveScheme(IntPtr.Zero, out memory) != 0 || memory == IntPtr.Zero) return false;
+                Guid active = System.Runtime.InteropServices.Marshal.PtrToStructure<Guid>(memory);
+                return active == HighPerformanceScheme || active == UltimatePerformanceScheme;
+            }
+            catch (Exception ex) { Diag.Write("Power mode", "active plan not readable: " + ex.Message); return false; }
+            finally { if (memory != IntPtr.Zero) LocalFree(memory); }
+        }
+    }
+
     public const string UpdateShutDown = "Update and shut down", UpdateRestart = "Update and restart";
 
     static bool _pending;
