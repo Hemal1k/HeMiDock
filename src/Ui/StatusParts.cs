@@ -54,7 +54,7 @@ static class StatusData
 static class BluetoothWatch
 {
     static RadioSwitch _radio;
-    static bool _started, _checking;
+    static bool _started, _checking, _again;
 
     public static bool Present => _radio != null;
     public static bool On { get; private set; }
@@ -108,11 +108,15 @@ static class BluetoothWatch
     /// disconnected shows within 5 seconds; once for the dock and the top bar together (they read at the same moment). The
     /// radio switched on or off comes at once by its own event.
     /// </summary>
-    public static Task RecheckAsync() => Environment.TickCount64 - _checkedAt < 4_500 ? Task.CompletedTask : CheckAsync();
+    public static Task RecheckAsync()
+    {
+        if (Environment.TickCount64 - _checkedAt < 1_500) return Task.CompletedTask;
+        return CheckAsync();
+    }
 
     public static async Task CheckAsync()
     {
-        if (_checking) return;
+        if (_checking) { _again = true; return; }
         _checking = true;
         _checkedAt = Environment.TickCount64;
         try
@@ -142,11 +146,20 @@ static class BluetoothWatch
             Battery = battery;
             if (changed) Changed?.Invoke();
         }
-        // E_ABORT: Windows broke off the listing (sleep, the radio switched off meanwhile) – the next reading in 5 s, not a fault
-        // (it filled the error log of a laptop three times a day)
+        // E_ABORT: Windows broke off the listing (sleep, the radio switched off meanwhile) – the next poll retries without treating it as a fault.
         catch (System.Runtime.InteropServices.COMException ex) when (ex.HResult == unchecked((int)0x80004004)) { Diag.Write("Bluetooth", "listing broken off by Windows"); }
         catch (Exception ex) { Log.Write("Bluetooth devices", ex); }
-        _checking = false;
+        finally
+        {
+            _checking = false;
+            // A connection change that arrived while Windows was still listing devices must not be lost.
+            if (_again)
+            {
+                _again = false;
+                _checkedAt = 0;
+                Ui.Post(() => _ = CheckAsync());
+            }
+        }
     }
 }
 
