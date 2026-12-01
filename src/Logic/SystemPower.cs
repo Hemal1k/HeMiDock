@@ -32,11 +32,9 @@ static class SystemPower
             uint result = plugged ? PowerGetUserConfiguredACPowerMode(out Guid mode) : PowerGetUserConfiguredDCPowerMode(out mode);
             if (result == 0) return mode;
         }
-        catch (EntryPointNotFoundException) { }
-        catch (DllNotFoundException) { }
+        catch (Exception ex) { Diag.Write("Power mode", "configured mode not readable: " + ex.Message); }
         try { if (PowerGetEffectiveOverlayScheme(out Guid effective) == 0) return effective; }
-        catch (EntryPointNotFoundException) { }
-        catch (DllNotFoundException) { }
+        catch (Exception ex) { Diag.Write("Power mode", "effective mode not readable: " + ex.Message); }
         return null;
     }
 
