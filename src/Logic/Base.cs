@@ -55,7 +55,7 @@ static class DataFolder
             foreach (var dir in Directory.GetDirectories(folder))
             {
                 string name = Path.GetFileName(dir), to = Path.Combine(config, name);
-                if (name is "Assets" or "Logs" or "Config" || Directory.Exists(to)) continue;
+                if (name is "Assets" or "Logs" or "Config" or "Backup" || Directory.Exists(to)) continue;
                 if (Directory.EnumerateFiles(dir, "*.dll").Any() || Directory.EnumerateFiles(dir, "*.mui").Any()) continue;   // the app's
                 try { Directory.Move(dir, to); moved.Add((dir, to)); } catch { }
             }

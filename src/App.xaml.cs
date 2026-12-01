@@ -102,6 +102,7 @@ public partial class App : Application
         Listen(OpenSignal, TakeOpenRequest);
         Listen(PinSignal, ExplorerVerb.TakeRequests);
         Listen(WorkspaceSignal, WindowManager.TakeRequest);
+        SharedLanguage.Start();                                     // the language shared by the HeMi apps first
         L.Apply(DockSettings.Current.Language);
         Theme.Refresh();
 #if DEBUG
@@ -451,6 +452,7 @@ public partial class App : Application
         Run("read mail", ReadMailNotifications.Start);
         Run("theme", ThemeSchedule.Apply);
         Run("media", () => BarMedia.Watch(true));                         // what is playing, for the control center
+        Run("game mode", GameMode.Apply);                                 // busy background programs slowed down during full screen
         Run("save", ScheduleSave);
     }
 
@@ -495,6 +497,7 @@ public partial class App : Application
         try { KeyboardHook.Stop(); } catch { }
         try { WindowManager.RefreshMarks(end: true); WindowOutlines.Apply(false); } catch { }
         try { ToastMover.Apply(false); } catch { }
+        try { GameMode.Stop(); } catch { }                            // the programs it slowed down get their speed back
         try { DockSettings.Current.Save(); } catch (Exception ex) { Log.Write("Save at the end", ex); }
         ShellHost.Stop();                                              // the taskbar of Windows comes back, the apps give their icons to Explorer
     }

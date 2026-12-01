@@ -79,11 +79,40 @@ static class Watchdog
     }
 }
 
-/// <summary>Copies of the settings and pinned apps (Backups in the settings folder), the five newest are kept.</summary>
+/// <summary>Copies of the settings and pinned apps (Backup\Config in the app's folder), the five newest are kept.</summary>
 static class SettingsBackup
 {
     static readonly string[] Files = { "settings.json", "pinned.json", "startpins.json", "startpins-own.json", "tray.json" };
-    static string Root => AppPaths.Of("Backups");
+    static string Root
+    {
+        get
+        {
+            MoveOld();
+            return AppPaths.Backups;
+        }
+    }
+
+    static bool _moved;
+
+    /// <summary>Once: the backups of versions up to 1.15.0 (Config\Backups) move to Backup\Config.</summary>
+    static void MoveOld()
+    {
+        if (_moved) return;
+        _moved = true;
+        try
+        {
+            string old = AppPaths.Of("Backups");
+            if (!Directory.Exists(old)) return;
+            Directory.CreateDirectory(AppPaths.Backups);
+            foreach (var dir in Directory.GetDirectories(old))
+            {
+                string to = Path.Combine(AppPaths.Backups, Path.GetFileName(dir));
+                if (!Directory.Exists(to)) Directory.Move(dir, to);
+            }
+            if (!Directory.EnumerateFileSystemEntries(old).Any()) Directory.Delete(old);
+        }
+        catch (Exception ex) { Log.Write("Settings backup move", ex); }
+    }
 
     /// <summary>Saves the current state (before an import, a reset, a preset or after an update).</summary>
     public static void Save(string reason)

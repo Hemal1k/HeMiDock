@@ -103,6 +103,9 @@ public sealed partial class DockWindow : Window, IPanelWindow
         // once a second with the other bars (one tick for all, the clocks turn together)
         Action second = Tick;
         SecondTick.Tick += second; _unsubscribe.Add(() => SecondTick.Tick -= second);
+        WinEvents.Handler windowEvent = OnWindowEvent;
+        WinEvents.On(WinEvents.Foreground, windowEvent); WinEvents.On(WinEvents.LocationChange, windowEvent);
+        _unsubscribe.Add(() => { WinEvents.Off(WinEvents.Foreground, windowEvent); WinEvents.Off(WinEvents.LocationChange, windowEvent); });
         _hideTimer.Tick += (_, _) => AutoHideTick();
         _previewTimer.Tick += (_, _) => { _previewTimer.Stop(); ShowPreview(); };
         _previewHide.Tick += (_, _) =>

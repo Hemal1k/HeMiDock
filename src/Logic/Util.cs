@@ -109,7 +109,11 @@ static class Fg
 
             if (Native.GetForegroundWindow() != h)                // fallback: a short Alt press unlocks switching the foreground
             {
+                // the unassigned key 0xE8 between Alt down and up (idea from WinRust): a lone Alt would open the menu bar
+                // of the window that had the focus
                 Native.keybd_event(0x12, 0, 0, UIntPtr.Zero);
+                Native.keybd_event(0xE8, 0, 0, UIntPtr.Zero);
+                Native.keybd_event(0xE8, 0, 2, UIntPtr.Zero);
                 Native.SetForegroundWindow(h);
                 Native.keybd_event(0x12, 0, 2, UIntPtr.Zero);
             }

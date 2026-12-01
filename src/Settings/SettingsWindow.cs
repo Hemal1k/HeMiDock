@@ -863,7 +863,7 @@ sealed partial class SettingsWindow : Window
     {
         var menu = new MenuFlyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.TopEdgeAlignedLeft };
         void Add(string text, Action click) { var i = new MenuFlyoutItem { Text = L.T(text) }; i.Click += (_, _) => click(); menu.Items.Add(i); }
-        Add("Open app folder", () => { Directory.CreateDirectory(AppPaths.Folder); Fg.Run("explorer.exe", $"\"{AppPaths.Folder}\""); });
+        Add("Open app folder", () => { Directory.CreateDirectory(AppPaths.Base); Fg.Run("explorer.exe", $"\"{AppPaths.Base}\""); });
         menu.Items.Add(new MenuFlyoutSeparator());
         Add("Export…", async () =>
         {

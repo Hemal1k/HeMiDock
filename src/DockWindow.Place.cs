@@ -217,22 +217,18 @@ sealed partial class DockWindow
     }
 
     /// <summary>A full-screen app (a video, a game, a presentation) on this monitor: the dock steps away.</summary>
+    readonly FullScreen _fullCheck = new();
+
+    /// <summary>The foreground changed or its window moved: full screen checked at once, not only at the next second.</summary>
+    void OnWindowEvent(uint ev, IntPtr hwnd, int obj, int child)
+    {
+        if (_closed || obj != 0 || ev == WinEvents.LocationChange && hwnd != Native.GetForegroundWindow()) return;
+        UpdateFullScreen();
+    }
+
     void UpdateFullScreen()
     {
-        bool full = false;
-        if (PopupWindow.Current == null && _menusOpen == 0)
-        {
-            if (SHQueryUserNotificationState(out int state) == 0 && state is 3 or 4 && Native.MonitorFromWindow(Native.GetForegroundWindow(), 2) == _mon.Handle) full = true;   // D3D full screen, presentation
-            else
-            {
-                var fg = Native.GetForegroundWindow();
-                if (fg != IntPtr.Zero && !IsShellOrOwn(fg) && Native.GetWindowRect(fg, out var r) && Native.MonitorFromWindow(fg, 2) == _mon.Handle)
-                {
-                    var m = _mon.Bounds;
-                    full = r.Left <= m.Left && r.Top <= m.Top && r.Right >= m.Right && r.Bottom >= m.Bottom && (Native.GetWindowLong(fg, -16) & 0x00C00000) != 0x00C00000;   // no caption
-                }
-            }
-        }
+        bool full = PopupWindow.Current == null && _menusOpen == 0 && _fullCheck.Check(_mon);
         if (full == _fullScreen) return;
         _fullScreen = full;
         if (full) PreviewWindow.HideNow();

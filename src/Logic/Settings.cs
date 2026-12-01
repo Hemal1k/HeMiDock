@@ -17,6 +17,9 @@ static class AppPaths
 
     /// <summary>Log files (only in debug mode, see <see cref="Diag"/>).</summary>
     public static string Logs => Path.Combine(Base, "Logs");
+
+    /// <summary>Backups of the settings: Base\Backup\Config\&lt;time&gt; (the user's wish, 2026-12-01: next to Config, not in it).</summary>
+    public static string Backups => Path.Combine(Base, "Backup", "Config");
 }
 
 /// <summary>Author, version and build of the app (Settings → About).</summary>
@@ -736,6 +739,9 @@ public partial class DockSettings : INotifyPropertyChanged
     /// <summary>Thin outline around the dock.</summary>
     /// <summary>The line around the dock and around all windows of Windows (see <see cref="WindowOutlines"/>).</summary>
     public bool DockOutline { get => _dockOutline; set => Set(ref _dockOutline, value); }
+    bool _gameMode;
+    /// <summary>Game mode: while an app runs in full screen, busy programs in the background get the efficiency mode of Windows (see GameMode).</summary>
+    public bool GameMode { get => _gameMode; set => Set(ref _gameMode, value); }
     /// <summary>The switch in the settings: "Turn off the outline of windows and the dock" (the other way round).</summary>
     [NotStored] public bool NoOutline { get => !DockOutline; set { DockOutline = !value; } }
     /// <summary>Room between the ends of the dock and the first / last icon (px).</summary>

@@ -52,6 +52,8 @@ sealed class DockEntry
     public string IconPath { get; init; }
     public string ExePath { get; init; }
     public PinnedApp Pin { get; init; }
+    /// <summary>The AppUserModelID the app's windows carry (from the shortcut of a pin, or of the first window); null if none.</summary>
+    public string AppId { get; init; }
     public List<TaskWindow> Windows { get; } = new();
     public bool IsRunning => Windows.Count > 0;
     /// <summary>A space or a line between the icons (edit mode), not an app.</summary>
@@ -65,7 +67,6 @@ sealed class DockEntry
 /// <summary>What the dock shows: the pins in their order with their windows, then the other running apps.</summary>
 static class DockModel
 {
-    static readonly Dictionary<string, string> Targets = new(StringComparer.OrdinalIgnoreCase);
 
     public static List<DockEntry> Build(IEnumerable<PinnedApp> pins, IEnumerable<TaskWindow> windows)
     {
@@ -77,26 +78,30 @@ static class DockModel
             string key = pin.Path ?? "shell:AppsFolder\\" + pin.AppId;
             // a Store app: its key, which its windows have too; File Explorer pinned as the app of Windows (taken over from the
             // taskbar) or as its shortcut, which points to no file: its windows are of explorer.exe – they got an icon of their own
-            string exe = pin.Path != null ? TargetOf(pin.Path) ?? (IsExplorerLink(pin.Path) ? ExplorerExe : null)
+            var link = pin.Path != null ? ShortcutOf(pin.Path) : default;
+            string exe = pin.Path != null ? link.Target ?? (IsExplorerLink(pin.Path) ? ExplorerExe : null)
                 : string.Equals(pin.AppId, "Microsoft.Windows.Explorer", StringComparison.OrdinalIgnoreCase) ? ExplorerExe : key;
             string name = pin.Name ?? System.IO.Path.GetFileNameWithoutExtension(pin.Path ?? pin.AppId);
             // File Explorer keeps the name Windows gave it (English on an English Windows) unless renamed: in the dock's language
             if (exe == ExplorerExe && (pin.Name == null || IsExplorerName(pin.Name))) name = L.T("File Explorer");
-            entries.Add(new DockEntry { Name = name, IconPath = key, ExePath = exe, Pin = pin });
+            entries.Add(new DockEntry { Name = name, IconPath = key, ExePath = exe, Pin = pin, AppId = link.AppId });
         }
         foreach (var w in windows.Where(w => w.ExePath != null))
         {
             // a window of a helper program goes to its app (Steam shows its window from steamwebhelper.exe in its folder): to
             // the pinned app, or to an icon of the app itself
-            string exe = entries.Any(e => string.Equals(e.ExePath, w.ExePath, StringComparison.OrdinalIgnoreCase)) ? w.ExePath : HelperOf(w) ?? w.ExePath;
-            var entry = entries.FirstOrDefault(e => string.Equals(e.ExePath, exe, StringComparison.OrdinalIgnoreCase));
+            string exe = entries.Any(e => SameProgram(e.ExePath, w.ExePath)) ? w.ExePath : HelperOf(w) ?? w.ExePath;
+            var entry = Find(entries, exe, w.AppId);
             // a packaged app (shown by its app id) pinned earlier by its program in WindowsApps: still its pin
             if (entry == null && exe.StartsWith("shell:", StringComparison.OrdinalIgnoreCase) && Win32.ProcessPath(w.ProcessId) is { } program)
                 entry = entries.FirstOrDefault(e => string.Equals(e.ExePath, program, StringComparison.OrdinalIgnoreCase));
             // the question of Windows for administrator rights (consent.exe) had a plain icon: the shield of User Account Control
             if (entry == null && exe.EndsWith(@"\consent.exe", StringComparison.OrdinalIgnoreCase))
                 entries.Add(entry = new DockEntry { Name = L.T("Administrator rights"), IconPath = UacIcon, ExePath = exe });
-            if (entry == null) entries.Add(entry = new DockEntry { Name = NameOf(exe), IconPath = exe, ExePath = exe });
+            // a web app installed from a browser (Brave, Chrome, Edge) runs as the browser: its own icon and name, as in Windows
+            if (entry == null && IsWebApp(w.AppId) && WebAppName(w.AppId) is { } webName)
+                entries.Add(entry = new DockEntry { Name = webName, IconPath = @"shell:AppsFolder\" + w.AppId, ExePath = exe, AppId = w.AppId });
+            if (entry == null) entries.Add(entry = new DockEntry { Name = NameOf(exe), IconPath = exe, ExePath = exe, AppId = w.AppId });
             entry.Windows.Add(w);
         }
         // the running apps that are not pinned in the order the user dragged them to (the rest after them, as they came)
@@ -112,6 +117,45 @@ static class DockModel
         }
         return entries;
     }
+
+    /// <summary>
+    /// The icon a window of <paramref name="exe"/> with the AppUserModelID <paramref name="aumid"/> goes to (ideas from WinRust,
+    /// MIT/Apache-2.0): the pin with the same id first (a pinned web app, a pinned profile of a browser), then one of the
+    /// same program – a web app never joins its browser, and the browser's windows never join a pinned web app.
+    /// </summary>
+    static DockEntry Find(List<DockEntry> entries, string exe, string aumid)
+    {
+        bool hasId = !string.IsNullOrEmpty(aumid);
+        if (hasId && entries.FirstOrDefault(e => e.Pin != null && string.Equals(e.AppId, aumid, StringComparison.OrdinalIgnoreCase)) is { } byId) return byId;
+        var same = entries.Where(e => SameProgram(e.ExePath, exe)).ToList();
+        if (same.Count == 0) return null;
+        if (hasId && same.FirstOrDefault(e => string.Equals(e.AppId, aumid, StringComparison.OrdinalIgnoreCase)) is { } exact) return exact;
+        if (IsWebApp(aumid)) return null;
+        return same.FirstOrDefault(e => !IsWebApp(e.AppId));
+    }
+
+    /// <summary>The id of a web app installed from a Chromium browser ("Brave._crx_…", "MSEdge._crx_…").</summary>
+    static bool IsWebApp(string aumid) => aumid?.Contains("_crx_", StringComparison.OrdinalIgnoreCase) == true;
+
+    static string WebAppName(string aumid)
+    {
+        string key = @"shell:AppsFolder\" + aumid;
+        if (Names.TryGetValue(key, out var known)) return known;
+        string name = null;
+        try { name = AppShell.AppName(key); } catch { }
+        return Names[key] = string.IsNullOrWhiteSpace(name) || name == aumid ? null : name;
+    }
+
+    /// <summary>
+    /// The same program, also across its updates: apps installed by Squirrel (Discord, Slack …) run from a folder of their
+    /// version (…\Discord\app-1.0.9187\Discord.exe), which changes with every update.
+    /// </summary>
+    internal static bool SameProgram(string a, string b) =>
+        string.Equals(a, b, StringComparison.OrdinalIgnoreCase)
+        || a != null && b != null && a.Contains(@"\app-", StringComparison.OrdinalIgnoreCase) && b.Contains(@"\app-", StringComparison.OrdinalIgnoreCase)
+           && string.Equals(VersionFolder.Replace(a, @"\"), VersionFolder.Replace(b, @"\"), StringComparison.OrdinalIgnoreCase);
+
+    static readonly System.Text.RegularExpressions.Regex VersionFolder = new(@"\\app-\d[^\\]*\\", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
     /// <summary>The order of the running apps that are not pinned, as the user dragged them (their programs; for this run).</summary>
     static readonly List<string> RunningOrder = new();
@@ -203,20 +247,65 @@ static class DockModel
         return Names[exe] = string.IsNullOrWhiteSpace(name) ? System.IO.Path.GetFileNameWithoutExtension(exe) : name;
     }
 
-    /// <summary>The program a shortcut opens (remembered, shortcuts do not change while the dock runs).</summary>
-    static string TargetOf(string path)
+    internal readonly record struct Link(string Target, string AppId);
+    static readonly Dictionary<string, Link> Links = new(StringComparer.OrdinalIgnoreCase);
+
+    [System.Runtime.InteropServices.DllImport("shell32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern int SHGetPropertyStoreFromParsingName(string path, IntPtr bind, int flags, ref Guid iid, out ManagedShell.Interop.NativeMethods.IPropertyStore store);
+
+    /// <summary>
+    /// The program a shortcut opens and the AppUserModelID it gives its windows (remembered, shortcuts do not change while the
+    /// dock runs). The shortcut of a Squirrel app opens Update.exe --processStart Discord.exe: the app itself instead.
+    /// </summary>
+    internal static Link ShortcutOf(string path)
     {
-        if (!path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) return path;
-        if (Targets.TryGetValue(path, out var known)) return known;
-        string target = null;
+        if (!path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) return new Link(path, null);
+        if (Links.TryGetValue(path, out var known)) return known;
+        string target = null, args = null;
         try
         {
             dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
-            target = Environment.ExpandEnvironmentVariables((string)shell.CreateShortcut(path).TargetPath ?? "");
+            dynamic link = shell.CreateShortcut(path);
+            target = Environment.ExpandEnvironmentVariables((string)link.TargetPath ?? "");
+            args = (string)link.Arguments;
             System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shell);
         }
         catch (Exception ex) { Log.Write("Shortcut " + path, ex); }
-        return Targets[path] = string.IsNullOrEmpty(target) ? null : target;
+        if (string.IsNullOrEmpty(target)) target = null;
+        else if (SquirrelApp(target, args) is { } app) target = app;
+        return Links[path] = new Link(target, ShortcutAppId(path));
+    }
+
+    /// <summary>The program Update.exe of Squirrel starts (--processStart "Discord.exe"), in its newest version; null if not one.</summary>
+    internal static string SquirrelApp(string target, string args)
+    {
+        if (string.IsNullOrEmpty(args) || !System.IO.Path.GetFileName(target).Equals("Update.exe", StringComparison.OrdinalIgnoreCase)) return null;
+        var m = System.Text.RegularExpressions.Regex.Match(args, @"--processStart(?:=|\s+)""?([^""\s]+)""?", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if (!m.Success) return null;
+        try
+        {
+            string dir = System.IO.Path.GetDirectoryName(target);
+            return Directory.GetDirectories(dir, "app-*").Select(d => System.IO.Path.Combine(d, m.Groups[1].Value)).Where(File.Exists)
+                .OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
+        }
+        catch { return null; }
+    }
+
+    /// <summary>The AppUserModelID set in a shortcut (System.AppUserModel.ID); null if none.</summary>
+    static string ShortcutAppId(string path)
+    {
+        ManagedShell.Interop.NativeMethods.IPropertyStore store = null;
+        try
+        {
+            var iid = typeof(ManagedShell.Interop.NativeMethods.IPropertyStore).GUID;
+            if (SHGetPropertyStoreFromParsingName(path, IntPtr.Zero, 0, ref iid, out store) != 0 || store == null) return null;
+            var key = new ManagedShell.Interop.NativeMethods.PROPERTYKEY { fmtid = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), pid = 5 };
+            store.GetValue(ref key, out var value);
+            try { return value.Value as string is { Length: > 0 } id ? id : null; }
+            finally { value.Clear(); }
+        }
+        catch { return null; }
+        finally { if (store != null) System.Runtime.InteropServices.Marshal.ReleaseComObject(store); }
     }
 }
 
@@ -236,7 +325,7 @@ static class Launcher
                 return;
             }
             var pin = entry.Pin;
-            if (pin?.AppId is { Length: > 0 } id) Process.Start(new ProcessStartInfo("explorer.exe", $"\"shell:AppsFolder\\{id}\"") { UseShellExecute = true });
+            if ((pin?.AppId ?? (pin == null && entry.IconPath?.StartsWith(@"shell:AppsFolder\", StringComparison.OrdinalIgnoreCase) == true ? entry.AppId : null)) is { Length: > 0 } id) Process.Start(new ProcessStartInfo("explorer.exe", $"\"shell:AppsFolder\\{id}\"") { UseShellExecute = true });
             else Process.Start(new ProcessStartInfo(pin?.Path ?? entry.ExePath) { UseShellExecute = true, Arguments = pin?.Arguments ?? "" });
         }
         catch (Exception ex) { Log.Write("Start " + entry.Name, ex); }

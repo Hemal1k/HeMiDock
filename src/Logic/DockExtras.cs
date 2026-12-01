@@ -20,8 +20,24 @@ static class QuickLayout
     public static readonly (string Id, string Name)[] Tiles =
     {
         ("net", "Network"), ("cell", "Mobile data"), ("dnd", "Do not disturb"), ("bt", "Bluetooth"), ("airplane", "Airplane mode"), ("night", "Night light"), ("cast", "Cast"), ("access", "Accessibility"),
-        ("vpn", "VPN"), ("display", "Monitors"), ("awake", "Sleep and shutdown")
+        ("vpn", "VPN"), ("display", "Monitors"), ("awake", "Sleep and shutdown"), ("keyboard", "Touch keyboard"), ("sticky", "Sticky keys"), ("filter", "Filter keys")
     };
+
+    /// <summary>Quick buttons added after 1.15.0: hidden on an installation that chose its buttons before (switched on by the pencil).</summary>
+    static readonly string[] Added = { "keyboard", "sticky", "filter" };
+
+    static void HideAdded()
+    {
+        var s = DockSettings.Current;
+        if (s.QuickHidden == Unset) return;
+        var order = Split(s.QuickTiles);
+        var fresh = Added.Where(a => !order.Contains(a)).ToList();
+        if (fresh.Count == 0) return;
+        var hidden = Split(s.QuickHidden);
+        hidden.AddRange(fresh.Where(a => !hidden.Contains(a)));
+        s.QuickHidden = string.Join("|", hidden);
+        s.QuickTiles = string.Join("|", order.Concat(fresh));
+    }
 
     static List<string> Split(string s) => (s ?? "").Split('|', StringSplitOptions.RemoveEmptyEntries).ToList();
 
@@ -75,12 +91,14 @@ static class QuickLayout
     public static bool IsShown(string id)
     {
         if (DockSettings.Current.QuickHidden == Unset) ChooseDefault(App.HasBluetooth, App.HasCellular);   // asked before the radios were found
+        HideAdded();
         return !Split(DockSettings.Current.QuickHidden).Contains(id);
     }
 
     public static void SetShown(string id, bool shown)
     {
         if (DockSettings.Current.QuickHidden == Unset) ChooseDefault(App.HasBluetooth, App.HasCellular);
+        HideAdded();
         var hidden = Split(DockSettings.Current.QuickHidden);
         hidden.Remove(id);
         if (!shown) hidden.Add(id);

@@ -221,8 +221,11 @@ sealed class TopBarWindow : Window, IPanelWindow
         NotificationBadge.Watch(true);
         VirtualDesktops.Watch();
         // the name of the active app when another window comes to the front (it was asked for 7 times a second)
-        WinEvents.Handler foreground = (_, _, _, _) => UpdateAppName();
+        WinEvents.Handler foreground = (_, _, _, _) => { UpdateAppName(); UpdateFullScreen(); };
         WinEvents.On(WinEvents.Foreground, foreground); _unsubscribe.Add(() => WinEvents.Off(WinEvents.Foreground, foreground));
+        // full screen at once when the window in front changes its size (a video going full screen)
+        WinEvents.Handler moved = (_, hwnd, obj, _) => { if (obj == 0 && hwnd == Native.GetForegroundWindow()) UpdateFullScreen(); };
+        WinEvents.On(WinEvents.LocationChange, moved); _unsubscribe.Add(() => WinEvents.Off(WinEvents.LocationChange, moved));
         // once a second with the other bars (one tick for all, the clocks turn together); the quick tick only when needed
         Action second = SlowTick;
         SecondTick.Tick += second; _unsubscribe.Add(() => SecondTick.Tick -= second);
@@ -632,24 +635,16 @@ sealed class TopBarWindow : Window, IPanelWindow
         // the keyboard language every 5 s (the status icons: StatusHub)
         if (++_tick % 5 == 0) UpdateLanguage();
         if (_tick == 1) Place();
-        // a full-screen app on this monitor: the bar steps away
-        bool full = false;
-        var fg = Native.GetForegroundWindow();
-        if (PopupWindow.Current == null && _menusOpen == 0 && fg != IntPtr.Zero && Native.MonitorFromWindow(fg, 2) == _mon.Handle)
-        {
-            Native.GetWindowThreadProcessId(fg, out uint pid);
-            var cls = new System.Text.StringBuilder(32);
-            GetClassName(fg, cls, cls.Capacity);
-            if (pid != Environment.ProcessId && cls.ToString() is not ("Progman" or "WorkerW"))
-            {
-                if (SHQueryUserNotificationState(out int state) == 0 && state is 3 or 4) full = true;
-                else if (Native.GetWindowRect(fg, out var r))
-                {
-                    var m = _mon.Bounds;
-                    full = r.Left <= m.Left && r.Top <= m.Top && r.Right >= m.Right && r.Bottom >= m.Bottom && (Native.GetWindowLong(fg, -16) & 0x00C00000) != 0x00C00000;
-                }
-            }
-        }
+        UpdateFullScreen();
+    }
+
+    readonly FullScreen _fullCheck = new();
+
+    /// <summary>A full-screen app on this monitor: the bar steps away.</summary>
+    void UpdateFullScreen()
+    {
+        if (_closed || _mon == null) return;
+        bool full = PopupWindow.Current == null && _menusOpen == 0 && _fullCheck.Check(_mon);
         if (full != _fullScreen) { _fullScreen = full; ApplyVisible(); }
     }
 

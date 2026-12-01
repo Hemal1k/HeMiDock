@@ -390,7 +390,7 @@ static class SearchEngine
 
         try
         {
-            string sql = "SELECT TOP 40 System.ItemNameDisplay, System.ItemPathDisplay FROM SystemIndex " +
+            string sql = "SELECT TOP 40 System.ItemNameDisplay, System.ItemPathDisplay, System.ItemUrl FROM SystemIndex " +
                          $"WHERE SCOPE='file:' AND System.ItemNameDisplay LIKE '%{safe}%' ORDER BY System.DateModified DESC";
             using var conn = new OleDbConnection("Provider=Search.CollatorDSO;Extended Properties='Application=Windows';");
             conn.Open();
@@ -400,7 +400,12 @@ static class SearchEngine
             {
                 if (ct.IsCancellationRequested) return list;
                 string name = r.IsDBNull(0) ? null : r.GetString(0);
-                string path = r.IsDBNull(1) ? null : r.GetString(1);
+                string shown = r.IsDBNull(1) ? null : r.GetString(1);
+                // the path as it is on the disk: the shown one has the folder names in the language of Windows
+                // ("C:\Users\Veřejné\Veřejné dokumenty" for C:\Users\Public\Documents) – no icon, nothing to open
+                string url = r.IsDBNull(2) ? null : r.GetString(2);
+                string path = url != null && url.StartsWith("file:", StringComparison.OrdinalIgnoreCase) ? url[5..].Replace('/', '\\') : shown;
+                if (shown != null && !File.Exists(path) && !Directory.Exists(path)) path = shown;
                 if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(path)) continue;
                 if (path.Contains(@"\AppData\", StringComparison.OrdinalIgnoreCase) || path.Contains(@"\Start Menu\", StringComparison.OrdinalIgnoreCase)
                     || path.Contains(@"\$Recycle.Bin", StringComparison.OrdinalIgnoreCase) || path.StartsWith(Environment.GetFolderPath(Environment.SpecialFolder.Windows), StringComparison.OrdinalIgnoreCase)
@@ -412,7 +417,7 @@ static class SearchEngine
                 {
                     Kind = dir ? EntryKind.Folder : EntryKind.File,
                     Name = name,
-                    Subtitle = System.IO.Path.GetDirectoryName(path) ?? path,
+                    Subtitle = System.IO.Path.GetDirectoryName(shown ?? path) ?? path,
                     Key = path,
                     IconKey = path,
                     IconIsFile = true,

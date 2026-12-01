@@ -344,9 +344,15 @@ sealed partial class ControlCenterWindow : PopupWindow
                 async () => { await _cell.SetStateAsync(_cell.State == RadioState.On ? RadioState.Off : RadioState.On); }, null),
             "airplane" when (_wifi != null || _bt != null || _cell != null) && AirplaneMode.IsOn is bool a => ("", L.T("Airplane mode"), L.T(a ? "On" : "Off"), a, () => { AirplaneMode.Set(!a); BuildMain(); }, null),
             "dnd" => ("", L.T("Do not disturb"), L.T(Dnd.IsOn ? "On" : "Off"), Dnd.IsOn, () => { Dnd.Set(!Dnd.IsOn); BuildMain(); }, null),
-            "night" => ("", L.T("Night light"), L.T("Settings"), false, () => Open("ms-settings:nightlight"), null),
+            // switched right here when its state can be read (NightLight), else its Settings page as before
+            "night" => NightLight.IsOn is bool n
+                ? ("", L.T("Night light"), L.T(n ? "On" : "Off"), n, () => { if (!NightLight.Set(!n)) Open("ms-settings:nightlight"); else BuildMain(); }, null)
+                : ("", L.T("Night light"), L.T("Settings"), false, () => Open("ms-settings:nightlight"), null),
             "cast" => ("", L.T("Cast"), L.T("Wireless display"), false, () => _ = ShowCastAsync(), null),
             "access" => ("", L.T("Accessibility"), L.T("Settings"), false, () => Open("ms-settings:easeofaccess"), null),
+            "keyboard" => ("", L.T("Touch keyboard"), L.T("Show or hide"), false, () => { CloseNow(); TouchKeyboard.Toggle(); }, null),
+            "sticky" => ("", L.T("Sticky keys"), L.T(AccessKeys.Sticky ? "On" : "Off"), AccessKeys.Sticky, () => { AccessKeys.Sticky = !AccessKeys.Sticky; BuildMain(); }, null),
+            "filter" => ("", L.T("Filter keys"), L.T(AccessKeys.Filter ? "On" : "Off"), AccessKeys.Filter, () => { AccessKeys.Filter = !AccessKeys.Filter; BuildMain(); }, null),
             "vpn" => ("", "VPN", Vpn.Active() ?? (Vpn.Profiles().Count > 0 ? L.T("Not connected") : L.T("Settings")), Vpn.Active() != null, () => { if (Vpn.Active() == null && Vpn.Profiles().Count == 0) { CloseNow(); Vpn.Toggle(); } else { Vpn.Toggle(); BuildMain(); } }, null),
             "display" => ("", L.T("Monitors"), L.T("Settings"), false, ShowMonitors, null),
             "awake" => ("", L.T("Sleep and shutdown"), AwakeText(), KeepAwake.IsOn || KeepAwake.ShutdownAt != null, ShowAwake, null),

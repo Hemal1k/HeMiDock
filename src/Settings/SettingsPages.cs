@@ -73,6 +73,7 @@ sealed partial class SettingsWindow
         ChoiceRow(general, "Lighter drawing", "Solid panels without shadows, frosted glass and animations", nameof(DockSettings.LowGraphicsChoice),
             hasBattery ? new[] { "Off", "On", "With a low battery" } : new[] { "Off", "On" });
         Depends(AddHint(general, "Turned on automatically: this PC's graphics card probably can't render transparency."), () => DockSettings.LegacyGpu);
+        ToggleRow(general, "Background programs in efficiency mode while gaming", "While a game or another app runs in full screen, programs that keep the processor busy in the background run in the efficiency mode of Windows – the game keeps the fast cores", nameof(DockSettings.GameMode));
         ChoiceRow(general, "Notification position", "At the clock, top right with the top bar", nameof(DockSettings.ToastPosition),
             "Automatic", "At the clock", "Top right", "Top left", "Bottom right", "Bottom left");
         Header(general, "Updates");
