@@ -8,6 +8,53 @@ namespace HeMiDock;
 /// </summary>
 static class SystemPower
 {
+    [System.Runtime.InteropServices.DllImport("powrprof.dll")]
+    static extern uint PowerGetUserConfiguredACPowerMode(out Guid powerModeGuid);
+    [System.Runtime.InteropServices.DllImport("powrprof.dll")]
+    static extern uint PowerGetUserConfiguredDCPowerMode(out Guid powerModeGuid);
+    [System.Runtime.InteropServices.DllImport("powrprof.dll", EntryPoint = "PowerGetEffectiveOverlayScheme")]
+    static extern uint PowerGetEffectiveOverlayScheme(out Guid powerModeGuid);
+    [System.Runtime.InteropServices.DllImport("powrprof.dll")]
+    static extern uint PowerGetActiveScheme(IntPtr userRootPowerKey, out IntPtr activePolicyGuid);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    static extern IntPtr LocalFree(IntPtr memory);
+
+    static readonly Guid BestEfficiencyMode = new("961cc777-2547-4f9d-8174-7d86181b8a7a");
+    static readonly Guid BestPerformanceMode = new("ded574b5-45a0-4f42-8737-46345c09c238");
+    static readonly Guid HighPerformanceScheme = new("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c");
+    static readonly Guid UltimatePerformanceScheme = new("e9a42b02-d5df-448d-aa00-03f14749eb61");
+
+    /// <summary>The user's selected Windows 11 power mode for the current power source; null when Windows cannot report it.</summary>
+    static Guid? UserPowerMode(bool plugged)
+    {
+        try
+        {
+            uint result = plugged ? PowerGetUserConfiguredACPowerMode(out Guid mode) : PowerGetUserConfiguredDCPowerMode(out mode);
+            if (result == 0) return mode;
+        }
+        catch (Exception ex) { Diag.Write("Power mode", "configured mode not readable: " + ex.Message); }
+        try { if (PowerGetEffectiveOverlayScheme(out Guid effective) == 0) return effective; }
+        catch (Exception ex) { Diag.Write("Power mode", "effective mode not readable: " + ex.Message); }
+        return null;
+    }
+
+    public static bool EnergySaving(bool plugged) => UserPowerMode(plugged) == BestEfficiencyMode;
+
+    /// <summary>Maximum performance is shown only for Windows' explicit Best performance mode or known high-performance plans.</summary>
+    public static bool MaximumPerformance(bool plugged)
+    {
+        if (UserPowerMode(plugged) is Guid mode) return mode == BestPerformanceMode;
+        IntPtr memory = IntPtr.Zero;
+        try
+        {
+            if (PowerGetActiveScheme(IntPtr.Zero, out memory) != 0 || memory == IntPtr.Zero) return false;
+            Guid active = System.Runtime.InteropServices.Marshal.PtrToStructure<Guid>(memory);
+            return active == HighPerformanceScheme || active == UltimatePerformanceScheme;
+        }
+        catch (Exception ex) { Diag.Write("Power mode", "active plan not readable: " + ex.Message); return false; }
+        finally { if (memory != IntPtr.Zero) LocalFree(memory); }
+    }
+
     public const string UpdateShutDown = "Update and shut down", UpdateRestart = "Update and restart";
 
     static bool _pending;

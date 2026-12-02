@@ -30,7 +30,7 @@ sealed partial class StartWindow
             }
             return;
         }
-        var grid = TileGrid();
+        var grid = TileGrid(_layout == 0 ? Math.Max(200, (S.StartWidth - 72) / (_allAppsExpanded ? 2 : 1)) : null);
         foreach (var e in pins) grid.Children.Add(Tile(e, pinned: true));
         _pinned.Children.Add(grid);
     }
@@ -38,11 +38,11 @@ sealed partial class StartWindow
     static readonly global::Windows.UI.ViewManagement.UISettings TextSettings = new();
     static double TextScale { get { try { return Math.Max(1, TextSettings.TextScaleFactor); } catch { return 1; } } }
 
-    VariableSizedWrapGrid TileGrid()
+    VariableSizedWrapGrid TileGrid(double? availableWidth = null)
     {
         // full screen: whole tiles per row, every row as wide as a full one (the grid stays centred with even margins)
         if (FullScreen) return new VariableSizedWrapGrid { Orientation = Orientation.Horizontal, ItemWidth = FullTile, ItemHeight = FullTile * 0.85, MaximumRowsOrColumns = FullColumns, Width = FullColumns * FullTile, HorizontalAlignment = HorizontalAlignment.Center };
-        double available = Math.Clamp(S.StartWidth, 460, 960) - 40 - 8;
+        double available = availableWidth ?? (Math.Clamp(S.StartWidth, 460, 960) - 40 - 8);
         int columns = Math.Max(3, (int)(available / (S.StartIconSize * 2.6)));
         double w = Math.Floor(available / columns);
         // room for two lines of the name in the text size of Windows (Accessibility → Text size): with a fixed height the
@@ -90,7 +90,7 @@ sealed partial class StartWindow
             _allList.Children.Add(head);
             if (grid)
             {
-                var tiles = TileGrid();
+                var tiles = TileGrid(_layout == 0 ? Math.Max(200, S.StartWidth / 2 - 60) : null);
                 foreach (var e in items) tiles.Children.Add(Tile(e));
                 _allList.Children.Add(tiles);
                 continue;

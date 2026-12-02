@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
+using Path = Microsoft.UI.Xaml.Shapes.Path;
 
 namespace HeMiDock;
 
@@ -10,7 +11,7 @@ namespace HeMiDock;
 sealed record StatusSnapshot(
     List<string> Mic, List<string> Cam, List<string> Place, bool Dnd, string Vpn, bool MicMuted, IntPtr[] Layouts, IntPtr Layout, int Removable,
     (string Glyph, bool Connected, string Tip, bool Both) Net, (float Level, bool Mute, string Name)? Audio,
-    (int Percent, bool Plugged, bool Charging, bool Saver, int SecondsLeft)? Battery, bool UpdateRestart, bool Security);
+    (int Percent, bool Plugged, bool Charging, bool Saver, int SecondsLeft)? Battery, bool EnergySaving, bool MaximumPerformance, bool UpdateRestart, bool Security);
 
 /// <summary>
 /// The state of the status icons, read in the background: it took 65 ms on the thread of the interface every few seconds
@@ -35,6 +36,8 @@ static class StatusData
     static StatusSnapshot Read()
     {
         var s = DockSettings.Current;
+        var battery = StatusInfo.Battery();
+        bool plugged = battery?.Plugged ?? true;
         return new StatusSnapshot(
             s.ShowPrivacy ? Privacy.InUse("microphone") : new List<string>(),
             s.ShowCameraUse ? Privacy.InUse("webcam") : new List<string>(),
@@ -42,7 +45,9 @@ static class StatusData
             Dnd.IsOn, Vpn.Active(), AudioControl.MicNow() is { Mute: true },
             InputLanguage.Layouts(), InputLanguage.Current,
             s.ShowRemovable ? RemovableDrives.Now().Count : 0,
-            StatusInfo.Network(), AudioControl.Now(), StatusInfo.Battery(), s.ShowStatusSigns && SystemPower.UpdatePending,
+            StatusInfo.Network(), AudioControl.Now(), battery,
+            SystemPower.EnergySaving(plugged) || battery is { Saver: true },
+            SystemPower.MaximumPerformance(plugged), s.ShowStatusSigns && SystemPower.UpdatePending,
             s.ShowSecurity && SecurityStatus.Refresh());
     }
 }
@@ -54,7 +59,7 @@ static class StatusData
 static class BluetoothWatch
 {
     static RadioSwitch _radio;
-    static bool _started, _checking;
+    static bool _started, _checking, _again;
 
     public static bool Present => _radio != null;
     public static bool On { get; private set; }
@@ -104,15 +109,18 @@ static class BluetoothWatch
     static long _checkedAt;
 
     /// <summary>
-    /// With the reading of the status icons (every 5 seconds): the connected devices listed again, so a device connected or
-    /// disconnected shows within 5 seconds; once for the dock and the top bar together (they read at the same moment). The
-    /// radio switched on or off comes at once by its own event.
+    /// With the reading of the status icons (about every 2 seconds): the connected devices are listed again, so a device
+    /// connected or disconnected is reflected promptly; once for the dock and the top bar together. A radio switch is immediate.
     /// </summary>
-    public static Task RecheckAsync() => Environment.TickCount64 - _checkedAt < 4_500 ? Task.CompletedTask : CheckAsync();
+    public static Task RecheckAsync()
+    {
+        if (Environment.TickCount64 - _checkedAt < 1_500) return Task.CompletedTask;
+        return CheckAsync();
+    }
 
     public static async Task CheckAsync()
     {
-        if (_checking) return;
+        if (_checking) { _again = true; return; }
         _checking = true;
         _checkedAt = Environment.TickCount64;
         try
@@ -142,11 +150,20 @@ static class BluetoothWatch
             Battery = battery;
             if (changed) Changed?.Invoke();
         }
-        // E_ABORT: Windows broke off the listing (sleep, the radio switched off meanwhile) – the next reading in 5 s, not a fault
-        // (it filled the error log of a laptop three times a day)
+        // E_ABORT: Windows broke off the listing (sleep, the radio switched off meanwhile) – the next poll retries without treating it as a fault.
         catch (System.Runtime.InteropServices.COMException ex) when (ex.HResult == unchecked((int)0x80004004)) { Diag.Write("Bluetooth", "listing broken off by Windows"); }
         catch (Exception ex) { Log.Write("Bluetooth devices", ex); }
-        _checking = false;
+        finally
+        {
+            _checking = false;
+            // A connection change that arrived while Windows was still listing devices must not be lost.
+            if (_again)
+            {
+                _again = false;
+                _checkedAt = 0;
+                Ui.Post(() => _ = CheckAsync());
+            }
+        }
     }
 }
 
@@ -164,6 +181,8 @@ sealed class StatusParts
     readonly FontIcon _netCable = new() { Glyph = "", HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Visibility = Visibility.Collapsed };
     Grid _netBox;
     readonly BatteryIcon _bat = new();
+    readonly Path _powerSaver = PowerIcon("M13.8,2.2 C7.2,1.6 2.1,4.7 2.1,9.2 C2.1,12.1 4.3,14 7.1,14 C11.5,14 14.2,9.4 13.8,2.2 Z M3.4,12.8 C5.8,10.1 8.4,7.7 12.1,4.3");
+    readonly Path _powerPerformance = PowerIcon("M2,12 A6,6 0 1 1 14,12 M8,8 L11.5,4.5 M3,12 H13");
     readonly TextBlock _weatherText = Text(), _volText = Text(), _batText = Text();
     readonly Grid _btIcon = new() { VerticalAlignment = VerticalAlignment.Center };
     readonly Line _btOff;
@@ -241,6 +260,14 @@ sealed class StatusParts
     static DockSettings S => DockSettings.Current;
 
     static FontIcon Glyph(string g) => new() { Glyph = g, FontSize = 15, VerticalAlignment = VerticalAlignment.Center };
+    static Path PowerIcon(string geometry) => new()
+    {
+        Data = (Geometry)Microsoft.UI.Xaml.Markup.XamlBindingHelper.ConvertValue(typeof(Geometry), geometry),
+        Width = 16, Height = 16, Stretch = Stretch.Uniform, Stroke = ThemeBrush.Get("TextFillColorPrimaryBrush"),
+        StrokeThickness = 1.35, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
+        StrokeLineJoin = PenLineJoin.Round, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed,
+        IsHitTestVisible = false
+    };
     // cut to the height of the letters (as the keyboard language): with the room of the line the numbers sat higher than the icons
     static TextBlock Text() => new() { FontSize = 12, VerticalAlignment = VerticalAlignment.Center, TextLineBounds = TextLineBounds.Tight };
 
@@ -280,7 +307,7 @@ sealed class StatusParts
         _appUpdate.Children.Add(_appUpdateIcon);
         _appUpdate.Tapped += (_, e) => { e.Handled = true; AppUpdateMenu(_appUpdate); };
         _appUpdate.RightTapped += (_, e) => { e.Handled = true; AppUpdateMenu(_appUpdate); };
-        foreach (var e in new UIElement[] { _appUpdate, _updateIcon, _security, _privacy, _place, _dnd, _vpn, _micMute, _weather, _weatherText, _netBox, _btPanel, _volPanel, _batPanel }) _icons.Children.Add(e);
+        foreach (var e in new UIElement[] { _appUpdate, _updateIcon, _security, _privacy, _place, _dnd, _vpn, _micMute, _weather, _weatherText, _netBox, _btPanel, _volPanel, _powerSaver, _powerPerformance, _batPanel }) _icons.Children.Add(e);
         if (host != null) { Button = host; host.Content = _icons; }      // the dock: its own button (its place, click and wheel)
         else
         {
@@ -476,6 +503,13 @@ sealed class StatusParts
         _bt.FontSize = Math.Round(S.StatusIconSize * 1.1);
         _vol.FontSize = Math.Round(S.StatusIconSize * 1.1);
         _bat.Size = S.StatusIconSize + 1;
+        _powerSaver.Width = _powerSaver.Height = _powerPerformance.Width = _powerPerformance.Height = S.StatusIconSize;
+        bool saving = d.EnergySaving || d.Battery is { Saver: true };
+        bool performance = !saving && d.MaximumPerformance;
+        _powerSaver.Visibility = V(saving);
+        _powerPerformance.Visibility = V(performance);
+        if (saving) ToolTipService.SetToolTip(_powerSaver, L.T("Battery saver"));
+        if (performance) ToolTipService.SetToolTip(_powerPerformance, L.T("Best performance"));
         _btOff.Width = _btOff.Height = Math.Round(S.StatusIconSize * 0.85);   // as big as the icon, not the whole bar
         var (mic, cam) = (d.Mic, d.Cam);
         _privacy.Visibility = V(mic.Count + cam.Count > 0);
@@ -512,8 +546,16 @@ sealed class StatusParts
         if (d.Battery is { } b && S.ShowBattery)
         {
             _batPanel.Visibility = Visibility.Visible;
-            _bat.Show(b.Percent, b.Plugged);
+            _bat.Show(b.Percent, b.Plugged, b.Charging);
             _batText.Text = S.ShowBatteryPercent ? b.Percent + " %" : "";
+            string batteryState = b.Charging ? "Cargando" : b.Plugged ? "Conectado a la corriente" : "Con batería";
+            string batteryTip = $"{batteryState} · {b.Percent} %";
+            if (b.SecondsLeft > 0 && !b.Charging)
+            {
+                var remaining = TimeSpan.FromSeconds(b.SecondsLeft);
+                batteryTip += $" · {remaining.Hours} h {remaining.Minutes} min restantes";
+            }
+            ToolTipService.SetToolTip(_batPanel, batteryTip);
         }
         else _batPanel.Visibility = Visibility.Collapsed;
         bool weather = S.WeatherOn && Weather.Text.Length > 0;

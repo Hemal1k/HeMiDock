@@ -380,8 +380,8 @@ public partial class DockSettings : INotifyPropertyChanged
     public int DockPosition { get => _dockPosition; set => Set(ref _dockPosition, value == 3 && TopBar ? 0 : Math.Clamp(value, 0, 3)); }   // the top edge belongs to the top bar
     public bool IsVertical => DockPosition is 1 or 2;
 
-    /// <summary>Language of the app: 0 = follow Windows, 1 = English, 2 = Czech.</summary>
-    public int Language { get => _language; set => Set(ref _language, Math.Clamp(value, 0, 2)); }
+    /// <summary>Language of the app: 0 = follow Windows, 1 = English, 2 = Czech, 3 = Spanish.</summary>
+    public int Language { get => _language; set => Set(ref _language, Math.Clamp(value, 0, 3)); }
 
     /// <summary>0 = follow Windows (light / dark mode), 1 = always light, 2 = always dark.</summary>
     public int ThemeMode { get => _themeMode; set => Set(ref _themeMode, Math.Clamp(value, 0, 2)); }

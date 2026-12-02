@@ -34,7 +34,7 @@ Requirements: Windows 10 2004 or newer / Windows 11, x64 or ARM64.
 - **Calendar** with the notifications of Windows and the events of Outlook or an internet calendar.
 - **Window manager**: zones, always on top, workspaces, rules for apps.
 - **Keyboard shortcuts** for every action; settings with search, export / import and automatic backups.
-- **English and Czech** – follows the language of Windows, or set it in Settings → General. The installer is in English and Czech too.
+- **English, Czech and Spanish (Latin American)** – follows the language of Windows, or set it in Settings → General. The installer is currently in English and Czech.
 
 ## Network
 

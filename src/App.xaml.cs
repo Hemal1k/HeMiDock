@@ -180,8 +180,15 @@ public partial class App : Application
         // with a message loop – a setting changed in the background (a schedule, a reading) started them where none came
         DockSettings.Current.PropertyChanged += (_, _) =>
         {
-            if (SynchronizationContext.Current == Ui.Context) { StartServices(); Diag.Apply(); }
-            else Ui.Post(() => { StartServices(); Diag.Apply(); });
+            // Persist every setting change after the debounce (including the selected language).
+            // The timer belongs to the UI thread, so background changes are posted there too.
+            if (SynchronizationContext.Current == Ui.Context)
+            {
+                StartServices();
+                Diag.Apply();
+                ScheduleSave();
+            }
+            else Ui.Post(() => { StartServices(); Diag.Apply(); ScheduleSave(); });
         };
 
         _measureArg = Diag.Measuring;

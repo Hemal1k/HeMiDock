@@ -71,9 +71,10 @@ sealed partial class StartWindow
             RefreshAll();
             return;
         }
-        var list = FullScreen ? (Panel)TileGridFor(folder.Children.Count) : new StackPanel { Spacing = 1 };
-        foreach (var c in folder.Children) list.Children.Add(FullScreen ? Tile(c, pinned: StartPins.IsGroup(folder.Key)) : Row(c, pinned: StartPins.IsGroup(folder.Key)));
-        if (FullScreen) { ShowCard(list, folder.Name); return; }
+        bool overlay = FullScreen || _layout == 0;
+        var list = overlay ? (Panel)TileGridFor(folder.Children.Count) : new StackPanel { Spacing = 1 };
+        foreach (var c in folder.Children) list.Children.Add(overlay ? Tile(c, pinned: StartPins.IsGroup(folder.Key)) : Row(c, pinned: StartPins.IsGroup(folder.Key)));
+        if (overlay) { ShowCard(list, folder.Name); return; }
         var back = new Button { Style = DockButton, Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { new FontIcon { Glyph = "", FontSize = 13 }, new TextBlock { Text = folder.Name, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold } } } };
         back.Click += (_, _) => ShowHomePage();
         _main.Content = new ScrollViewer { Content = new StackPanel { Spacing = 8, Children = { back, list } }, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
@@ -81,7 +82,7 @@ sealed partial class StartWindow
 
     VariableSizedWrapGrid TileGridFor(int count)
     {
-        var g = TileGrid();
+        var g = TileGrid(_layout == 0 ? Math.Max(200, Math.Min(440, S.StartWidth - 72)) : null);
         g.MaximumRowsOrColumns = Math.Clamp(count, 1, 5);
         if (FullScreen) g.Width = g.MaximumRowsOrColumns * FullTile;
         return g;
@@ -97,6 +98,7 @@ sealed partial class StartWindow
         {
             Child = new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 640 },
             Padding = new Thickness(24), CornerRadius = new CornerRadius(12), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+            MaxWidth = FullScreen ? double.NaN : Math.Min(520, _root.ActualWidth > 0 ? _root.ActualWidth - 72 : S.StartWidth - 72),
             Background = new SolidColorBrush(global::Windows.UI.Color.FromArgb(0xE6, 0x2A, 0x2A, 0x30)), BorderBrush = Res("CardStrokeColorDefaultBrush"), BorderThickness = new Thickness(1)
         };
         card.Tapped += (_, e) => { if (!ReferenceEquals(e.OriginalSource, card)) return; e.Handled = true; };

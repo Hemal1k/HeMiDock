@@ -144,7 +144,7 @@ sealed partial class ControlCenterWindow
         var row = new Grid();
         row.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children =
         {
-            Battery(b.Percent, b.Plugged),
+            Battery(b.Percent, b.Plugged, b.Charging),
             new StackPanel { Children = { new TextBlock { Text = b.Percent + " %", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold }, new TextBlock { Text = state, FontSize = 11, Foreground = Res("TextFillColorSecondaryBrush") } } }
         } });
         row.Children.Add(saver);
@@ -162,7 +162,7 @@ sealed partial class ControlCenterWindow
         var head = new Grid { ColumnSpacing = 6, ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition { Width = GridLength.Auto } } };
         head.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center, Children =
         {
-            Battery(b.Percent, b.Plugged),
+            Battery(b.Percent, b.Plugged, b.Charging),
             new StackPanel { Children = { new TextBlock { Text = b.Percent + " %", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold }, new TextBlock { Text = state, FontSize = 11, Foreground = Res("TextFillColorSecondaryBrush") } } }
         } });
         var saver = new ToggleButton { IsChecked = BatterySaver.IsOn == true, IsEnabled = BatterySaver.IsOn != null, Padding = new Thickness(8, 6, 8, 6), VerticalAlignment = VerticalAlignment.Center,
@@ -195,7 +195,7 @@ sealed partial class ControlCenterWindow
         return Card(panel);
     }
 
-    static BatteryIcon Battery(int percent, bool plugged) { var i = new BatteryIcon { Size = 20 }; i.Show(percent, plugged); return i; }
+    static BatteryIcon Battery(int percent, bool plugged, bool charging) { var i = new BatteryIcon { Size = 20 }; i.Show(percent, plugged, charging); return i; }
 
     FrameworkElement MediaCard()
     {
