@@ -678,7 +678,7 @@ sealed class CalendarWindow : PopupWindow
             try
             {
                 if (n.AppInfo?.AppUserModelId is { Length: > 0 } aumid)
-                    target = @"shell:AppsFolder\\" + aumid;
+                    target = @"shell:AppsFolder\" + aumid;
             }
             catch { }
             target ??= AppCatalog.Apps.FirstOrDefault(a => a.Name.Equals(app, StringComparison.OrdinalIgnoreCase))?.Key;
