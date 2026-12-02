@@ -205,8 +205,11 @@ sealed partial class DockWindow
     /// TransformToVisual then fails with E_UNEXPECTED (log.txt had it about once a day) – the notification goes to the corner.
     internal (Native.RECT Anchor, double GapDip, int Edge)? ClockAnchor(MonInfo mon)
     {
-        if (ClockButton.Visibility != Visibility.Visible || !_visible || !ClockButton.IsLoaded || ClockButton.XamlRoot == null) return null;
-        try { return (AnchorRect(ClockButton), 10 + Overflow * 0.3, Edge); }
-        catch (COMException ex) { Diag.Write("ToastMover", "the clock is not drawn right now: " + ex.Message); return null; }
+        if (ClockButton.Visibility != Visibility.Visible) return _clockAnchor = null;
+        // hidden for a moment (full screen, auto-hide) or not drawn right now: where it was – the notification still goes there
+        if (!_visible || !ClockButton.IsLoaded || ClockButton.XamlRoot == null) return _clockAnchor;
+        try { return _clockAnchor = (AnchorRect(ClockButton), 10 + Overflow * 0.3, Edge); }
+        catch (COMException ex) { Diag.Write("ToastMover", "the clock is not drawn right now: " + ex.Message); return _clockAnchor; }
     }
+    (Native.RECT Anchor, double GapDip, int Edge)? _clockAnchor;
 }

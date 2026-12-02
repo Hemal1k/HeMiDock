@@ -308,7 +308,7 @@ static class Diag
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
 
     /// <summary>The process of the window in front (a freeze while a game, VMware or Explorer is busy points there).</summary>
-    static string Foreground()
+    internal static string Foreground()
     {
         try
         {

@@ -452,6 +452,7 @@ public partial class App : Application
         Run("read mail", ReadMailNotifications.Start);
         Run("theme", ThemeSchedule.Apply);
         Run("media", () => BarMedia.Watch(true));                         // what is playing, for the control center
+        Run("power", DockSettings.WatchPower);                            // lighter drawing in energy saver mode / with a low battery
         Run("game mode", GameMode.Apply);                                 // busy background programs slowed down during full screen
         Run("save", ScheduleSave);
     }

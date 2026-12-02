@@ -240,7 +240,7 @@ sealed partial class DockWindow
         var icon = new Grid { Children = { image }, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         if (image.Source == null)                                         // no icon at all: the symbol of an app instead of an empty place
             Pictures.Into(image, entry.IconPath, isFile: entry.Pin != null && entry.Pin.AppId == null, program: entry.ExePath,
-                missing: () => icon.Children.Insert(0, new FontIcon { Glyph = "", FontSize = Math.Round(px * 0.7), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }));
+                missing: () => { Diag.Write("Icon", $"none for {entry.IconPath} (program {entry.ExePath})"); icon.Children.Insert(0, new FontIcon { Glyph = "", FontSize = Math.Round(px * 0.7), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }); });
         if (entry.Windows.Select(w => w.Overlay).FirstOrDefault(o => o != null) is { } overlay)
             icon.Children.Add(new Image { Width = px * 0.5, Height = px * 0.5, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, -3, -3), Source = Pictures.ForSize(overlay, px * 0.5) });
         else if (entry.IsMail && UnreadMail.HasMail)                   // the overlay of Outlook goes to the hidden taskbar of Windows: the own envelope

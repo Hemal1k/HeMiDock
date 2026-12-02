@@ -79,6 +79,7 @@ public sealed partial class DockWindow : Window, IPanelWindow
     internal DockWindow(MonInfo monitor, bool main, bool measure)
     {
         InitializeComponent();
+        BadgeFill.Fill = ThemeBrush.Accent; BadgeText.Foreground = ThemeBrush.AccentText;   // the colour of the app, which follows the settings at once
         _status = new StatusParts(StatusButton);                        // the status icons, the same as on the top bar
         ClockRow.Children.Insert(0, _status.ClockMoon);                 // Do not disturb: the moon left of the time and date
         _status.ClockShown = () => ClockButton.Visibility == Visibility.Visible;
@@ -106,6 +107,8 @@ public sealed partial class DockWindow : Window, IPanelWindow
         WinEvents.Handler windowEvent = OnWindowEvent;
         WinEvents.On(WinEvents.Foreground, windowEvent); WinEvents.On(WinEvents.LocationChange, windowEvent);
         _unsubscribe.Add(() => { WinEvents.Off(WinEvents.Foreground, windowEvent); WinEvents.Off(WinEvents.LocationChange, windowEvent); });
+        Action popup = () => DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, UpdateFullScreen);   // after the pop-up took the foreground
+        PopupWindow.CurrentChanged += popup; _unsubscribe.Add(() => PopupWindow.CurrentChanged -= popup);
         _hideTimer.Tick += (_, _) => AutoHideTick();
         _previewTimer.Tick += (_, _) => { _previewTimer.Stop(); ShowPreview(); };
         _previewHide.Tick += (_, _) =>

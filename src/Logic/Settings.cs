@@ -533,9 +533,9 @@ public partial class DockSettings : INotifyPropertyChanged
     public bool NoTransparency => GlassMode == 2;
     /// <summary>Lighter drawing switched on by the user (off by default).</summary>
     public bool LowGraphicsOn { get => _lowGraphicsOn; set => Set(ref _lowGraphicsOn, value); }
-    /// <summary>Lighter drawing also while the battery is low (on by default): battery saver, or on battery at 20 % or less.</summary>
+    /// <summary>Lighter drawing also in energy saver mode or while the battery is low (on by default): energy / battery saver, or on battery at 20 % or less.</summary>
     public bool LowGraphicsOnBattery { get => _lowGraphicsOnBattery; set { Set(ref _lowGraphicsOnBattery, value); CheckBattery(); } }
-    /// <summary>The two switches as one choice of the settings: 0 = off, 1 = always, 2 = with a low battery (battery saver or 20 %).</summary>
+    /// <summary>The two switches as one choice of the settings: 0 = off, 1 = always, 2 = in energy saver mode or with a low battery (20 %).</summary>
     [NotStored]
     public int LowGraphicsChoice
     {
@@ -567,10 +567,34 @@ public partial class DockSettings : INotifyPropertyChanged
         catch { return false; }
     }
     /// <summary>Called regularly: the look changes when the battery becomes low or is charged again.</summary>
+    static bool EnergySaverOn()
+    {
+        try { return Windows.System.Power.PowerManager.EnergySaverStatus == Windows.System.Power.EnergySaverStatus.On; }
+        catch { return false; }
+    }
+
+    /// <summary>
+    /// Watches the battery and the energy saver of Windows from the start of the dock: before, the state was read only when
+    /// the setting changed, so the lighter drawing never came by itself.
+    /// </summary>
+    public static void WatchPower()
+    {
+        void Check(object _, object __) => Ui.Post(Current.CheckBattery);
+        try
+        {
+            Windows.System.Power.PowerManager.EnergySaverStatusChanged += Check;
+            Windows.System.Power.PowerManager.PowerSupplyStatusChanged += Check;
+            Windows.System.Power.PowerManager.RemainingChargePercentChanged += Check;
+        }
+        catch (Exception ex) { Log.Write("WatchPower", ex); }
+        Current.CheckBattery();
+    }
+
     public void CheckBattery()
     {
-        bool low = _lowGraphicsOnBattery && Native.GetSystemPowerStatus(out var st) && st.BatteryFlag != 128 && st.BatteryLifePercent != 255
-                   && (st.SystemStatusFlag == 1 || st.ACLineStatus != 1 && st.BatteryLifePercent <= 20);
+        // energy saver of Windows (also on a PC without a battery: Settings → System → Power), battery saver, or on battery at 20 %
+        bool low = _lowGraphicsOnBattery && (EnergySaverOn() || Native.GetSystemPowerStatus(out var st) && st.BatteryFlag != 128 && st.BatteryLifePercent != 255
+                   && (st.SystemStatusFlag == 1 || st.ACLineStatus != 1 && st.BatteryLifePercent <= 20));
         if (low == _batteryLow) return;
         _batteryLow = low;
         Diag.Write("Battery", low ? "low – lighter drawing" : "no longer low");
@@ -739,9 +763,6 @@ public partial class DockSettings : INotifyPropertyChanged
     /// <summary>Thin outline around the dock.</summary>
     /// <summary>The line around the dock and around all windows of Windows (see <see cref="WindowOutlines"/>).</summary>
     public bool DockOutline { get => _dockOutline; set => Set(ref _dockOutline, value); }
-    bool _gameMode;
-    /// <summary>Game mode: while an app runs in full screen, busy programs in the background get the efficiency mode of Windows (see GameMode).</summary>
-    public bool GameMode { get => _gameMode; set => Set(ref _gameMode, value); }
     /// <summary>The switch in the settings: "Turn off the outline of windows and the dock" (the other way round).</summary>
     [NotStored] public bool NoOutline { get => !DockOutline; set { DockOutline = !value; } }
     /// <summary>Room between the ends of the dock and the first / last icon (px).</summary>

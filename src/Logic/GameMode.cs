@@ -1,4 +1,4 @@
-using System.Runtime.InteropServices;
+﻿using System.Runtime.InteropServices;
 
 namespace HeMiDock;
 
@@ -49,15 +49,17 @@ static class GameMode
 
     static string File => AppPaths.Of("gamemode.txt");
 
-    /// <summary>Turns game mode on or off by the setting (also gives back what a crash left slowed down).</summary>
+    /// <summary>
+    /// Starts watching for full screen (also gives back what a crash left slowed down). Always on since 2026-12-02 (the user's
+    /// choice): it does something only while an app is in full screen and undoes it after, so a switch in the settings was
+    /// not needed.
+    /// </summary>
     public static void Apply()
     {
         lock (Gate)
         {
             if (!_leftoversDone) { _leftoversDone = true; RestoreLeftovers(); }
-            bool on = DockSettings.Current.GameMode;
-            if (on && _timer == null) _timer = new Timer(_ => Check(), null, Tick, Tick);
-            else if (!on && _timer != null) { _timer.Dispose(); _timer = null; RestoreAll(); }
+            _timer ??= new Timer(_ => Check(), null, Tick, Tick);
         }
     }
 

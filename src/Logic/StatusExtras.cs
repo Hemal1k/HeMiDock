@@ -8,47 +8,109 @@ namespace HeMiDock;
 /// Notifications of Windows at the clock or in another corner of the screen (Settings → General, automatic by
 /// default). Windows shows them in its own window ("New notification" of ShellExperienceHost) and puts it back into the
 /// corner for every notification – it is watched with window events and moved at once, to where the calendar opens.
+/// The events come to a thread of its own (not the thread of the interface): a busy or frozen interface (the debug log had
+/// freezes of seconds) left the notification in the corner, or moved it only after it had been seen there. The place of the
+/// clock is taken from the interface every second and kept while the dock is hidden (full screen, auto-hide): before, a
+/// notification that came then (the "snip saved" after PrtScn) stayed in the corner.
 /// </summary>
 static class ToastMover
 {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, System.Text.StringBuilder s, int n);
+    delegate void WinEventProc(IntPtr hook, uint ev, IntPtr hwnd, int obj, int child, uint thread, uint time);
+    [DllImport("user32.dll")] static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr module, WinEventProc proc, uint pid, uint thread, uint flags);
+    [DllImport("user32.dll")] static extern bool UnhookWinEvent(IntPtr hook);
+    [DllImport("user32.dll")] static extern int GetMessage(out ThreadMsg m, IntPtr h, uint min, uint max);
+    [DllImport("user32.dll")] static extern bool PostThreadMessage(uint thread, uint msg, IntPtr w, IntPtr l);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [StructLayout(LayoutKind.Sequential)] struct ThreadMsg { public IntPtr Hwnd; public uint Message; public IntPtr W, L; public uint Time; public int X, Y; }
 
     const uint SwpMoveOnly = 0x1 | 0x4 | 0x10;                        // NOSIZE | NOZORDER | NOACTIVATE
+    const uint WM_QUIT = 0x12;
 
-    static readonly WinEvents.Handler Proc = (ev, hwnd, obj, child) => OnEvent(ev, hwnd, obj, child);
     static readonly uint[] Events = { WinEvents.Show, WinEvents.LocationChange, WinEvents.Uncloaked };
-    static bool _on;
-    static readonly Dictionary<IntPtr, bool> Known = new();          // window → is the notification window (it lives long)
+    static readonly object Gate = new();
+    static volatile bool _on;
+    static uint _threadId;                                           // the thread of the hooks (0 = none)
     static IntPtr _toast;                                            // the notification window last moved
+    static readonly Dictionary<IntPtr, bool> Known = new();          // window → is the notification window (it lives long); the hook thread only
+
+    /// <summary>The clock per monitor, taken on the thread of the interface (the hook thread must not touch XAML).</summary>
+    static volatile Anchor[] _anchors = Array.Empty<Anchor>();
+    sealed record Anchor(IntPtr Monitor, (Native.RECT Anchor, double GapDip, int Edge)? At);
 
     /// <summary>The windows of notifications that are moved, with the shadow room around them (DIP): another app needs only one more line here.</summary>
-    static readonly (Func<IntPtr, bool> IsToast, int ShadowDip)[] Sources =
+    static readonly (Func<IntPtr, bool, bool> IsToast, int ShadowDip)[] Sources =
     {
         (IsToastWindow, 14),
         (IsSteamToast, 0)
     };
 
+    /// <summary>On / off (the thread of the interface).</summary>
     public static void Apply(bool on)
     {
-        if (on == _on) return;
+        if (on == _on) { if (on) RefreshAnchors(); return; }
         _on = on;
         if (on)
         {
-            // shown, moved, and uncloaked: the window of the notifications is shown while still cloaked (invisible) and
-            // uncloaked only later – it was not a notification at the moment it was shown, and stayed in the corner (another notebook)
-            foreach (var ev in Events) WinEvents.On(ev, Proc);
+            RefreshAnchors();
+            SecondTick.Tick += RefreshAnchors;
+            var ready = new ManualResetEventSlim();
+            new Thread(() => Run(ready)) { IsBackground = true, Name = "Notifications", Priority = ThreadPriority.AboveNormal }.Start();
+            ready.Wait(2000);
             Diag.Write("Notifications", "shown at the dock");
             return;
         }
-        foreach (var ev in Events) WinEvents.Off(ev, Proc);
+        SecondTick.Tick -= RefreshAnchors;
+        lock (Gate) { if (_threadId != 0) PostThreadMessage(_threadId, WM_QUIT, IntPtr.Zero, IntPtr.Zero); _threadId = 0; }
         // back into the corner right away (Windows itself would do it only with the next notification)
-        if (_toast != IntPtr.Zero && Native.IsWindowVisible(_toast) && Native.GetWindowRect(_toast, out var r))
+        var toast = _toast;
+        if (toast != IntPtr.Zero && Native.IsWindowVisible(toast) && Native.GetWindowRect(toast, out var r))
         {
-            var work = MonitorOf(_toast).Work;
-            Native.SetWindowPos(_toast, IntPtr.Zero, work.Right - (r.Right - r.Left), work.Bottom - (r.Bottom - r.Top), 0, 0, SwpMoveOnly);
+            var work = MonitorOf(toast).Work;
+            Native.SetWindowPos(toast, IntPtr.Zero, work.Right - (r.Right - r.Left), work.Bottom - (r.Bottom - r.Top), 0, 0, SwpMoveOnly);
         }
         Diag.Write("Notifications", "shown in the corner");
+    }
+
+    /// <summary>The place of the clock now, for every monitor (every second and when switched on; the thread of the interface).</summary>
+    static void RefreshAnchors()
+    {
+        try
+        {
+            if (Host.ToastAnchor is not { } anchor) return;
+            _anchors = Monitors.All().Select(m => new Anchor(m.Handle, anchor(m))).ToArray();
+        }
+        catch (Exception ex) { Log.Write("ToastMover anchors", ex); }
+    }
+
+    static (Native.RECT Anchor, double GapDip, int Edge)? AnchorOn(IntPtr monitor) => _anchors.FirstOrDefault(a => a.Monitor == monitor)?.At;
+
+    /// <summary>The thread of the hooks: its own message loop, the events come to it at once.</summary>
+    static void Run(ManualResetEventSlim ready)
+    {
+        WinEventProc proc = OnEvent;                                 // kept alive below until the loop ends
+        var hooks = new List<IntPtr>();
+        try
+        {
+            lock (Gate) _threadId = GetCurrentThreadId();
+            // shown, moved, and uncloaked: the window of the notifications is shown while still cloaked (invisible) and
+            // uncloaked only later – it was not a notification at the moment it was shown, and stayed in the corner (another notebook)
+            foreach (var ev in Events)
+            {
+                var h = SetWinEventHook(ev, ev, IntPtr.Zero, proc, 0, 0, 2);   // WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS
+                if (h != IntPtr.Zero) hooks.Add(h); else Diag.Write("Notifications", $"the hook of 0x{ev:X} failed");
+            }
+            ready.Set();
+            while (GetMessage(out _, IntPtr.Zero, 0, 0) > 0) { }
+        }
+        catch (Exception ex) { Log.Write("ToastMover thread", ex); }
+        finally
+        {
+            foreach (var h in hooks) UnhookWinEvent(h);
+            GC.KeepAlive(proc);
+            ready.Set();
+        }
     }
 
     static MonInfo MonitorOf(IntPtr h)
@@ -58,19 +120,23 @@ static class ToastMover
         return all.FirstOrDefault(m => m.Handle == handle) ?? all[0];
     }
 
-    static void OnEvent(uint ev, IntPtr hwnd, int obj, int child)
+    static void OnEvent(IntPtr hook, uint ev, IntPtr hwnd, int obj, int child, uint thread, uint time)
     {
-        if (obj != 0 || child != 0 || hwnd == IntPtr.Zero) return;   // only whole windows (not the cursor, carets …)
+        if (!_on || obj != 0 || child != 0 || hwnd == IntPtr.Zero) return;   // only whole windows (not the cursor, carets …)
         try
         {
             foreach (var (isToast, shadowDip) in Sources)
-                if (isToast(hwnd)) { Place(hwnd, shadowDip); break; }
+                if (isToast(hwnd, ev == WinEvents.LocationChange)) { Place(hwnd, shadowDip); break; }
         }
         catch (Exception ex) { Log.Write("ToastMover", ex); }
     }
 
-    /// <summary>The window of the notification banners: a CoreWindow of ShellExperienceHost, always on top, not the full-height notification center.</summary>
-    static bool IsToastWindow(IntPtr h)
+    /// <summary>
+    /// The window of the notification banners: a CoreWindow of ShellExperienceHost, always on top, not the full-height
+    /// notification center. Windows puts it into the corner while it is still cloaked and uncloaks it there – the window
+    /// moved before is taken also while cloaked, so it is at the clock before it can be seen (it flashed in the corner).
+    /// </summary>
+    static bool IsToastWindow(IntPtr h, bool moved)
     {
         if (!Known.TryGetValue(h, out bool toast))
         {
@@ -87,13 +153,14 @@ static class ToastMover
             Known[h] = toast;
         }
         // always on top is checked every time: Windows creates the window without it (a first look would be remembered wrongly)
-        if (!toast || (Native.GetWindowLong(h, -20) & 0x8) == 0 || !Native.IsWindowVisible(h) || Native.IsCloaked(h) || !Native.GetWindowRect(h, out var r)) return false;
+        if (!toast || (Native.GetWindowLong(h, -20) & 0x8) == 0 || !Native.IsWindowVisible(h) || !Native.GetWindowRect(h, out var r)) return false;
+        if (Native.IsCloaked(h) && !(moved && h == _toast)) return false;
         var work = MonitorOf(h).Work;
         return r.Bottom - r.Top < (work.Bottom - work.Top) * 0.9;      // the notification center (Win+N) is as high as the screen; a screenshot in a notification makes it tall
     }
 
     /// <summary>Steam draws its notifications itself, in a window of its own named "notificationtoasts_…"; its name is read every time, Steam sets it after creating the window.</summary>
-    static bool IsSteamToast(IntPtr h)
+    static bool IsSteamToast(IntPtr h, bool moved)
     {
         var text = new System.Text.StringBuilder(64);
         GetClassName(h, text, text.Capacity);
@@ -107,8 +174,9 @@ static class ToastMover
     {
         var mon = MonitorOf(h);
         int place = DockSettings.Current.ToastPlace;
+        var clock = AnchorOn(mon.Handle);
         // at the clock, but no clock to keep to (hidden, another monitor): the corner at the bottom right instead of nothing
-        if (place == 1 && Host.ToastAnchor?.Invoke(mon) == null) place = 4;
+        if (place == 1 && clock == null) place = 4;
         if (place != 1)                                                 // a corner of the free part of the screen
         {
             if (!Native.GetWindowRect(h, out var now)) return;
@@ -121,7 +189,7 @@ static class ToastMover
             if (now.Left != tx || now.Top != ty) Native.SetWindowPos(h, IntPtr.Zero, tx, ty, 0, 0, SwpMoveOnly);
             return;
         }
-        if (Host.ToastAnchor?.Invoke(mon) is not { } at || !Native.GetWindowRect(h, out var r)) return;
+        if (clock is not { } at || !Native.GetWindowRect(h, out var r)) return;
         _toast = h;
         double scale = Native.MonitorDpi(mon.Handle) ?? 1;
         int w = r.Right - r.Left, ht = r.Bottom - r.Top;

@@ -395,7 +395,8 @@ sealed class SetupWindow : Window
                 Choice("Animation speed", nameof(DockSettings.AnimationSpeed), "Slow", "Normal", "Fast", "Off"),
             }
         };
-        p.Children.Add(Choice("Lighter drawing", nameof(DockSettings.LowGraphicsChoice), "Off", "On", "With a low battery"));
+        bool hasBattery = Native.GetSystemPowerStatus(out var power) && power.BatteryFlag != 128 && power.BatteryLifePercent != 255;
+        p.Children.Add(Choice("Lighter drawing", nameof(DockSettings.LowGraphicsChoice), "Off", "On", hasBattery ? "In energy saver mode or with a low battery" : "In energy saver mode"));
 
         // the look in detail – always open for "Custom", otherwise the preset is just a starting point
         p.Children.Add(Section("Look in detail"));

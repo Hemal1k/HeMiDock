@@ -16,12 +16,23 @@ class PopupWindow : Window
     [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr h);
 
     static readonly Dictionary<string, PopupWindow> Pool = new();
-    public static new PopupWindow Current { get; private set; }
+    public static new PopupWindow Current
+    {
+        get => _current;
+        private set { if (_current == value) return; _current = value; CurrentChanged?.Invoke(); }
+    }
+    static PopupWindow _current;
+    /// <summary>
+    /// A pop-up opened or closed: the dock and the top bar step back in at once over a full-screen app (Start by the Win key in
+    /// a game) – the window events of the own app do not come (the hook skips the own process), they waited up to a second before.
+    /// </summary>
+    public static event Action CurrentChanged;
 
     protected IntPtr Hwnd { get; }
     readonly string _kind;
     readonly DispatcherTimer _watch = new() { Interval = TimeSpan.FromMilliseconds(200) };
-    bool _visible;
+    bool _visible, _bounced;
+    long _openedAt;
     Windows.Graphics.RectInt32 _placed;
 
     protected PopupWindow(string kind)
@@ -39,7 +50,22 @@ class PopupWindow : Window
         NoFrame.Apply(Hwnd);
         int round = 2;
         Win32.DwmSetWindowAttribute(Hwnd, 33, ref round, 4);
-        Activated += (_, e) => { if (e.WindowActivationState == WindowActivationState.Deactivated && _visible && !KeepOpen) CloseNow(); };
+        Activated += (_, e) =>
+        {
+            if (e.WindowActivationState != WindowActivationState.Deactivated || !_visible || KeepOpen) return;
+            // the window that was in front took the focus back right after the opening (a full-screen game or another app
+            // after Fg.Force let go of its input, ~10 ms): Start by the Win key closed at once, invisible. Taken back once.
+            bool clicked = (Native.GetAsyncKeyState(0x01) & 0x8000) != 0 || (Native.GetAsyncKeyState(0x02) & 0x8000) != 0;
+            if (!_bounced && !clicked && Environment.TickCount64 - _openedAt < 400)
+            {
+                _bounced = true;
+                Diag.Write("Popup", $"{_kind} lost the focus to {Diag.Foreground()} right after opening: taken back");
+                DispatcherQueue.TryEnqueue(() => { if (_visible) { Activate(); Fg.Force(Hwnd); } });
+                return;
+            }
+            Diag.Write("Popup", $"{_kind} closed: it lost the focus to {Diag.Foreground()}");
+            CloseNow();
+        };
         // opened by a key the window does not always get the focus (and so never loses it): while it is open, a click of the
         // mouse beside it closes it – unless the app in front is this one (a menu of the pop-up itself)
         _watch.Tick += (_, _) =>
@@ -107,6 +133,8 @@ class PopupWindow : Window
         Diag.Write("Popup", $"{kind} built in {watch.ElapsedMilliseconds} ms");   // debug mode only
         Current = w;
         w._visible = true;
+        w._openedAt = Environment.TickCount64;
+        w._bounced = false;
         w.Place();
         // shown cloaked (invisible to the screen, but drawn) until its new content has been drawn, then it comes in from the
         // dock, as the flyouts of Windows: a window shown again showed its old content or an empty frame for a moment first

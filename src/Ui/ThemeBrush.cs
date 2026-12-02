@@ -1,4 +1,4 @@
-using Microsoft.UI.Xaml;
+﻿using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media;
 
 namespace HeMiDock;
@@ -31,6 +31,21 @@ static class ThemeBrush
     /// </summary>
     public static SolidColorBrush Accent { get; } = new(AccentNow());
 
+    /// <summary>
+    /// Text in the colour of the app on a soft tint of it (the number of notifications at the clock): lighter on the dark
+    /// theme, darker on the light one, so that it stays readable whatever colour is chosen.
+    /// </summary>
+    public static SolidColorBrush AccentText { get; } = new(AccentTextNow());
+
+    static global::Windows.UI.Color AccentTextNow()
+    {
+        var a = AccentNow();
+        bool light = Theme.IsLight;
+        double t = light ? 0.35 : 0.5;                                  // towards black / white
+        byte Mix(byte c) => (byte)Math.Round(light ? c * (1 - t) : c + (255 - c) * t);
+        return global::Windows.UI.Color.FromArgb(255, Mix(a.R), Mix(a.G), Mix(a.B));
+    }
+
     static global::Windows.UI.Color AccentNow()
     {
         int c = Theme.AccentColorRef;                                    // COLORREF: red in the low byte
@@ -42,6 +57,7 @@ static class ThemeBrush
     {
         _light = Theme.IsLight;
         Accent.Color = AccentNow();
+        AccentText.Color = AccentTextNow();
         foreach (var (key, brush) in Live)
             if (brush is SolidColorBrush live && Find(key, _light) is SolidColorBrush now)
             {

@@ -36,8 +36,8 @@ sealed class TopBarWindow : Window, IPanelWindow
     readonly TextBlock _appName = new() { FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 420 };
     readonly TextBlock _time = new() { FontSize = 13.5, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
     readonly TextBlock _date = new() { FontSize = 13, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
-    readonly TextBlock _badgeText = new() { FontSize = 10, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-    readonly Border _badge;
+    readonly TextBlock _badgeText = new() { FontSize = 10.5, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Margin = new Thickness(5, 0, 5, 1.5), TextLineBounds = TextLineBounds.Tight, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+    readonly Grid _badge;
     readonly TextBlock _mediaText = new() { FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 280 };
     readonly FontIcon _mediaPlay = new() { FontSize = 12, Margin = new Thickness(8, 0, 0, 0) };
     readonly TextBlock _monitorText = new() { FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
@@ -126,12 +126,13 @@ sealed class TopBarWindow : Window, IPanelWindow
         _keysPart = _keys;
         _status.Button.Click += (_, _) => ToggleControlCenter();
         _status.Button.RightTapped += (_, e) => { e.Handled = true; ToggleControlCenter(); };   // the right button too
-        _badge = new Border
+        // the number of new notifications as on the dock: a soft tint of the colour of the app, the number in a shade of it
+        _badge = new Grid
         {
-            MinWidth = 16, Height = 16, CornerRadius = new CornerRadius(8), Padding = new Thickness(4, 0, 4, 0), Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center,
-            Background = ThemeBrush.Get("AccentFillColorDefaultBrush"), Child = _badgeText, Visibility = Visibility.Collapsed
+            MinWidth = 20, Height = 16, Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed,
+            Children = { new Microsoft.UI.Xaml.Shapes.Rectangle { RadiusX = 4.5, RadiusY = 4.5, Fill = ThemeBrush.Accent, Opacity = 0.24 }, _badgeText }
         };
-        _badgeText.Foreground = ThemeBrush.Get("TextOnAccentFillColorPrimaryBrush");
+        _badgeText.Foreground = ThemeBrush.AccentText;
         // the time bold and bright, the date lighter and dimmer: the two ran together as one text
         _time.FontWeight = Microsoft.UI.Text.FontWeights.Bold;
         _date.Foreground = ThemeBrush.Get("TextFillColorSecondaryBrush");
@@ -226,6 +227,8 @@ sealed class TopBarWindow : Window, IPanelWindow
         // full screen at once when the window in front changes its size (a video going full screen)
         WinEvents.Handler moved = (_, hwnd, obj, _) => { if (obj == 0 && hwnd == Native.GetForegroundWindow()) UpdateFullScreen(); };
         WinEvents.On(WinEvents.LocationChange, moved); _unsubscribe.Add(() => WinEvents.Off(WinEvents.LocationChange, moved));
+        Action popup = () => DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, UpdateFullScreen);   // after the pop-up took the foreground
+        PopupWindow.CurrentChanged += popup; _unsubscribe.Add(() => PopupWindow.CurrentChanged -= popup);
         // once a second with the other bars (one tick for all, the clocks turn together); the quick tick only when needed
         Action second = SlowTick;
         SecondTick.Tick += second; _unsubscribe.Add(() => SecondTick.Tick -= second);
@@ -549,8 +552,15 @@ sealed class TopBarWindow : Window, IPanelWindow
     }
 
     /// <summary>The clock for the notifications "at the clock" (below the bar).</summary>
-    internal (Native.RECT Anchor, double GapDip, int Edge)? ClockAnchor(MonInfo mon) =>
-        _clock.Visibility == Visibility.Visible && _shownNow ? (ScreenRect(_clock) with { Bottom = AppWindow.Position.Y + AppWindow.Size.Height }, 6, 3) : null;
+    /// Hidden for a moment (full screen): where it was.
+    internal (Native.RECT Anchor, double GapDip, int Edge)? ClockAnchor(MonInfo mon)
+    {
+        if (_clock.Visibility != Visibility.Visible || _closed) return _clockAnchor = null;
+        if (!_shownNow || _clock.XamlRoot == null) return _clockAnchor;
+        try { return _clockAnchor = (ScreenRect(_clock) with { Bottom = AppWindow.Position.Y + AppWindow.Size.Height }, 6, 3); }
+        catch (COMException) { return _clockAnchor; }
+    }
+    (Native.RECT Anchor, double GapDip, int Edge)? _clockAnchor;
 
     public Native.RECT ScreenRect(FrameworkElement el)
     {
@@ -644,6 +654,7 @@ sealed class TopBarWindow : Window, IPanelWindow
     void UpdateFullScreen()
     {
         if (_closed || _mon == null) return;
+        if (PopupWindow.Current != null) _fullCheck.Forget();
         bool full = PopupWindow.Current == null && _menusOpen == 0 && _fullCheck.Check(_mon);
         if (full != _fullScreen) { _fullScreen = full; ApplyVisible(); }
     }

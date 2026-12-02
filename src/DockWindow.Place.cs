@@ -228,6 +228,8 @@ sealed partial class DockWindow
 
     void UpdateFullScreen()
     {
+        if (_closed) return;
+        if (PopupWindow.Current != null) _fullCheck.Forget();
         bool full = PopupWindow.Current == null && _menusOpen == 0 && _fullCheck.Check(_mon);
         if (full == _fullScreen) return;
         _fullScreen = full;

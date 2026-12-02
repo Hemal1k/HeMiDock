@@ -1,4 +1,4 @@
-using System.Collections.Specialized;
+﻿using System.Collections.Specialized;
 using System.IO;
 using System.ComponentModel;
 using System.Text.Json;
@@ -169,7 +169,7 @@ static class ShellHost
         .Select(w => (Window: w, Pid: ProcessOf(w.Handle)))
         .Select(x => (x.Window, x.Pid, Aumid: !string.IsNullOrEmpty(x.Window.AppUserModelID) ? x.Window.AppUserModelID : PackagedAumid(x.Window.WinFileName, x.Pid)))
         .Select(x => new TaskWindow(x.Window.Handle, x.Window.Title,
-            !string.IsNullOrEmpty(x.Aumid) && (x.Window.WinFileName?.EndsWith("ApplicationFrameHost.exe", StringComparison.OrdinalIgnoreCase) == true || IsPackaged(x.Window.WinFileName))
+            !string.IsNullOrEmpty(x.Aumid) && (x.Window.WinFileName?.EndsWith("ApplicationFrameHost.exe", StringComparison.OrdinalIgnoreCase) == true || IsPackaged(x.Window.WinFileName) || HasNoIcon(x.Window.WinFileName))
                 ? "shell:AppsFolder\\" + x.Aumid : x.Window.WinFileName, x.Pid)
         {
             AppId = x.Aumid,
@@ -189,10 +189,30 @@ static class ShellHost
     /// <summary>A program installed as a package of Windows (in WindowsApps).</summary>
     static bool IsPackaged(string exe) => exe?.Contains(@"\WindowsApps\", StringComparison.OrdinalIgnoreCase) == true;
 
+    /// <summary>
+    /// A program without an icon of its own: a game of the Xbox app (GDK) runs from its own folder (C:\XboxGames\…\Minecraft.exe,
+    /// not WindowsApps) and is a package all the same – the dock showed a plain window for the Minecraft Launcher; its icon is the
+    /// package's. Asked once per program.
+    /// </summary>
+    static bool HasNoIcon(string exe)
+    {
+        if (string.IsNullOrEmpty(exe)) return false;
+        if (NoIcon.TryGetValue(exe, out bool known)) return known;
+        bool none = false;
+        try { none = File.Exists(exe) && ExtractIconEx(exe, -1, null, null, 0) == 0; } catch { }
+        if (NoIcon.Count > 300) NoIcon.Clear();
+        return NoIcon[exe] = none;
+    }
+
+    static readonly Dictionary<string, bool> NoIcon = new(StringComparer.OrdinalIgnoreCase);
+
+    [System.Runtime.InteropServices.DllImport("shell32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern uint ExtractIconEx(string file, int index, IntPtr[] large, IntPtr[] small, uint count);
+
     /// <summary>The app id of a packaged program's process (its window has none of its own); remembered by the process.</summary>
     static string PackagedAumid(string exe, uint pid)
     {
-        if (!IsPackaged(exe)) return null;
+        if (!IsPackaged(exe) && !HasNoIcon(exe)) return null;
         if (Aumids.TryGetValue(pid, out var known)) return known;
         string id = null;
         IntPtr h = OpenProcess(0x1000, false, pid);                      // PROCESS_QUERY_LIMITED_INFORMATION

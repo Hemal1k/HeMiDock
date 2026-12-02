@@ -57,12 +57,13 @@
                         </StackPanel>
                         <TextBlock x:Name="DateText" FontSize="11.5" HorizontalAlignment="Center" />
                     </StackPanel>
-                    <Border x:Name="Badge" MinWidth="18" Height="18" CornerRadius="9" Padding="4,0" Margin="8,0,0,0"
-                            HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"
-                            Background="{ThemeResource AccentFillColorDefaultBrush}">
-                        <TextBlock x:Name="BadgeText" FontSize="11" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                   Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}" />
-                    </Border>
+                    <!-- the number of new notifications: a soft tint of the colour of the app (Settings → General) with the number in a shade of it (set in code: ThemeBrush.Accent / AccentText)
+                         (the rounded corners of the dock buttons; the full accent circle looked foreign next to the clock) -->
+                    <Grid x:Name="Badge" MinWidth="22" Height="18" Margin="8,0,0,0" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed">
+                        <Rectangle x:Name="BadgeFill" RadiusX="5" RadiusY="5" Opacity="0.24" />
+                        <TextBlock x:Name="BadgeText" FontSize="11.5" FontWeight="SemiBold" Margin="6,0,6,1.5" TextLineBounds="Tight" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                   />
+                    </Grid>
                 </StackPanel>
             </Button>
             <!-- show the desktop: the thin strip at the very end, like the taskbar of Windows -->

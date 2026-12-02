@@ -7,3 +7,5 @@ obj/
 .vs/
 *.user
 *.suo
+# the handoff notes of the work in progress (private)
+STATUS.md
