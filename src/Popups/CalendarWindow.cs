@@ -667,6 +667,27 @@ sealed class CalendarWindow : PopupWindow
         if (texts.Count > 1)
             body.Children.Add(new TextBlock { Text = string.Join("\n", texts.Skip(1)), FontSize = 12, TextWrapping = TextWrapping.Wrap, MaxHeight = 52, TextTrimming = TextTrimming.CharacterEllipsis, Foreground = Res("TextFillColorSecondaryBrush"), Margin = new Thickness(0, 2, 0, 0) });
         var card = new Border { CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 6, 4, 8), Margin = new Thickness(0, 0, 0, 6), Background = Res("SubtleFillColorSecondaryBrush"), Child = body, Tag = n.Id };
+        card.Tapped += (_, e) =>
+        {
+            // The notification card is our own UI, not the original Windows toast: ask the shell to open its app.
+            // Do not turn the dismiss button into an app launch.
+            for (DependencyObject p = e.OriginalSource as DependencyObject; p != null; p = VisualTreeHelper.GetParent(p))
+                if (ReferenceEquals(p, close)) return;
+
+            string target = null;
+            try
+            {
+                if (n.AppInfo?.AppUserModelId is { Length: > 0 } aumid)
+                    target = @"shell:AppsFolder\\" + aumid;
+            }
+            catch { }
+            target ??= AppCatalog.Apps.FirstOrDefault(a => a.Name.Equals(app, StringComparison.OrdinalIgnoreCase))?.Key;
+            if (string.IsNullOrWhiteSpace(target)) return;
+
+            e.Handled = true;
+            CloseNow();
+            Fg.Open(target);
+        };
         close.Click += (_, _) =>
         {
             Dismiss(new[] { n.Id });
