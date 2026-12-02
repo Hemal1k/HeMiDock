@@ -20,6 +20,7 @@ sealed partial class ControlCenterWindow
     Border _networksCard;
     ScrollViewer _networksScroll;
     readonly TextBlock _wifiStatus = new() { FontSize = 12, Margin = new Thickness(8, 0, 8, 4), TextWrapping = TextWrapping.Wrap };
+    Button _portalSignIn;
 
     void ShowWifi()
     {
@@ -37,6 +38,13 @@ sealed partial class ControlCenterWindow
             await ScanAsync();
         });
         _wifiStatus.Foreground = Res("TextFillColorSecondaryBrush");
+        if (_portalSignIn == null)
+        {
+            _portalSignIn = new Button { Content = L.T("Open Wi-Fi sign-in page"), HorizontalAlignment = HorizontalAlignment.Left,
+                Margin = new Thickness(8, 0, 8, 6), Visibility = Visibility.Collapsed };
+            _portalSignIn.Click += (_, _) => Open("http://www.msftconnecttest.com/redirect");
+        }
+        if (_portalSignIn.Parent is Panel oldPortalPanel) oldPortalPanel.Children.Remove(_portalSignIn);
         // the list and the status are kept between the visits of the page: out of the old page first (else "Element is
         // already the child of another element" stopped the page half built – no list until it was opened again)
         // (the parent of the list is the presenter inside the old ScrollViewer once it was shown, not the ScrollViewer itself,
@@ -45,6 +53,7 @@ sealed partial class ControlCenterWindow
         if (_networks.Parent is ScrollViewer old) old.Content = null;
         if (_wifiStatus.Parent is Panel oldPanel) oldPanel.Children.Remove(_wifiStatus);
         _page.Children.Add(_wifiStatus);
+        _page.Children.Add(_portalSignIn);
         _networksScroll = new ScrollViewer { MaxHeight = 340, Content = _networks };
         _networksCard = Card(_networksScroll, 4);
         _networksCard.Visibility = _networks.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -213,7 +222,19 @@ sealed partial class ControlCenterWindow
         }
         var networks = available.OrderByDescending(n => n.Ssid == connected).ThenByDescending(n => n.Bars).ToList();
         var known = KnownNetworks();
-        _wifiStatus.Text = networks.Count == 0 ? L.T("No networks found.") : connected != null ? L.T("Connected to {0}", connected) : L.T("Not connected");
+        bool mayNeedSignIn = false;
+        try
+        {
+            var profile = NetworkInformation.GetInternetConnectionProfile();
+            var level = profile?.GetNetworkConnectivityLevel();
+            mayNeedSignIn = connected != null && profile?.IsWlanConnectionProfile == true
+                && level is NetworkConnectivityLevel.LocalAccess or NetworkConnectivityLevel.ConstrainedInternetAccess;
+        }
+        catch (Exception ex) { Diag.Write("Wi-Fi portal", "connectivity level unavailable: " + ex.Message); }
+        _portalSignIn.Visibility = mayNeedSignIn ? Visibility.Visible : Visibility.Collapsed;
+        _wifiStatus.Text = mayNeedSignIn
+            ? L.T("This Wi-Fi network may require sign-in before internet access is available.")
+            : networks.Count == 0 ? L.T("No networks found.") : connected != null ? L.T("Connected to {0}", connected) : L.T("Not connected");
         if (unfolded && !force) return;
         // the same list again (a scan, a change of the network, a new list of Windows – several in a second after connecting)
         // is not rebuilt: every rebuild made the list jump
