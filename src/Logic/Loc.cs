@@ -310,6 +310,8 @@ static class L
         ["{0} – plays"] = "{0}: reproduciendo",
         ["Administrator rights"] = "Permisos de administrador",
         ["Scan again"] = "Volver a buscar",
+        ["Open Wi-Fi sign-in page"] = "Abrir la página de inicio de sesión de Wi-Fi",
+        ["This Wi-Fi network may require sign-in before internet access is available."] = "Esta red Wi-Fi puede requerir iniciar sesión antes de permitir el acceso a Internet.",
         ["More Wi-Fi settings"] = "Más opciones de configuración de Wi-Fi",
         ["{0} h {1} min remaining"] = "Quedan {0} h y {1} min",
         ["Wi-Fi is turned off."] = "El Wi-Fi está desactivado.",
