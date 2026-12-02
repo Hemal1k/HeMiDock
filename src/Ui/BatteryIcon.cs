@@ -78,7 +78,9 @@ public sealed partial class BatteryIcon : Grid
         _body.BorderBrush = _cap.Background = text;
         _cap.Opacity = 0.8;
         _bolt.Visibility = V(_charging);
-        _fill.Background = _charging ? new SolidColorBrush(ActualTheme == ElementTheme.Light ? GreenLight : GreenDark)
+        // A connected charger must remain visible even when the battery is full and Windows is no longer charging it.
+        // The bolt means actively charging; the green fill means connected to AC power.
+        _fill.Background = _plugged ? new SolidColorBrush(ActualTheme == ElementTheme.Light ? GreenLight : GreenDark)
             : _percent <= 10 ? ThemeBrush.Get("SystemFillColorCriticalBrush")
             : _percent <= 25 ? ThemeBrush.Get("SystemFillColorCautionBrush") : text;
     }
