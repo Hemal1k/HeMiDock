@@ -1,0 +1,160 @@
+//! HeMiDock in Rust: a try-out next to the real HeMiDock.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod clock;
+mod dock;
+mod layout;
+mod search;
+
+use config::{Pin, Settings};
+use dock::Dock;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use ui::Ui;
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, POINT};
+use windows::Win32::System::Threading::*;
+use windows::core::{PCWSTR, Result, w};
+
+/// The title of the main window, `--exit` finds it by this.
+const TITLE: &str = "HeMiDockRs";
+const USAGE: &str = "HeMiDockRs [--config FOLDER] [--monitor X,Y] [--seconds N] [--exit]";
+
+#[derive(Default)]
+struct Options {
+    config: Option<PathBuf>,
+    exit: bool,
+    /// Ends by itself.
+    seconds: Option<u32>,
+    /// A point on the monitor of the dock.
+    monitor: Option<POINT>,
+}
+
+fn options() -> Option<Options> {
+    let mut o = Options {
+        config: std::env::var_os("HEMIDOCK_CONFIG").map(PathBuf::from),
+        ..Default::default()
+    };
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--config" => o.config = Some(args.next()?.into()),
+            "--exit" => o.exit = true,
+            "--seconds" => o.seconds = Some(args.next()?.parse().ok()?),
+            "--monitor" => {
+                let at = args.next()?;
+                let (x, y) = at.split_once(',')?;
+                o.monitor = Some(POINT {
+                    x: x.parse().ok()?,
+                    y: y.parse().ok()?,
+                });
+            }
+            _ => return None,
+        }
+    }
+    Some(o)
+}
+
+/// Does a program with this mutex run?
+fn runs(mutex: PCWSTR) -> bool {
+    // SAFETY: the handle is closed at once.
+    unsafe {
+        let found = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, mutex);
+        found.is_ok_and(|h| CloseHandle(h).is_ok())
+    }
+}
+
+fn load(folder: &Path) -> (Settings, Vec<Pin>) {
+    let read = |name| std::fs::read_to_string(folder.join(name)).unwrap_or_default();
+    let settings = Settings::from_json(&read("settings.json")).unwrap_or_default();
+    let pins = Pin::read_all(&read("pinned.json")).unwrap_or_default();
+    (settings, pins)
+}
+
+fn start(o: Options) -> Result<ExitCode> {
+    let (settings, pins) = load(&o.config.unwrap_or_else(config::test_folder));
+    // two docks would fight for the taskbar
+    if runs(w!("HeMiDock_SingleInstance")) {
+        eprintln!("HeMiDock is running, close it first.");
+        return Ok(ExitCode::from(2));
+    }
+    // SAFETY: plain calls; the mutex stays until the program ends.
+    let second = unsafe {
+        CreateMutexW(None, true, w!("HeMiDockRs_SingleInstance"))?;
+        GetLastError() == ERROR_ALREADY_EXISTS
+    };
+    if second {
+        eprintln!("HeMiDockRs is already running.");
+        return Ok(ExitCode::from(3));
+    }
+    let ui = Ui::new()?;
+    let _dock = Dock::new(&ui, settings, pins, o.monitor)?;
+    if let Some(s) = o.seconds {
+        ui::quit_after(s * 1000);
+    }
+    ui::run();
+    Ok(ExitCode::SUCCESS)
+}
+
+fn main() -> ExitCode {
+    let Some(o) = options() else {
+        eprintln!("{USAGE}");
+        return ExitCode::FAILURE;
+    };
+    if o.exit {
+        ui::close_window(TITLE);
+        return ExitCode::SUCCESS;
+    }
+    start(o).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        ExitCode::FAILURE
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dock::{Look, Part};
+    use ui::{Color, Menu, MenuItem, Palette, TextField};
+
+    /// The interface in pictures: to look at it and to compare it without opening any window.
+    fn render(ui: &Ui, folder: &Path, settings: &Settings, pins: &[Pin]) -> Result<()> {
+        let gfx = ui.gfx();
+        for (light, name, back) in [(false, "dark", 0xFF20_2020), (true, "light", 0xFFF3_F3F3)] {
+            let colors = Palette::new(light, ui.palette().accent);
+            let back = Color(back);
+            for scale in [1.0, 1.5] {
+                let look = Look::new(settings.clone(), pins, scale);
+                let places = look.places(gfx);
+                let (w, h) = (places.width, look.sizes.height());
+                let hot = Some(Part::App(0));
+                let draw = |p: &ui::Painter| look.paint(p, &places, hot, &colors);
+                let dock = gfx.off_screen(w, h, scale, back, draw)?;
+                dock.save_png(&folder.join(format!("dock-{name}-{scale}.png")))?;
+            }
+            let items = [
+                MenuItem::new('\u{E8A7}', "Průzkumník souborů", || {}),
+                MenuItem::line(),
+                MenuItem::new('\u{E7E8}', "Ukončit prototyp", || {}),
+            ];
+            let (w, h) = Menu::size(gfx, &items);
+            let draw = |p: &ui::Painter| Menu::paint(p, &items, Some(0), w, &colors);
+            let menu = gfx.off_screen(w, h, 1.5, back, draw)?;
+            menu.save_png(&folder.join(format!("menu-{name}.png")))?;
+            let mut field = TextField::default();
+            field.insert("příliš žluťoučký kůň 😀");
+            let (w, h) = search::SIZE;
+            let draw = |p: &ui::Painter| search::paint(p, &field, &colors);
+            let search = gfx.off_screen(w, h, 1.5, back, draw)?;
+            search.save_png(&folder.join(format!("search-{name}.png")))?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn pictures() {
+        let folder = std::env::current_exe().unwrap().with_file_name("pictures");
+        std::fs::create_dir_all(&folder).unwrap();
+        let (settings, pins) = load(&config::test_folder());
+        render(&Ui::new().unwrap(), &folder, &settings, &pins).unwrap();
+    }
+}

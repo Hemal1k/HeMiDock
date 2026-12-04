@@ -1,0 +1,9 @@
+[build]
+target-dir = "build"
+
+# the C runtime inside the exe, as in the other HeMi apps
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -1,0 +1,500 @@
+//! Windows of the dock: no frame, on top, transparent, drawn by the compositor.
+
+use crate::{Gfx, Palette, acrylic, theme};
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
+use std::sync::Once;
+use windows::System::DispatcherQueueController;
+use windows::UI::Color as UiColor;
+use windows::UI::Composition::Desktop::DesktopWindowTarget;
+use windows::UI::Composition::{
+    CompositionGraphicsDevice, Compositor, ContainerVisual, SpriteVisual, Visual,
+};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::WinRT::Composition::{ICompositorDesktopInterop, ICompositorInterop};
+use windows::Win32::System::WinRT::{
+    CreateDispatcherQueueController, DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT, DispatcherQueueOptions,
+};
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Input::Ime::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{BOOL, HSTRING, Interface, PCWSTR, Result, w};
+use windows_numerics::Vector2;
+
+/// What all windows of the thread share.
+pub struct Ui {
+    gfx: Gfx,
+    compositor: Compositor,
+    graphics: CompositionGraphicsDevice,
+    palette: Cell<Palette>,
+    _queue: DispatcherQueueController,
+}
+
+impl Ui {
+    /// Once, on the thread of the interface.
+    pub fn new() -> Result<Rc<Ui>> {
+        // SAFETY: plain calls of Windows; the queue lives as long as the compositor.
+        unsafe {
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+            let queue = CreateDispatcherQueueController(DispatcherQueueOptions {
+                dwSize: size_of::<DispatcherQueueOptions>() as u32,
+                threadType: DQTYPE_THREAD_CURRENT,
+                apartmentType: DQTAT_COM_NONE,
+            })?;
+            let compositor = Compositor::new()?;
+            let gfx = Gfx::new()?;
+            let interop: ICompositorInterop = compositor.cast()?;
+            let graphics = interop.CreateGraphicsDevice(gfx.device())?;
+            Ok(Rc::new(Ui {
+                gfx,
+                compositor,
+                graphics,
+                palette: Cell::new(Palette::of_windows()),
+                _queue: queue,
+            }))
+        }
+    }
+
+    pub fn gfx(&self) -> &Gfx {
+        &self.gfx
+    }
+    pub fn compositor(&self) -> &Compositor {
+        &self.compositor
+    }
+    pub(crate) fn graphics(&self) -> &CompositionGraphicsDevice {
+        &self.graphics
+    }
+    pub fn palette(&self) -> Palette {
+        self.palette.get()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Button {
+    Left,
+    Right,
+    Middle,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Mods {
+    pub shift: bool,
+    pub ctrl: bool,
+}
+
+/// Places are in points from the top left corner of the window.
+#[derive(Clone, Copy, Debug)]
+pub enum Event {
+    Move(f32, f32),
+    Leave,
+    Down(Button, f32, f32),
+    Up(Button, f32, f32),
+    Key(VIRTUAL_KEY, Mods),
+    Char(char),
+    /// The window became active (or not).
+    Active(bool),
+    Timer(usize),
+    /// Another scale of the monitor.
+    Scale,
+    /// Light / dark or another accent colour.
+    Theme,
+    /// Windows or `close_window` asks to close it.
+    Close,
+}
+
+pub trait Handler {
+    fn event(&self, event: Event);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WindowKind {
+    /// Never takes the keyboard.
+    Bar,
+    /// Takes the keyboard when shown.
+    Popup,
+}
+
+pub struct Window {
+    hwnd: HWND,
+    ui: Rc<Ui>,
+    kind: WindowKind,
+    scale: Cell<f32>,
+    content: ContainerVisual,
+    back: SpriteVisual,
+    _target: DesktopWindowTarget,
+    handler: RefCell<Option<Weak<dyn Handler>>>,
+    tracking: Cell<bool>,
+    /// The first half of a character outside the basic plane (an emoji).
+    half: Cell<Option<u16>>,
+}
+
+const CLASS: PCWSTR = w!("HeMiDockRs");
+
+impl Window {
+    pub fn new(ui: &Rc<Ui>, title: &str, kind: WindowKind) -> Result<Rc<Window>> {
+        static REGISTER: Once = Once::new();
+        // SAFETY: plain calls of Windows. The window procedure finds the Window only while the pointer is stored, which Drop
+        // takes away before the memory goes.
+        unsafe {
+            let instance: HINSTANCE = GetModuleHandleW(None)?.into();
+            REGISTER.call_once(|| {
+                RegisterClassW(&WNDCLASSW {
+                    lpfnWndProc: Some(procedure),
+                    hInstance: instance,
+                    lpszClassName: CLASS,
+                    hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+                    ..Default::default()
+                });
+            });
+            let mut ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP;
+            if kind == WindowKind::Bar {
+                ex |= WS_EX_NOACTIVATE;
+            }
+            let hwnd = CreateWindowExW(
+                ex,
+                CLASS,
+                &HSTRING::from(title),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                None,
+                None,
+                Some(instance),
+                None,
+            )?;
+            let on = BOOL(1);
+            let round = DWMWCP_ROUND;
+            // the dock has no line around it
+            let line = if kind == WindowKind::Bar {
+                DWMWA_COLOR_NONE
+            } else {
+                DWMWA_COLOR_DEFAULT
+            };
+            for (attribute, value) in [
+                (DWMWA_USE_HOSTBACKDROPBRUSH, (&raw const on).cast()),
+                (DWMWA_EXCLUDED_FROM_PEEK, (&raw const on).cast()),
+                (DWMWA_BORDER_COLOR, (&raw const line).cast()),
+                (DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const round).cast()),
+            ] {
+                // not on every Windows: the window works without them
+                let _ = DwmSetWindowAttribute(hwnd, attribute, value, 4);
+            }
+
+            let c = ui.compositor();
+            let interop: ICompositorDesktopInterop = c.cast()?;
+            let target = interop.CreateDesktopWindowTarget(hwnd, false)?;
+            let full = Vector2 { X: 1.0, Y: 1.0 };
+            let root = c.CreateContainerVisual()?;
+            root.SetRelativeSizeAdjustment(full)?;
+            let back = c.CreateSpriteVisual()?;
+            back.SetRelativeSizeAdjustment(full)?;
+            let content = c.CreateContainerVisual()?;
+            content.SetRelativeSizeAdjustment(full)?;
+            root.Children()?.InsertAtTop(&back)?;
+            root.Children()?.InsertAtTop(&content)?;
+            target.SetRoot(&root)?;
+            let window = Rc::new(Window {
+                hwnd,
+                ui: ui.clone(),
+                kind,
+                scale: Cell::new(GetDpiForWindow(hwnd) as f32 / 96.0),
+                content,
+                back,
+                _target: target,
+                handler: RefCell::default(),
+                tracking: Cell::default(),
+                half: Cell::default(),
+            });
+            window.apply_theme()?;
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, Rc::as_ptr(&window) as isize);
+            Ok(window)
+        }
+    }
+
+    /// The handler is not kept alive by the window.
+    pub fn set_handler(&self, handler: Weak<dyn Handler>) {
+        *self.handler.borrow_mut() = Some(handler);
+    }
+
+    fn apply_theme(&self) -> Result<()> {
+        let p = self.ui.palette();
+        let dark = BOOL((!p.light) as i32);
+        let value = (&raw const dark).cast();
+        // SAFETY: a local value with its size. It sets the colour of the thin frame Windows draws.
+        let _ =
+            unsafe { DwmSetWindowAttribute(self.hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, value, 4) };
+        let c = self.ui.compositor();
+        if theme::windows_transparency()
+            && let Ok(glass) = acrylic::brush(c, p.light)
+        {
+            return self.back.SetBrush(&glass);
+        }
+        let [a, r, g, b] = p.solid.argb();
+        let solid = UiColor {
+            A: a,
+            R: r,
+            G: g,
+            B: b,
+        };
+        self.back.SetBrush(&c.CreateColorBrushWithColor(solid)?)
+    }
+
+    pub fn ui(&self) -> &Rc<Ui> {
+        &self.ui
+    }
+    pub fn hwnd(&self) -> HWND {
+        self.hwnd
+    }
+    /// Pixels in a point.
+    pub fn scale(&self) -> f32 {
+        self.scale.get()
+    }
+    /// Where the parts of the window belong.
+    pub fn content(&self) -> &ContainerVisual {
+        &self.content
+    }
+
+    pub fn add(&self, v: &Visual) -> Result<()> {
+        self.content.Children()?.InsertAtTop(v)
+    }
+
+    pub fn clear(&self) -> Result<()> {
+        self.content.Children()?.RemoveAll()
+    }
+
+    /// Moves the window (pixels of the screen).
+    pub fn place(&self, r: RECT) {
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        let top = Some(HWND_TOPMOST);
+        // SAFETY: a call on the own window.
+        let _ = unsafe { SetWindowPos(self.hwnd, top, r.left, r.top, w, h, SWP_NOACTIVATE) };
+        self.read_scale();
+    }
+
+    fn read_scale(&self) {
+        // SAFETY: a call on the own window.
+        let dpi = unsafe { GetDpiForWindow(self.hwnd) };
+        self.scale.set(dpi as f32 / 96.0);
+    }
+
+    pub fn bounds(&self) -> RECT {
+        let mut r = RECT::default();
+        // SAFETY: a local struct.
+        let _ = unsafe { GetWindowRect(self.hwnd, &mut r) };
+        r
+    }
+
+    pub fn show(&self) {
+        // SAFETY: calls on the own window.
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            if self.kind == WindowKind::Popup {
+                let _ = SetForegroundWindow(self.hwnd);
+                let _ = SetFocus(Some(self.hwnd));
+            }
+        }
+    }
+
+    pub fn hide(&self) {
+        // SAFETY: a call on the own window.
+        let _ = unsafe { ShowWindow(self.hwnd, SW_HIDE) };
+    }
+
+    pub fn visible(&self) -> bool {
+        // SAFETY: a call on the own window.
+        unsafe { IsWindowVisible(self.hwnd) }.as_bool()
+    }
+
+    pub fn timer(&self, id: usize, ms: u32) {
+        // SAFETY: a call on the own window; the timer ends with it.
+        unsafe { SetTimer(Some(self.hwnd), id, ms, None) };
+    }
+
+    /// The window of an input method (Chinese, Japanese …) opens at the caret (points).
+    pub fn caret(&self, x: f32, y: f32) {
+        let s = self.scale();
+        let form = COMPOSITIONFORM {
+            dwStyle: CFS_POINT,
+            ptCurrentPos: POINT {
+                x: (x * s) as i32,
+                y: (y * s) as i32,
+            },
+            ..Default::default()
+        };
+        // SAFETY: the context is released after its use.
+        unsafe {
+            let ime = ImmGetContext(self.hwnd);
+            if !ime.is_invalid() {
+                let _ = ImmSetCompositionWindow(ime, &form);
+                let _ = ImmReleaseContext(self.hwnd, ime);
+            }
+        }
+    }
+
+    fn send(&self, e: Event) {
+        // the borrow ends before the handler runs: it may set another handler
+        let handler = self.handler.borrow().as_ref().and_then(Weak::upgrade);
+        if let Some(h) = handler {
+            h.event(e);
+        }
+    }
+
+    /// A message of the window; None = Windows handles it.
+    fn message(&self, m: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+        let s = self.scale();
+        let (x, y) = (lp.0 as i16 as f32 / s, (lp.0 >> 16) as i16 as f32 / s);
+        let button = match m {
+            WM_LBUTTONDOWN | WM_LBUTTONUP => Button::Left,
+            WM_RBUTTONDOWN | WM_RBUTTONUP => Button::Right,
+            _ => Button::Middle,
+        };
+        match m {
+            WM_MOUSEMOVE => {
+                if !self.tracking.replace(true) {
+                    let mut t = TRACKMOUSEEVENT {
+                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: self.hwnd,
+                        ..Default::default()
+                    };
+                    // SAFETY: a local struct with its size.
+                    let _ = unsafe { TrackMouseEvent(&mut t) };
+                }
+                self.send(Event::Move(x, y));
+            }
+            WM_MOUSELEAVE => {
+                self.tracking.set(false);
+                self.send(Event::Leave);
+            }
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
+                self.send(Event::Down(button, x, y));
+            }
+            WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => self.send(Event::Up(button, x, y)),
+            WM_MOUSEACTIVATE if self.kind == WindowKind::Bar => {
+                return Some(LRESULT(MA_NOACTIVATE as isize));
+            }
+            WM_KEYDOWN => {
+                // SAFETY: plain calls.
+                let down = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) } < 0;
+                let mods = Mods {
+                    shift: down(VK_SHIFT),
+                    ctrl: down(VK_CONTROL),
+                };
+                self.send(Event::Key(VIRTUAL_KEY(wp.0 as u16), mods));
+            }
+            WM_CHAR => {
+                let unit = wp.0 as u16;
+                if (0xD800..0xDC00).contains(&unit) {
+                    self.half.set(Some(unit));
+                } else {
+                    let units = self.half.take().into_iter().chain([unit]);
+                    let typed = char::decode_utf16(units).flatten();
+                    for c in typed.filter(|c| !c.is_control()) {
+                        self.send(Event::Char(c));
+                    }
+                }
+            }
+            WM_ACTIVATE => self.send(Event::Active(wp.0 & 0xFFFF != 0)),
+            WM_CLOSE => self.send(Event::Close),
+            WM_TIMER => self.send(Event::Timer(wp.0)),
+            WM_DPICHANGED => {
+                self.read_scale();
+                self.send(Event::Scale);
+            }
+            WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => {
+                self.ui.palette.set(Palette::of_windows());
+                let _ = self.apply_theme();
+                self.send(Event::Theme);
+            }
+            _ => return None,
+        }
+        Some(LRESULT(0))
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        // SAFETY: the window procedure no longer finds this Window, then the window goes.
+        unsafe {
+            SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
+            let _ = DestroyWindow(self.hwnd);
+        }
+    }
+}
+
+extern "system" fn procedure(hwnd: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // SAFETY: the stored pointer comes from an Rc that is alive (Drop clears it). Its count is raised, so the Window stays
+    // while its message is handled even when the handler lets it go.
+    unsafe {
+        let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Window;
+        if !p.is_null() {
+            Rc::increment_strong_count(p);
+            let window = Rc::from_raw(p);
+            if let Some(r) = window.message(m, wp, lp) {
+                return r;
+            }
+        }
+        DefWindowProcW(hwnd, m, wp, lp)
+    }
+}
+
+/// The part of a monitor (the one with the point, or the main one) not taken by the taskbar, in pixels, and its scale.
+pub fn monitor_work_area(at: Option<POINT>) -> (RECT, f32) {
+    // SAFETY: local structs with their sizes.
+    unsafe {
+        let m = MonitorFromPoint(at.unwrap_or_default(), MONITOR_DEFAULTTOPRIMARY);
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let _ = GetMonitorInfoW(m, &mut info);
+        let (mut dx, mut dy) = (96, 96);
+        let _ = GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+        (info.rcWork, dx as f32 / 96.0)
+    }
+}
+
+/// The loop of messages, until `quit`.
+pub fn run() {
+    let mut m = MSG::default();
+    // SAFETY: the usual loop with a local struct.
+    unsafe {
+        while GetMessageW(&mut m, None, 0, 0).0 > 0 {
+            let _ = TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+    }
+}
+
+pub fn quit() {
+    // SAFETY: a plain call.
+    unsafe { PostQuitMessage(0) };
+}
+
+/// Ends `run` after some time.
+pub fn quit_after(ms: u32) {
+    extern "system" fn end(_: HWND, _: u32, _: usize, _: u32) {
+        quit();
+    }
+    // SAFETY: the function lives as long as the program.
+    unsafe { SetTimer(None, 0, ms, Some(end)) };
+}
+
+/// Asks the window of a running copy to close.
+pub fn close_window(title: &str) {
+    // SAFETY: a message without any pointer.
+    unsafe {
+        if let Ok(w) = FindWindowW(CLASS, &HSTRING::from(title)) {
+            let _ = PostMessageW(Some(w), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    }
+}

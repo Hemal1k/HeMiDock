@@ -1,0 +1,46 @@
+//! The interface of the dock: windows without a frame on the compositor of Windows, drawn with Direct2D and DirectWrite.
+
+mod acrylic;
+mod gfx;
+mod icons;
+mod layer;
+mod menu;
+pub mod motion;
+mod text_field;
+pub mod theme;
+mod window;
+
+pub use gfx::{Align, Font, Gfx, Painter, Pixels, Style};
+pub use icons::shell_icon;
+pub use layer::Layer;
+pub use menu::{Menu, MenuItem};
+pub use text_field::TextField;
+pub use theme::{Color, Palette};
+pub use window::{
+    Button, Event, Handler, Mods, Ui, Window, WindowKind, close_window, monitor_work_area, quit,
+    quit_after, run,
+};
+
+/// A place or a size in points (1/96 inch).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    pub const fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Rect { x, y, w, h }
+    }
+
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+    }
+
+    /// Smaller by `d` on every side.
+    pub fn inset(&self, d: f32) -> Self {
+        Rect::new(self.x + d, self.y + d, self.w - 2.0 * d, self.h - 2.0 * d)
+    }
+}

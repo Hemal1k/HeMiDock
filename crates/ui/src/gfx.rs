@@ -1,0 +1,462 @@
+//! Drawing: Direct2D for shapes and pictures, DirectWrite for text.
+
+use crate::{Rect, theme::Color};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use windows::Win32::Foundation::{GENERIC_WRITE, HMODULE};
+use windows::Win32::Graphics::Direct2D::Common::*;
+use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
+use windows::Win32::Graphics::Direct3D11::*;
+use windows::Win32::Graphics::DirectWrite::*;
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::Win32::Graphics::Imaging::*;
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::core::{BOOL, HSTRING, Interface, Result, w};
+use windows_numerics::{Matrix3x2, Vector2};
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Font {
+    Text,
+    Semibold,
+    Icons,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Align {
+    Start,
+    Middle,
+    End,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Style {
+    pub font: Font,
+    pub size: f32,
+    pub align: Align,
+}
+
+impl Style {
+    pub const fn new(font: Font, size: f32, align: Align) -> Style {
+        Style { font, size, align }
+    }
+}
+
+/// The devices of one thread of the interface.
+pub struct Gfx {
+    device: ID2D1Device,
+    write: IDWriteFactory,
+    text_family: HSTRING,
+    icon_family: HSTRING,
+    formats: RefCell<HashMap<(Font, u32), IDWriteTextFormat>>,
+}
+
+impl Gfx {
+    pub fn new() -> Result<Gfx> {
+        let mut d3d = None;
+        for kind in [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] {
+            // SAFETY: plain creation, the result goes into a local value.
+            let made = unsafe {
+                D3D11CreateDevice(
+                    None,
+                    kind,
+                    HMODULE::default(),
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    None,
+                    D3D11_SDK_VERSION,
+                    Some(&mut d3d),
+                    None,
+                    None,
+                )
+            };
+            if made.is_ok() {
+                break;
+            }
+        }
+        let d3d: ID3D11Device = d3d.ok_or_else(windows::core::Error::from_thread)?;
+        // SAFETY: COM calls on live objects.
+        unsafe {
+            let device = D2D1CreateDevice(&d3d.cast::<IDXGIDevice>()?, None)?;
+            let write: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+            let mut fonts: Option<IDWriteFontCollection> = None;
+            write.GetSystemFontCollection(&mut fonts, false)?;
+            let has = |name: &HSTRING| {
+                let (mut at, mut found) = (0, BOOL(0));
+                fonts.as_ref().is_some_and(|c| {
+                    c.FindFamilyName(name, &mut at, &mut found).is_ok() && found.as_bool()
+                })
+            };
+            // Windows 11 first, then what Windows 10 has
+            let first = |a: &str, b: &str| {
+                let a = HSTRING::from(a);
+                if has(&a) { a } else { HSTRING::from(b) }
+            };
+            Ok(Gfx {
+                text_family: first("Segoe UI Variable Text", "Segoe UI"),
+                icon_family: first("Segoe Fluent Icons", "Segoe MDL2 Assets"),
+                device,
+                write,
+                formats: RefCell::default(),
+            })
+        }
+    }
+
+    pub(crate) fn device(&self) -> &ID2D1Device {
+        &self.device
+    }
+
+    fn format(&self, font: Font, size: f32) -> Result<IDWriteTextFormat> {
+        let key = (font, size.to_bits());
+        if let Some(f) = self.formats.borrow().get(&key) {
+            return Ok(f.clone());
+        }
+        let (family, weight) = match font {
+            Font::Text => (&self.text_family, DWRITE_FONT_WEIGHT_NORMAL),
+            Font::Semibold => (&self.text_family, DWRITE_FONT_WEIGHT_SEMI_BOLD),
+            Font::Icons => (&self.icon_family, DWRITE_FONT_WEIGHT_NORMAL),
+        };
+        // SAFETY: COM calls on live objects, the strings live through them.
+        let f = unsafe {
+            let f = self.write.CreateTextFormat(
+                family,
+                None,
+                weight,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                size,
+                w!(""),
+            )?;
+            f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            f
+        };
+        self.formats.borrow_mut().insert(key, f.clone());
+        Ok(f)
+    }
+
+    /// One line of text in the middle of `height`.
+    pub(crate) fn layout(
+        &self,
+        text: &str,
+        style: Style,
+        width: f32,
+        height: f32,
+    ) -> Result<IDWriteTextLayout> {
+        let utf16: Vec<u16> = text.encode_utf16().collect();
+        let format = self.format(style.font, style.size)?;
+        // SAFETY: COM calls on live objects.
+        unsafe {
+            let l = self
+                .write
+                .CreateTextLayout(&utf16, &format, width, height)?;
+            l.SetTextAlignment(match style.align {
+                Align::Start => DWRITE_TEXT_ALIGNMENT_LEADING,
+                Align::Middle => DWRITE_TEXT_ALIGNMENT_CENTER,
+                Align::End => DWRITE_TEXT_ALIGNMENT_TRAILING,
+            })?;
+            l.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+            Ok(l)
+        }
+    }
+
+    /// The width of a line of text.
+    pub fn measure(&self, text: &str, style: Style) -> f32 {
+        let start = Style {
+            align: Align::Start,
+            ..style
+        };
+        let Ok(l) = self.layout(text, start, 10_000.0, 100.0) else {
+            return 0.0;
+        };
+        let mut m = DWRITE_TEXT_METRICS::default();
+        // SAFETY: a COM call into a local struct.
+        let _ = unsafe { l.GetMetrics(&mut m) };
+        m.widthIncludingTrailingWhitespace.ceil()
+    }
+
+    /// Draws without a window: a picture `w` × `h` points at `scale`.
+    pub fn off_screen(
+        &self,
+        w: f32,
+        h: f32,
+        scale: f32,
+        back: Color,
+        draw: impl FnOnce(&Painter),
+    ) -> Result<Pixels> {
+        let (pw, ph) = ((w * scale).ceil() as u32, (h * scale).ceil() as u32);
+        let size = D2D_SIZE_U {
+            width: pw,
+            height: ph,
+        };
+        // SAFETY: COM calls on live objects; the mapped memory is read row by row within its pitch.
+        unsafe {
+            let ctx = self
+                .device
+                .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+            let target = ctx.CreateBitmap(size, None, 0, &bitmap(D2D1_BITMAP_OPTIONS_TARGET))?;
+            ctx.SetTarget(&target);
+            ctx.SetDpi(96.0 * scale, 96.0 * scale);
+            ctx.BeginDraw();
+            ctx.Clear(Some(&color(back)));
+            draw(&Painter::new(self, &ctx, scale));
+            ctx.EndDraw(None, None)?;
+            let readable = D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
+            let read = ctx.CreateBitmap(size, None, 0, &bitmap(readable))?;
+            read.CopyFromBitmap(None, &target, None)?;
+            let map = read.Map(D2D1_MAP_OPTIONS_READ)?;
+            let mut data = Vec::with_capacity((pw * ph * 4) as usize);
+            for y in 0..ph as usize {
+                let row = map.bits.add(y * map.pitch as usize);
+                data.extend_from_slice(std::slice::from_raw_parts(row, pw as usize * 4));
+            }
+            read.Unmap()?;
+            Ok(Pixels { w: pw, h: ph, data })
+        }
+    }
+}
+
+fn bitmap(options: D2D1_BITMAP_OPTIONS) -> D2D1_BITMAP_PROPERTIES1 {
+    D2D1_BITMAP_PROPERTIES1 {
+        pixelFormat: D2D1_PIXEL_FORMAT {
+            format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+        },
+        dpiX: 96.0,
+        dpiY: 96.0,
+        bitmapOptions: options,
+        ..Default::default()
+    }
+}
+
+fn color(c: Color) -> D2D1_COLOR_F {
+    let [a, r, g, b] = c.argb().map(|v| v as f32 / 255.0);
+    D2D1_COLOR_F { r, g, b, a }
+}
+
+/// Pixels of a picture: blue, green, red, alpha (premultiplied).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pixels {
+    pub w: u32,
+    pub h: u32,
+    pub data: Vec<u8>,
+}
+
+impl Pixels {
+    /// Exactly `size` × `size`: halved with an average as long as it is twice as big, then linear (the built-in scaling of
+    /// WinUI made light dots on the edges of icons).
+    pub fn scaled(mut self, size: u32) -> Pixels {
+        while self.w >= size * 2 && self.h >= size * 2 && self.w > 1 && self.h > 1 {
+            let (w, h) = (self.w / 2, self.h / 2);
+            let at = |x: u32, y: u32, c: u32| self.data[((y * self.w + x) * 4 + c) as usize] as u32;
+            let mut data = Vec::with_capacity((w * h * 4) as usize);
+            for (y, x) in (0..h).flat_map(|y| (0..w).map(move |x| (y * 2, x * 2))) {
+                for c in 0..4 {
+                    let sum = at(x, y, c) + at(x + 1, y, c) + at(x, y + 1, c) + at(x + 1, y + 1, c);
+                    data.push(((sum + 2) / 4) as u8);
+                }
+            }
+            self = Pixels { w, h, data };
+        }
+        if (self.w, self.h) == (size, size) || self.w == 0 || self.h == 0 {
+            return self;
+        }
+        let place = |i: u32, from: u32| {
+            let p = (i as f32 + 0.5) * from as f32 / size as f32 - 0.5;
+            let p = p.clamp(0.0, from as f32 - 1.0);
+            (p as u32, (p as u32 + 1).min(from - 1), p.fract())
+        };
+        let mut data = Vec::with_capacity((size * size * 4) as usize);
+        for y in 0..size {
+            let (y0, y1, fy) = place(y, self.h);
+            for x in 0..size {
+                let (x0, x1, fx) = place(x, self.w);
+                for c in 0..4 {
+                    let at = |x: u32, y: u32| self.data[((y * self.w + x) * 4 + c) as usize] as f32;
+                    let top = at(x0, y0) * (1.0 - fx) + at(x1, y0) * fx;
+                    let low = at(x0, y1) * (1.0 - fx) + at(x1, y1) * fx;
+                    data.push((top * (1.0 - fy) + low * fy).round() as u8);
+                }
+            }
+        }
+        Pixels {
+            w: size,
+            h: size,
+            data,
+        }
+    }
+
+    pub fn save_png(&self, file: &std::path::Path) -> Result<()> {
+        // SAFETY: COM calls on live objects; the stride and the length match the pixels.
+        unsafe {
+            let wic: IWICImagingFactory =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+            let stream = wic.CreateStream()?;
+            stream.InitializeFromFilename(&HSTRING::from(file), GENERIC_WRITE.0)?;
+            let encoder = wic.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
+            encoder.Initialize(&stream, WICBitmapEncoderNoCache)?;
+            let mut frame = None;
+            encoder.CreateNewFrame(&mut frame, std::ptr::null_mut())?;
+            let frame = frame.ok_or_else(windows::core::Error::from_thread)?;
+            frame.Initialize(None)?;
+            let source = wic.CreateBitmapFromMemory(
+                self.w,
+                self.h,
+                &GUID_WICPixelFormat32bppPBGRA,
+                self.w * 4,
+                &self.data,
+            )?;
+            frame.WriteSource(&source, std::ptr::null())?;
+            frame.Commit()?;
+            encoder.Commit()
+        }
+    }
+}
+
+/// Draws in points into a surface.
+pub struct Painter<'a> {
+    pub gfx: &'a Gfx,
+    ctx: &'a ID2D1DeviceContext,
+    pub scale: f32,
+}
+
+impl<'a> Painter<'a> {
+    pub(crate) fn new(gfx: &'a Gfx, ctx: &'a ID2D1DeviceContext, scale: f32) -> Painter<'a> {
+        // SAFETY: a COM call on a live object. ClearType does not work on a transparent surface.
+        unsafe { ctx.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE) };
+        Painter { gfx, ctx, scale }
+    }
+
+    /// What `draw` draws is moved by (x, y) points.
+    pub fn at(&self, x: f32, y: f32, draw: impl FnOnce(&Painter)) {
+        // SAFETY: COM calls on a live object.
+        unsafe {
+            let mut old = Matrix3x2::default();
+            self.ctx.GetTransform(&mut old);
+            self.ctx.SetTransform(&(Matrix3x2::translation(x, y) * old));
+            draw(self);
+            self.ctx.SetTransform(&old);
+        }
+    }
+
+    fn brush(&self, c: Color) -> Option<ID2D1SolidColorBrush> {
+        // SAFETY: a COM call on a live object.
+        unsafe { self.ctx.CreateSolidColorBrush(&color(c), None) }.ok()
+    }
+
+    pub fn fill(&self, r: Rect, radius: f32, c: Color) {
+        if let Some(b) = self.brush(c) {
+            // SAFETY: a COM call on live objects.
+            unsafe { self.ctx.FillRoundedRectangle(&rounded(r, radius), &b) };
+        }
+    }
+
+    /// Two colours from the top left to the bottom right corner of a square `size` wide.
+    pub fn fill_gradient(&self, r: Rect, radius: f32, size: f32, from: Color, to: Color) {
+        let stop = |position, c| D2D1_GRADIENT_STOP {
+            position,
+            color: color(c),
+        };
+        let line = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+            startPoint: Vector2 { X: 0.0, Y: 0.0 },
+            endPoint: Vector2 { X: size, Y: size },
+        };
+        let (gamma, mode) = (D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP);
+        // SAFETY: COM calls on live objects.
+        unsafe {
+            let target: &ID2D1RenderTarget = self.ctx;
+            let stops = [stop(0.0, from), stop(1.0, to)];
+            if let Ok(stops) = target.CreateGradientStopCollection(&stops, gamma, mode)
+                && let Ok(b) = self.ctx.CreateLinearGradientBrush(&line, None, &stops)
+            {
+                self.ctx.FillRoundedRectangle(&rounded(r, radius), &b);
+            }
+        }
+    }
+
+    /// A line one pixel wide inside the edge.
+    pub fn outline(&self, r: Rect, radius: f32, c: Color) {
+        let px = 1.0 / self.scale;
+        if let Some(b) = self.brush(c) {
+            let r = rounded(r.inset(px / 2.0), radius);
+            // SAFETY: a COM call on live objects.
+            unsafe { self.ctx.DrawRoundedRectangle(&r, &b, px, None) };
+        }
+    }
+
+    /// One line, cut with "…" when it does not fit.
+    pub fn text(&self, text: &str, r: Rect, style: Style, c: Color) {
+        let Ok(l) = self.gfx.layout(text, style, r.w.max(0.0), r.h) else {
+            return;
+        };
+        let Some(b) = self.brush(c) else { return };
+        let trim = DWRITE_TRIMMING {
+            granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+            ..Default::default()
+        };
+        let options = D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT;
+        // SAFETY: COM calls on live objects.
+        unsafe {
+            if let Ok(sign) = self.gfx.write.CreateEllipsisTrimmingSign(&l) {
+                let _ = l.SetTrimming(&trim, &sign);
+            }
+            self.ctx
+                .DrawTextLayout(Vector2 { X: r.x, Y: r.y }, &l, &b, options);
+        }
+    }
+
+    pub fn glyph(&self, glyph: char, r: Rect, size: f32, c: Color) {
+        let style = Style::new(Font::Icons, size, Align::Middle);
+        self.text(glyph.encode_utf8(&mut [0; 4]), r, style, c);
+    }
+
+    pub fn picture(&self, p: &Pixels, r: Rect) {
+        let size = D2D_SIZE_U {
+            width: p.w,
+            height: p.h,
+        };
+        let to = rect(r);
+        let mode = D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC;
+        // SAFETY: the pixels have w × h × 4 bytes and the pitch w × 4.
+        unsafe {
+            let data = Some(p.data.as_ptr().cast());
+            let props = bitmap(D2D1_BITMAP_OPTIONS_NONE);
+            if let Ok(b) = self.ctx.CreateBitmap(size, data, p.w * 4, &props) {
+                self.ctx.DrawBitmap(&b, Some(&to), 1.0, mode, None, None);
+            }
+        }
+    }
+}
+
+fn rect(r: Rect) -> D2D_RECT_F {
+    D2D_RECT_F {
+        left: r.x,
+        top: r.y,
+        right: r.x + r.w,
+        bottom: r.y + r.h,
+    }
+}
+
+fn rounded(r: Rect, radius: f32) -> D2D1_ROUNDED_RECT {
+    D2D1_ROUNDED_RECT {
+        rect: rect(r),
+        radiusX: radius,
+        radiusY: radius,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pictures_are_scaled_exactly() {
+        let white = |w, h| Pixels {
+            w,
+            h,
+            data: vec![255; (w * h * 4) as usize],
+        };
+        for size in [16, 34, 48, 100, 128, 200] {
+            assert_eq!(white(128, 128).scaled(size), white(size, size));
+        }
+    }
+}
