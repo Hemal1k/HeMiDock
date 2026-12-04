@@ -33,6 +33,7 @@ pub struct Ui {
     compositor: Compositor,
     graphics: CompositionGraphicsDevice,
     palette: Cell<Palette>,
+    speed: Cell<f32>,
     _queue: DispatcherQueueController,
 }
 
@@ -57,6 +58,7 @@ impl Ui {
                 compositor,
                 graphics,
                 palette: Cell::new(Palette::of_windows()),
+                speed: Cell::new(1.0),
                 _queue: queue,
             }))
         }
@@ -70,6 +72,13 @@ impl Ui {
     }
     pub(crate) fn graphics(&self) -> &CompositionGraphicsDevice {
         &self.graphics
+    }
+    /// How many times longer the animations take; 0 = no animations.
+    pub fn speed(&self) -> f32 {
+        self.speed.get()
+    }
+    pub fn set_speed(&self, speed: f32) {
+        self.speed.set(speed);
     }
     pub fn palette(&self) -> Palette {
         self.palette.get()

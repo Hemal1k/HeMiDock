@@ -1,7 +1,9 @@
 //! Animations run by the compositor of Windows, so they stay smooth while the app works.
 
 use windows::Foundation::TimeSpan;
-use windows::UI::Composition::{CompositionEasingFunction, Compositor, Visual};
+use windows::UI::Composition::{
+    CompositionEasingFunction, Compositor, ICompositionAnimationBase, Visual,
+};
 use windows::core::{Interface, Result, h};
 use windows_numerics::{Vector2, Vector3};
 
@@ -17,8 +19,11 @@ fn ease(c: &Compositor) -> Result<CompositionEasingFunction> {
         .cast()
 }
 
-/// Comes in: moved by `from` (pixels) and transparent at first, to its place `to`.
+/// Comes in: moved by `from` (pixels) and transparent at first, to its place `to`. Without animations (length 0) at once.
 pub fn come_in(v: &Visual, from: Vector2, to: Vector2, length: f32) -> Result<()> {
+    if length <= 0.0 {
+        return Ok(());
+    }
     let c = v.Compositor()?;
     let at = |p: Vector2| Vector3 {
         X: p.X,
@@ -37,27 +42,43 @@ pub fn come_in(v: &Visual, from: Vector2, to: Vector2, length: f32) -> Result<()
     v.StartAnimation(h!("Opacity"), &fade)
 }
 
-/// Two hops away from the edge of the screen (an app starts): `height` in pixels, at its place `at`.
-pub fn bounce(v: &Visual, at: Vector2, height: f32) -> Result<()> {
+/// Two hops up, the second one lower (an app starts): `height` in pixels, from its place `at`. 560 ms at speed 1.
+pub fn bounce(v: &Visual, at: Vector2, height: f32, speed: f32) -> Result<()> {
+    const LENGTH: f32 = 560.0;
+    const STEPS: u32 = 28;
     let c = v.Compositor()?;
     let a = c.CreateVector3KeyFrameAnimation()?;
     let linear = c.CreateLinearEasingFunction()?;
-    // parabolas in small steps
-    const STEPS: u32 = 16;
     for i in 0..=STEPS {
         let t = i as f32 / STEPS as f32;
-        let hop = if t < 0.5 { t * 2.0 } else { t * 2.0 - 1.0 };
-        let top = if t < 0.5 { 1.0 } else { 0.45 };
-        let y = at.Y - height * top * 4.0 * hop * (1.0 - hop);
+        // (start, length, height) of the hop
+        let (from, length, top) = if t * LENGTH < 320.0 {
+            (0.0, 320.0, 1.0)
+        } else {
+            (320.0, 240.0, 0.45)
+        };
+        let hop = (t * LENGTH - from) / length;
         let p = Vector3 {
             X: at.X,
-            Y: y,
+            Y: at.Y - height * top * 4.0 * hop * (1.0 - hop),
             Z: 0.0,
         };
         a.InsertKeyFrameWithEasingFunction(t, p, &linear)?;
     }
-    a.SetDuration(ms(560.0))?;
+    a.SetDuration(ms(LENGTH * speed))?;
     v.StartAnimation(h!("Offset"), &a)
+}
+
+/// From now on the scale of the visual changes gradually.
+pub fn soften_scale(v: &Visual, length: f32) -> Result<()> {
+    let c = v.Compositor()?;
+    let a = c.CreateVector3KeyFrameAnimation()?;
+    a.SetTarget(h!("Scale"))?;
+    a.InsertExpressionKeyFrameWithEasingFunction(1.0, h!("this.FinalValue"), &ease(&c)?)?;
+    a.SetDuration(ms(length))?;
+    let all = c.CreateImplicitAnimationCollection()?;
+    all.Insert(h!("Scale"), &a.cast::<ICompositionAnimationBase>()?)?;
+    v.SetImplicitAnimations(&all)
 }
 
 /// The caret of a text field: on and off without any drawing.
@@ -71,4 +92,32 @@ pub fn blink(v: &Visual) -> Result<()> {
     a.SetDuration(ms(1060.0))?;
     a.SetIterationBehavior(windows::UI::Composition::AnimationIterationBehavior::Forever)?;
     v.StartAnimation(h!("Opacity"), &a)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Windows checks the animations when they start.
+    #[test]
+    fn windows_takes_the_animations() {
+        let ui = crate::Ui::new().unwrap();
+        let v: Visual = ui
+            .compositor()
+            .CreateSpriteVisual()
+            .unwrap()
+            .cast()
+            .unwrap();
+        let at = Vector2 { X: 5.0, Y: 5.0 };
+        soften_scale(&v, 100.0).unwrap();
+        v.SetScale(Vector3 {
+            X: 2.0,
+            Y: 2.0,
+            Z: 1.0,
+        })
+        .unwrap();
+        come_in(&v, at, at, 190.0).unwrap();
+        bounce(&v, at, 5.0, 1.2).unwrap();
+        blink(&v).unwrap();
+    }
 }

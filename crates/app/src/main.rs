@@ -87,6 +87,13 @@ fn start(o: Options) -> Result<ExitCode> {
         return Ok(ExitCode::from(3));
     }
     let ui = Ui::new()?;
+    // HeMiDock has 1.45, 1 and 0.7; here a little slower, as the user wants it
+    ui.set_speed(match settings.animation_speed {
+        0 => 1.75,
+        1 => 1.2,
+        2 => 0.85,
+        _ => 0.0,
+    });
     let _dock = Dock::new(&ui, settings, pins, o.monitor)?;
     if let Some(s) = o.seconds {
         ui::quit_after(s * 1000);

@@ -77,7 +77,7 @@ impl Search {
             Y: 14.0 * scale,
         };
         let content = self.window.content().cast()?;
-        motion::come_in(&content, from, Vector2::default(), 190.0)?;
+        motion::come_in(&content, from, Vector2::default(), 190.0 * ui.speed())?;
         self.window.show();
         Ok(())
     }

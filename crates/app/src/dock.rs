@@ -65,8 +65,10 @@ impl Look {
 
     fn clock_styles(&self) -> [Style; 2] {
         let s = &self.settings;
-        [s.clock_font_size, s.date_font_size]
-            .map(|f| Style::new(Font::Text, f as f32, Align::Middle))
+        [
+            Style::new(Font::Semibold, s.clock_font_size as f32, Align::Middle),
+            Style::new(Font::Text, s.date_font_size as f32, Align::Middle),
+        ]
     }
 
     pub fn places(&self, gfx: &Gfx) -> Places {
@@ -100,7 +102,7 @@ impl Look {
         let (ha, hb) = (a.size * 1.33, b.size * 1.33);
         let top = r.y + (r.h - ha - hb) / 2.0;
         p.text(&time.0, Rect::new(r.x, top, r.w, ha), a, c.text);
-        p.text(&time.1, Rect::new(r.x, top + ha, r.w, hb), b, c.text2);
+        p.text(&time.1, Rect::new(r.x, top + ha, r.w, hb), b, c.text);
     }
 
     /// The whole dock in one picture.
@@ -146,6 +148,8 @@ pub struct Dock {
     look: RefCell<Rc<Look>>,
     layers: RefCell<Option<Rc<Layers>>>,
     hot: Cell<Option<Part>>,
+    /// The wave of bigger icons follows the mouse.
+    magnifying: Cell<bool>,
     monitor: Option<POINT>,
 }
 
@@ -168,6 +172,7 @@ impl Dock {
             pins,
             layers: RefCell::default(),
             hot: Cell::default(),
+            magnifying: Cell::default(),
             monitor,
         });
         let weak: Weak<Dock> = Rc::downgrade(&dock);
@@ -222,6 +227,11 @@ impl Dock {
             l.draw(ui, |p| p.picture(icon, at))?;
             apps.push(l);
         }
+        if ui.speed() > 0.0 {
+            for l in apps.iter().chain(&start) {
+                motion::soften_scale(&l.visual()?, 100.0 * ui.speed())?;
+            }
+        }
         let clock = places.clock.map(add).transpose()?;
         *self.layers.borrow_mut() = Some(Rc::new(Layers {
             places,
@@ -269,8 +279,10 @@ impl Dock {
         };
         let look = self.look();
         let icon = hot.filter(|h| *h != Part::Clock);
-        // the magnification starts only over an icon, not in the space between them
-        let x = at.filter(|_| icon.is_some()).map(|(x, _)| x);
+        // the magnification starts over an icon and stays until the mouse leaves the dock
+        let wave = at.is_some() && (icon.is_some() || self.magnifying.get());
+        self.magnifying.set(wave);
+        let x = at.filter(|_| wave).map(|(x, _)| x);
         let zoom = |r: &Rect| x.map_or(1.0, |x| look.sizes.magnified(x - r.x - r.w / 2.0));
         for (r, app) in l.places.apps.iter().zip(&l.apps) {
             app.set_scale(zoom(r))?;
@@ -307,12 +319,18 @@ impl Dock {
         match part {
             Part::Start => self.search.toggle(self.above(r.x + r.w / 2.0)),
             // the prototype starts nothing, it only shows the hop of a starting app
-            Part::App(i) => {
+            Part::App(i) if self.window.ui().speed() > 0.0 => {
                 let hop = ((r.w - self.look().sizes.icon) / 2.0).max(3.0) * self.window.scale();
                 let at = l.apps[i].pixel_place(r.x, r.y);
-                motion::bounce(&l.apps[i].visual()?, at, hop)
+                // HeMiDock has its own speeds for the hop
+                let speed = match self.look().settings.animation_speed {
+                    0 => 1.6,
+                    1 => 1.2,
+                    _ => 1.0,
+                };
+                motion::bounce(&l.apps[i].visual()?, at, hop, speed)
             }
-            Part::Clock => Ok(()),
+            _ => Ok(()),
         }
     }
 
