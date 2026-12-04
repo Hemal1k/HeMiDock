@@ -8,6 +8,7 @@ mod search;
 
 use config::{Pin, Settings};
 use dock::Dock;
+use shell::{HiddenTaskbar, TaskbarState, watchdog};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use ui::Ui;
@@ -17,12 +18,14 @@ use windows::core::{PCWSTR, Result, w};
 
 /// The title of the main window, `--exit` finds it by this.
 const TITLE: &str = "HeMiDockRs";
-const USAGE: &str = "HeMiDockRs [--config FOLDER] [--monitor X,Y] [--seconds N] [--exit]";
+const USAGE: &str =
+    "HeMiDockRs [--config FOLDER] [--monitor X,Y] [--seconds N] [--hide-taskbar] [--exit]";
 
 #[derive(Default)]
 struct Options {
     config: Option<PathBuf>,
     exit: bool,
+    hide_taskbar: bool,
     /// Ends by itself.
     seconds: Option<u32>,
     /// A point on the monitor of the dock.
@@ -39,6 +42,7 @@ fn options() -> Option<Options> {
         match a.as_str() {
             "--config" => o.config = Some(args.next()?.into()),
             "--exit" => o.exit = true,
+            "--hide-taskbar" => o.hide_taskbar = true,
             "--seconds" => o.seconds = Some(args.next()?.parse().ok()?),
             "--monitor" => {
                 let at = args.next()?;
@@ -94,7 +98,15 @@ fn start(o: Options) -> Result<ExitCode> {
         2 => 0.85,
         _ => 0.0,
     });
-    let _dock = Dock::new(&ui, settings, pins, o.monitor)?;
+    let taskbar = if o.hide_taskbar {
+        let before = TaskbarState::now();
+        // without its guard the taskbar is not hidden
+        watchdog::start(before)?;
+        Some(HiddenTaskbar::new(before))
+    } else {
+        None
+    };
+    let _dock = Dock::new(&ui, settings, pins, o.monitor, taskbar)?;
     if let Some(s) = o.seconds {
         ui::quit_after(s * 1000);
     }
@@ -102,7 +114,21 @@ fn start(o: Options) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// `--watchdog PROCESS STATE`: the second process, started by the dock itself.
+fn watchdog_options() -> Option<(u32, TaskbarState)> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let [option, dock, state] = args.as_slice() else {
+        return None;
+    };
+    let parsed = (dock.parse().ok()?, TaskbarState(state.parse().ok()?));
+    (option == watchdog::OPTION).then_some(parsed)
+}
+
 fn main() -> ExitCode {
+    if let Some((dock, before)) = watchdog_options() {
+        watchdog::run(dock, before);
+        return ExitCode::SUCCESS;
+    }
     let Some(o) = options() else {
         eprintln!("{USAGE}");
         return ExitCode::FAILURE;

@@ -7,6 +7,7 @@ name = "app"
 version = "0.1.0"
 dependencies = [
  "config",
+ "shell",
  "ui",
  "windows",
  "windows-numerics",
@@ -119,6 +120,13 @@ dependencies = [
  "serde",
  "serde_core",
  "zmij",
+]
+
+[[package]]
+name = "shell"
+version = "0.1.0"
+dependencies = [
+ "windows",
 ]
 
 [[package]]

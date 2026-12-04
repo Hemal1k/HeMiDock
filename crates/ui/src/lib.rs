@@ -17,8 +17,8 @@ pub use menu::{Menu, MenuItem};
 pub use text_field::TextField;
 pub use theme::{Color, Palette};
 pub use window::{
-    Button, Event, Handler, Mods, Ui, Window, WindowKind, close_window, monitor_work_area, quit,
-    quit_after, run,
+    Button, Event, Handler, Mods, Ui, Window, WindowKind, close_window, monitor_bounds,
+    monitor_work_area, quit, quit_after, run,
 };
 
 /// A place or a size in points (1/96 inch).

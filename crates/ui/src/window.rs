@@ -3,7 +3,7 @@
 use crate::{Gfx, Palette, acrylic, theme};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
-use std::sync::Once;
+use std::sync::{Once, OnceLock};
 use windows::System::DispatcherQueueController;
 use windows::UI::Color as UiColor;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
@@ -116,6 +116,12 @@ pub enum Event {
     Theme,
     /// Windows or `close_window` asks to close it.
     Close,
+    /// The user signs out or the PC goes down: the program may end right after this.
+    EndSession,
+    /// Other monitors.
+    Screens,
+    /// Explorer started (again).
+    Explorer,
 }
 
 pub trait Handler {
@@ -414,6 +420,9 @@ impl Window {
             }
             WM_ACTIVATE => self.send(Event::Active(wp.0 & 0xFFFF != 0)),
             WM_CLOSE => self.send(Event::Close),
+            WM_ENDSESSION if wp.0 != 0 => self.send(Event::EndSession),
+            WM_DISPLAYCHANGE => self.send(Event::Screens),
+            _ if m == explorer_started() => self.send(Event::Explorer),
             WM_TIMER => self.send(Event::Timer(wp.0)),
             WM_DPICHANGED => {
                 self.read_scale();
@@ -428,6 +437,13 @@ impl Window {
         }
         Some(LRESULT(0))
     }
+}
+
+/// The message Explorer sends to all windows when its taskbar is ready.
+fn explorer_started() -> u32 {
+    static MESSAGE: OnceLock<u32> = OnceLock::new();
+    // SAFETY: a text constant.
+    *MESSAGE.get_or_init(|| unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) })
 }
 
 impl Drop for Window {
@@ -458,6 +474,17 @@ extern "system" fn procedure(hwnd: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRES
 
 /// The part of a monitor (the one with the point, or the main one) not taken by the taskbar, in pixels, and its scale.
 pub fn monitor_work_area(at: Option<POINT>) -> (RECT, f32) {
+    let (info, scale) = monitor(at);
+    (info.rcWork, scale)
+}
+
+/// The whole monitor.
+pub fn monitor_bounds(at: Option<POINT>) -> (RECT, f32) {
+    let (info, scale) = monitor(at);
+    (info.rcMonitor, scale)
+}
+
+fn monitor(at: Option<POINT>) -> (MONITORINFO, f32) {
     // SAFETY: local structs with their sizes.
     unsafe {
         let m = MonitorFromPoint(at.unwrap_or_default(), MONITOR_DEFAULTTOPRIMARY);
@@ -468,7 +495,7 @@ pub fn monitor_work_area(at: Option<POINT>) -> (RECT, f32) {
         let _ = GetMonitorInfoW(m, &mut info);
         let (mut dx, mut dy) = (96, 96);
         let _ = GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
-        (info.rcWork, dx as f32 / 96.0)
+        (info, dx as f32 / 96.0)
     }
 }
 

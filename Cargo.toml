@@ -9,6 +9,7 @@ authors = ["Richard Hemala"]
 
 [workspace.dependencies]
 config = { path = "crates/config" }
+shell = { path = "crates/shell" }
 ui = { path = "crates/ui" }
 windows = "0.62"
 windows-core = "0.62"

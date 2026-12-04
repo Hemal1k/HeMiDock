@@ -4,6 +4,7 @@ use crate::clock;
 use crate::layout::{Places, Sizes, places};
 use crate::search::Search;
 use config::{Pin, Settings};
+use shell::{AppBar, Edge, HiddenTaskbar};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use ui::*;
@@ -141,6 +142,9 @@ struct Layers {
 }
 
 pub struct Dock {
+    /// Before the window: it goes first.
+    bar: AppBar,
+    taskbar: RefCell<Option<Rc<HiddenTaskbar>>>,
     window: Rc<Window>,
     menu: Rc<Menu>,
     search: Rc<Search>,
@@ -162,10 +166,14 @@ impl Dock {
         settings: Settings,
         pins: Vec<Pin>,
         monitor: Option<POINT>,
+        taskbar: Option<HiddenTaskbar>,
     ) -> Result<Rc<Dock>> {
         let (_, scale) = monitor_work_area(monitor);
+        let window = Window::new(ui, crate::TITLE, WindowKind::Bar)?;
         let dock = Rc::new(Dock {
-            window: Window::new(ui, crate::TITLE, WindowKind::Bar)?,
+            bar: AppBar::new(window.hwnd()),
+            taskbar: RefCell::new(taskbar.map(Rc::new)),
+            window,
             menu: Menu::new(ui)?,
             search: Search::new(ui)?,
             look: RefCell::new(Rc::new(Look::new(settings, &pins, scale))),
@@ -193,13 +201,16 @@ impl Dock {
 
     /// Makes the window as long as its content and draws all of it.
     fn build(&self) -> Result<()> {
-        let (work, scale) = monitor_work_area(self.monitor);
+        let (screen, scale) = monitor_bounds(self.monitor);
         let (look, ui) = (self.look(), self.window.ui());
         let places = look.places(ui.gfx());
         let px = |points: f32| (points * scale).round() as i32;
         let (w, h) = (px(places.width), px(look.sizes.height()));
-        let left = work.left + (work.right - work.left - w) / 2;
-        let bottom = work.bottom - px(look.settings.bottom_margin as f32);
+        let gap = px(look.settings.bottom_margin as f32);
+        // the prototype is always at the bottom
+        let area = self.bar.reserve(h + gap, Edge::Bottom, screen);
+        let left = area.left + (area.right - area.left - w) / 2;
+        let bottom = area.bottom - gap;
         self.window.place(RECT {
             left,
             top: bottom - h,
@@ -350,7 +361,15 @@ impl Dock {
             Event::Leave => self.point(None),
             Event::Up(Button::Left, x, y) => self.under(x, y).map_or(Ok(()), |p| self.click(p)),
             Event::Up(Button::Right, x, y) => self.open_menu(self.under(x, y), x),
-            Event::Timer(TICK) if self.look().tick() => {
+            Event::Timer(TICK) => {
+                // a copy: Windows can end the session in the middle of the check
+                let taskbar = self.taskbar.borrow().clone();
+                if let Some(t) = taskbar {
+                    t.check();
+                }
+                if !self.look().tick() {
+                    return Ok(());
+                }
                 // another width of the clock moves everything
                 let width = self.look().places(self.window.ui().gfx()).width;
                 if self.layers().is_some_and(|l| l.places.width == width) {
@@ -365,7 +384,17 @@ impl Dock {
                 *self.look.borrow_mut() = Rc::new(new);
                 self.build()
             }
-            Event::Theme => self.build(),
+            Event::Theme | Event::Screens => self.build(),
+            Event::Explorer => {
+                self.bar.forget();
+                self.build()
+            }
+            // at once: Windows would remember the taskbar as hidden
+            Event::EndSession => {
+                let taskbar = self.taskbar.take();
+                drop(taskbar);
+                Ok(())
+            }
             Event::Close => {
                 quit();
                 Ok(())
