@@ -345,6 +345,8 @@ struct Drag {
     from: f32,
     /// It moved far enough: a click no more.
     moving: bool,
+    /// A part of the dock moved in edit mode instead of a pin.
+    part: Option<&'static str>,
 }
 
 /// The mouse moves this far before an icon is dragged.
@@ -1747,12 +1749,41 @@ impl Dock {
             })
         };
         let finish = self.later(|d| d.change_settings(|s| s.dock_edit_mode = false));
-        vec![
+        let mut items = vec![
             MenuItem::new('\u{E710}', t("Add space"), add(false)),
             MenuItem::new('\u{E738}', t("Add separator"), add(true)),
+        ];
+        if !self.look().settings.dock_order.is_empty() {
+            let original = self.later(|d| d.change_settings(|s| s.dock_order.clear()));
+            items.push(MenuItem::new(
+                '\u{E8CB}',
+                t("Original order of the parts"),
+                original,
+            ));
+        }
+        items.extend([
             MenuItem::new('\u{E73E}', t("Finish editing"), finish),
             MenuItem::line(),
-        ]
+        ]);
+        items
+    }
+
+    /// Edit mode: the part pressed with the left button, to be moved; the apps move one by one, the tray icons
+    /// have their own presses.
+    fn part_at(&self, b: Button, x: f32, y: f32) -> Option<&'static str> {
+        if b != Button::Left || !self.look().settings.dock_edit_mode {
+            return None;
+        }
+        if matches!(self.under(x, y), Some(Part::App(_) | Part::Tray(_))) {
+            return None;
+        }
+        let l = self.layers()?;
+        let found = l
+            .places
+            .parts
+            .iter()
+            .find(|(id, r)| *id != "apps" && x >= r.x && x < r.x + r.w);
+        found.map(|(id, _)| *id)
     }
 
     /// Over the Start button, or at the start of the dock without it.
@@ -2028,6 +2059,12 @@ impl Dock {
             self.window.stop_timer(PREVIEW);
             self.point(None)?;
         }
+        if let Some(part) = d.part {
+            let (_, at) = crate::layout::part_place(&l.places.parts, part, x);
+            l.line.place(at - 1.0, 3.0)?;
+            l.line.visual()?.SetOpacity(1.0)?;
+            return Ok(true);
+        }
         let (look, r) = (self.look(), l.places.apps[d.entry]);
         let ends = (0.0, l.places.width - r.w);
         l.apps[d.entry].place((x - r.w / 2.0).clamp(ends.0, ends.1), r.y)?;
@@ -2051,6 +2088,18 @@ impl Dock {
             return Ok(false);
         }
         self.pressed.set(None);
+        if let Some(part) = d.part {
+            let parts = self
+                .layers()
+                .map(|l| l.places.parts.clone())
+                .unwrap_or_default();
+            let (before, _) = crate::layout::part_place(&parts, part, x);
+            // the order is stored for all docks
+            let order = crate::layout::moved(&self.look().settings.dock_order, part, before);
+            self.change_settings(|s| s.dock_order = order)?;
+            self.build()?;
+            return Ok(true);
+        }
         let (look, l) = (self.look(), self.layers());
         let place = l
             .as_ref()
@@ -2186,6 +2235,16 @@ impl Dock {
                         pin,
                         from: x,
                         moving: false,
+                        part: None,
+                    }));
+                    self.window.capture();
+                } else if let Some(part) = self.part_at(b, x, y) {
+                    self.drag.set(Some(Drag {
+                        entry: 0,
+                        pin: 0,
+                        from: x,
+                        moving: false,
+                        part: Some(part),
                     }));
                     self.window.capture();
                 }

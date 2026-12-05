@@ -94,6 +94,8 @@ pub struct Places {
     pub lang: Option<Rect>,
     pub clock: Option<Rect>,
     pub width: f32,
+    /// The parts shown, in their order, with the place each takes (for moving them in edit mode).
+    pub parts: Vec<(&'static str, Rect)>,
 }
 
 /// What is in the dock.
@@ -111,6 +113,91 @@ pub struct Content<'a> {
     pub clock: f32,
 }
 
+/// The parts of the dock in their default order (`Parts` of the original); their ids are stored in `DockOrder`.
+/// desks, monitor, keys, usb and desktop are not in HeMiDockRs yet: they keep their place in the order.
+pub const PARTS: [&str; 18] = [
+    "start",
+    "search",
+    "taskview",
+    "bin",
+    "downloads",
+    "line1",
+    "apps",
+    "line2",
+    "desks",
+    "monitor",
+    "keys",
+    "overflow",
+    "tray",
+    "usb",
+    "status",
+    "lang",
+    "clock",
+    "desktop",
+];
+
+/// The parts in the stored order; parts missing in it go after their default neighbour.
+pub fn order(stored: &str) -> Vec<&'static str> {
+    let mut ids: Vec<&'static str> = vec![];
+    for id in stored.split('|') {
+        if let Some(known) = PARTS.iter().find(|p| **p == id)
+            && !ids.contains(known)
+        {
+            ids.push(known);
+        }
+    }
+    for (i, id) in PARTS.iter().enumerate() {
+        if !ids.contains(id) {
+            let at = if i == 0 {
+                0
+            } else {
+                ids.iter()
+                    .position(|p| *p == PARTS[i - 1])
+                    .map_or(0, |k| k + 1)
+            };
+            ids.insert(at, id);
+        }
+    }
+    ids
+}
+
+/// `part` moved before the part `before` (None: to the end): the new `DockOrder`.
+pub fn moved(stored: &str, part: &str, before: Option<&str>) -> String {
+    let mut ids = order(stored);
+    ids.retain(|p| *p != part);
+    if let Some(known) = PARTS.iter().find(|p| **p == part) {
+        let at = before.and_then(|b| ids.iter().position(|p| *p == b));
+        ids.insert(at.unwrap_or(ids.len()), known);
+    }
+    ids.join("|")
+}
+
+/// Where a part dragged to `x` goes: before the shown part whose middle is past it (None: at the end), and the x of
+/// the line that shows it.
+pub fn part_place(
+    parts: &[(&'static str, Rect)],
+    part: &str,
+    x: f32,
+) -> (Option<&'static str>, f32) {
+    let mut end = 0.0;
+    for (id, r) in parts.iter().filter(|(id, _)| *id != part) {
+        if r.x + r.w / 2.0 > x {
+            return (Some(id), r.x - 1.0);
+        }
+        end = r.x + r.w + 1.0;
+    }
+    (None, end)
+}
+
+fn extra_id(e: Extra) -> &'static str {
+    match e {
+        Extra::Search => "search",
+        Extra::TaskView => "taskview",
+        Extra::Bin => "bin",
+        Extra::Downloads => "downloads",
+    }
+}
+
 pub fn places(s: &Settings, sizes: &Sizes, content: Content<'_>) -> Places {
     let Content {
         apps,
@@ -125,84 +212,91 @@ pub fn places(s: &Settings, sizes: &Sizes, content: Content<'_>) -> Places {
     // before the notification area: a line with 28 on each side, the place stays without the line
     const DIVIDER: f32 = 57.0;
     let slot = |x: f32| Rect::new(x, 3.0, sizes.slot, sizes.slot);
-    let mut x = sizes.pad + 1.5;
-    let start = s.show_start_button.then(|| slot(x));
-    if start.is_some() {
-        x += sizes.slot + GAP;
-    }
-    let mut buttons = vec![];
-    for extra in extras(s) {
-        buttons.push((extra, slot(x)));
-        x += sizes.slot + GAP;
-    }
-    // a line of 1 with 4 on each side, after Start, search or task view
-    let first = buttons
-        .iter()
-        .any(|(e, _)| matches!(e, Extra::Search | Extra::TaskView));
-    let start_line = (s.show_separators && (start.is_some() || first)).then(|| {
-        let r = Rect::new(x + 4.0, 3.0 + 10.0, 1.0, sizes.slot - 20.0);
-        x += 9.0 + GAP;
-        r
-    });
-    let mut places = vec![];
-    for &w in apps {
-        places.push(Rect::new(x, 3.0, w, sizes.slot));
-        x += w + sizes.spacing;
-    }
-    if !apps.is_empty() {
-        x -= sizes.spacing;
-    }
-    if tray > 0 || arrow || status > 0.0 || lang > 0.0 || s.show_clock {
-        x += GAP + DIVIDER;
-    }
     let cell = |x: f32, w: f32| {
         let h = sizes.tray_icon + 12.0;
         Rect::new(x, 3.0 + (sizes.slot - h) / 2.0, w, h)
     };
     let wide = sizes.tray_icon + 10.0;
-    let icons = (0..tray).map(|i| cell(x + GAP + i as f32 * wide, wide));
-    let icons: Vec<Rect> = icons.collect();
-    if tray > 0 {
-        x += GAP + tray as f32 * wide;
-    }
-    let arrow = arrow.then(|| {
-        let r = cell(x + GAP, 23.0);
-        x += GAP + r.w;
-        r
-    });
-    let status = (status > 0.0).then(|| {
-        let r = Rect {
-            w: status,
-            ..cell(x + GAP, status)
+    let extras = extras(s);
+    // a line of 1 with 4 on each side, after Start, search or task view
+    let first = extras
+        .iter()
+        .any(|e| matches!(e, Extra::Search | Extra::TaskView));
+    let line1 = s.show_separators && (s.show_start_button || first);
+    let line2 = tray > 0 || arrow || status > 0.0 || lang > 0.0 || s.show_clock;
+    let mut p = Places {
+        start: None,
+        buttons: vec![],
+        start_line: None,
+        apps: vec![],
+        tray: vec![],
+        arrow: None,
+        status: None,
+        lang: None,
+        clock: None,
+        width: 0.0,
+        parts: vec![],
+    };
+    let mut x = sizes.pad + 1.5;
+    // the first part has no gap before it
+    let mut gap = 0.0;
+    for id in order(&s.dock_order) {
+        let from = x + gap;
+        let width = match id {
+            "start" if s.show_start_button => {
+                p.start = Some(slot(from));
+                sizes.slot
+            }
+            "search" | "taskview" | "bin" | "downloads" => {
+                let Some(e) = extras.iter().find(|e| extra_id(**e) == id) else {
+                    continue;
+                };
+                p.buttons.push((*e, slot(from)));
+                sizes.slot
+            }
+            "line1" if line1 => {
+                p.start_line = Some(Rect::new(from + 4.0, 3.0 + 10.0, 1.0, sizes.slot - 20.0));
+                9.0
+            }
+            "apps" if !apps.is_empty() => {
+                let mut ax = from;
+                for &w in apps {
+                    p.apps.push(Rect::new(ax, 3.0, w, sizes.slot));
+                    ax += w + sizes.spacing;
+                }
+                ax - sizes.spacing - from
+            }
+            "line2" if line2 => DIVIDER,
+            "tray" if tray > 0 => {
+                p.tray = (0..tray)
+                    .map(|i| cell(from + i as f32 * wide, wide))
+                    .collect();
+                tray as f32 * wide
+            }
+            "overflow" if arrow => {
+                p.arrow = Some(cell(from, 23.0));
+                23.0
+            }
+            "status" if status > 0.0 => {
+                p.status = Some(cell(from, status));
+                status
+            }
+            "lang" if lang > 0.0 => {
+                p.lang = Some(cell(from, lang));
+                lang
+            }
+            "clock" if s.show_clock => {
+                p.clock = Some(Rect::new(from, 3.0, clock, sizes.slot));
+                clock
+            }
+            _ => continue,
         };
-        x += GAP + status;
-        r
-    });
-    let lang = (lang > 0.0).then(|| {
-        let r = Rect {
-            w: lang,
-            ..cell(x + GAP, lang)
-        };
-        x += GAP + lang;
-        r
-    });
-    let clock = s.show_clock.then(|| {
-        let r = Rect::new(x + GAP, 3.0, clock, sizes.slot);
-        x += GAP + clock;
-        r
-    });
-    Places {
-        start,
-        buttons,
-        start_line,
-        apps: places,
-        tray: icons,
-        arrow,
-        status,
-        lang,
-        clock,
-        width: x + 1.5 + sizes.pad,
+        p.parts.push((id, Rect::new(from, 3.0, width, sizes.slot)));
+        x = from + width;
+        gap = GAP;
     }
+    p.width = x + 1.5 + sizes.pad;
+    p
 }
 
 #[cfg(test)]
@@ -257,16 +351,45 @@ mod tests {
         let p = places(&s, &z, content);
         let mut all = vec![p.start.unwrap()];
         all.extend(&p.apps);
+        all.push(p.arrow.unwrap());
         all.extend(&p.tray);
-        all.extend([
-            p.arrow.unwrap(),
-            p.status.unwrap(),
-            p.lang.unwrap(),
-            p.clock.unwrap(),
-        ]);
+        all.extend([p.status.unwrap(), p.lang.unwrap(), p.clock.unwrap()]);
         assert!(all.windows(2).all(|w| w[0].x + w[0].w <= w[1].x));
         assert!(all[9].x + all[9].w < p.width);
         assert_eq!(p.apps[1].x - p.apps[0].x, z.slot + z.spacing);
         assert_eq!(places(&s, &z, Content::default()).apps, vec![]);
+    }
+
+    #[test]
+    fn stored_order_of_the_parts() {
+        assert_eq!(order(""), PARTS);
+        // unknown and repeated ids are left out, missing ones go after their default neighbour
+        let o = order("clock|x|apps|clock|start");
+        assert_eq!(&o[..4], ["clock", "desktop", "apps", "line2"]);
+        assert_eq!(o.len(), PARTS.len());
+        assert_eq!(&o[o.len() - 2..], ["downloads", "line1"]);
+        assert_eq!(
+            moved("", "clock", Some("start")).split('|').next(),
+            Some("clock")
+        );
+        assert!(moved("", "start", None).ends_with("|start"));
+        let s = Settings {
+            dock_order: moved("", "clock", Some("start")),
+            ..Default::default()
+        };
+        let z = Sizes::new(&s);
+        let content = Content {
+            apps: &[z.slot],
+            clock: 60.0,
+            ..Default::default()
+        };
+        let p = places(&s, &z, content);
+        assert!(p.clock.unwrap().x < p.start.unwrap().x);
+        assert_eq!(p.parts[0].0, "clock");
+        assert!(p.start.unwrap().x < p.apps[0].x);
+        let start = p.start.unwrap();
+        assert_eq!(part_place(&p.parts, "clock", start.x).0, Some("start"));
+        assert_eq!(part_place(&p.parts, "clock", p.width).0, None);
+        assert_eq!(part_place(&p.parts, "start", 0.0).0, Some("clock"));
     }
 }
