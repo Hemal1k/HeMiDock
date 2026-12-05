@@ -21,6 +21,8 @@ pub struct Entry {
     pub name: String,
     /// The file or `shell:AppsFolder\…` whose icon is shown.
     pub icon: String,
+    /// The own picture of a pin (an image or a program), shown instead.
+    pub own_icon: Option<String>,
     /// The program, or `shell:AppsFolder\…`.
     pub program: Option<String>,
     /// The id the windows of the app carry.
@@ -185,6 +187,7 @@ fn pinned(pin: &Pin, at: usize, all: &dyn Programs) -> Option<Entry> {
         icon,
         program,
         app_id: link.app_id,
+        own_icon: pin.icon_path.clone().filter(|p| !p.trim().is_empty()),
         pin: Some(at),
         ..Default::default()
     })

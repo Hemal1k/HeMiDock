@@ -86,10 +86,17 @@ impl Look {
         let px = (sizes.icon * sizes.magnification * scale).round() as u32;
         let icon = |e: &Entry| {
             let known = old.and_then(|o| {
-                let i = o.entries.iter().position(|k| k.icon == e.icon)?;
+                let i = o
+                    .entries
+                    .iter()
+                    .position(|k| k.icon == e.icon && k.own_icon == e.own_icon)?;
                 o.icons[i].clone()
             });
-            let read = || shell_icon(&e.icon, px).ok().map(Rc::new);
+            let read = || {
+                let own = e.own_icon.as_ref();
+                let own = own.and_then(|f| crate::own_picture::load(f, px));
+                own.or_else(|| shell_icon(&e.icon, px).ok()).map(Rc::new)
+            };
             match known.filter(|k| k.w == px) {
                 _ if e.kind != Kind::App => None,
                 None => read(),
