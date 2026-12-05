@@ -33,6 +33,12 @@ impl MenuItem {
         }
     }
 
+    /// Greyed and not chosen when not `on`.
+    pub fn enabled(mut self, on: bool) -> MenuItem {
+        self.enabled = on;
+        self
+    }
+
     pub fn line() -> MenuItem {
         MenuItem {
             entry: None,

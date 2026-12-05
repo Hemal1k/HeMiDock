@@ -55,9 +55,36 @@ impl Sizes {
     }
 }
 
+/// The buttons after Start, in the default order of HeMiDock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Extra {
+    Search,
+    TaskView,
+    Bin,
+    Downloads,
+}
+
+/// The buttons the settings show; none while the top bar has the system icons.
+pub fn extras(s: &Settings) -> Vec<Extra> {
+    let bar = s.top_bar && s.dock_position != 3 && s.sys_icons_on_bar;
+    let all = [
+        (Extra::Search, s.show_search_buttons),
+        (Extra::TaskView, s.show_task_view_button),
+        (Extra::Bin, s.show_recycle_bin),
+        (Extra::Downloads, s.show_downloads),
+    ];
+    all.into_iter()
+        .filter(|(_, on)| *on && !bar)
+        .map(|(e, _)| e)
+        .collect()
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Places {
     pub start: Option<Rect>,
+    pub buttons: Vec<(Extra, Rect)>,
+    /// The line between the buttons and the apps (`ShowSeparators`).
+    pub start_line: Option<Rect>,
     pub apps: Vec<Rect>,
     pub tray: Vec<Rect>,
     /// Opens the hidden tray icons.
@@ -103,6 +130,20 @@ pub fn places(s: &Settings, sizes: &Sizes, content: Content<'_>) -> Places {
     if start.is_some() {
         x += sizes.slot + GAP;
     }
+    let mut buttons = vec![];
+    for extra in extras(s) {
+        buttons.push((extra, slot(x)));
+        x += sizes.slot + GAP;
+    }
+    // a line of 1 with 4 on each side, after Start, search or task view
+    let first = buttons
+        .iter()
+        .any(|(e, _)| matches!(e, Extra::Search | Extra::TaskView));
+    let start_line = (s.show_separators && (start.is_some() || first)).then(|| {
+        let r = Rect::new(x + 4.0, 3.0 + 10.0, 1.0, sizes.slot - 20.0);
+        x += 9.0 + GAP;
+        r
+    });
     let mut places = vec![];
     for &w in apps {
         places.push(Rect::new(x, 3.0, w, sizes.slot));
@@ -152,6 +193,8 @@ pub fn places(s: &Settings, sizes: &Sizes, content: Content<'_>) -> Places {
     });
     Places {
         start,
+        buttons,
+        start_line,
         apps: places,
         tray: icons,
         arrow,
@@ -179,6 +222,24 @@ mod tests {
             assert!(z.icon * z.magnified(0.0) <= z.slot - 3.9);
             assert_eq!(z.magnified(1000.0), 1.0);
         }
+    }
+
+    #[test]
+    fn buttons_after_start() {
+        let s = Settings {
+            show_recycle_bin: true,
+            show_search_buttons: true,
+            show_separators: true,
+            ..Default::default()
+        };
+        assert_eq!(extras(&s), [Extra::Search, Extra::Bin]);
+        let z = Sizes::new(&s);
+        let p = places(&s, &z, Content::default());
+        let start = p.start.unwrap();
+        assert_eq!(p.buttons[0].1.x, start.x + z.slot + 2.0);
+        assert!(p.start_line.unwrap().x > p.buttons[1].1.x + z.slot);
+        let bar = Settings { top_bar: true, ..s };
+        assert!(extras(&bar).is_empty());
     }
 
     #[test]

@@ -313,6 +313,19 @@ mod tests {
                 let dock = gfx.off_screen(w, h, scale, back, draw)?;
                 dock.save_png(&folder.join(format!("dock-{name}-{scale}.png")))?;
             }
+            let mut buttons = settings.clone();
+            buttons.show_search_buttons = true;
+            buttons.show_task_view_button = true;
+            buttons.show_recycle_bin = true;
+            buttons.show_downloads = true;
+            buttons.show_separators = true;
+            let look = Look::new(buttons, entries.clone(), 1.0, None);
+            let places = look.places(gfx, 0, false, signs.width(gfx), 0.0);
+            let (w, h) = (places.width, look.sizes.height());
+            let hot = Some(Part::Extra(layout::Extra::Bin));
+            let draw = |p: &ui::Painter| look.paint(p, &places, hot, &signs, gfx, &colors);
+            let dock = gfx.off_screen(w, h, 1.0, back, draw)?;
+            dock.save_png(&folder.join(format!("dock-buttons-{name}.png")))?;
             let one = entries.iter().find(|e| e.flashing()).unwrap();
             let mut many = one.clone();
             many.windows.extend(one.windows.clone());

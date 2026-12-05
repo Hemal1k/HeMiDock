@@ -4,7 +4,7 @@ use crate::apps::{self, Entry, Kind, Known};
 use crate::calendar::Calendar;
 use crate::clock;
 use crate::control::Control;
-use crate::layout::{Content, Places, Sizes, places};
+use crate::layout::{Content, Extra, Places, Sizes, places};
 use crate::preview::{self, Preview};
 use crate::spotlight::Spotlight;
 use crate::start::Start;
@@ -27,7 +27,9 @@ use system::Watch;
 use ui::*;
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_D, VK_LWIN, VK_R, VK_SHIFT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, VK_D, VK_LWIN, VK_R, VK_SHIFT, VK_TAB,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetForegroundWindow, GetWindowRect, IsIconic,
 };
@@ -51,6 +53,8 @@ fn read_seen(file: &Path) -> i64 {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Part {
     Start,
+    /// A button after Start.
+    Extra(Extra),
     App(usize),
     Tray(usize),
     Arrow,
@@ -264,6 +268,24 @@ impl Look {
         p.text(&time.1, Rect::new(r.x, top + ha, r.w, hb), b, c.text);
     }
 
+    /// A button after Start: a glyph, the Recycle Bin its icon of Windows.
+    fn extra(&self, p: &Painter, extra: Extra, r: Rect, bin: Option<&Pixels>, c: &Palette) {
+        let (glyph, size) = match extra {
+            Extra::Search => ('\u{E721}', 18.0),
+            Extra::TaskView => ('\u{E7C4}', 18.0),
+            Extra::Downloads => ('\u{E896}', 20.0),
+            Extra::Bin => {
+                if let Some(icon) = bin {
+                    let size = self.sizes.system_icon;
+                    p.picture(icon, r.inset((r.w - size) / 2.0));
+                    return;
+                }
+                ('\u{E74D}', 20.0)
+            }
+        };
+        p.glyph(glyph, r, size, c.text);
+    }
+
     /// The whole dock in one picture.
     #[cfg(test)]
     pub fn paint(
@@ -280,6 +302,12 @@ impl Look {
         }
         if let Some(r) = places.start {
             p.at(r.x, r.y, |p| self.start(p, c));
+        }
+        for (extra, r) in &places.buttons {
+            self.extra(p, *extra, *r, None, c);
+        }
+        if let Some(r) = places.start_line {
+            p.fill(r, 0.0, c.divider);
         }
         self.attention(p, places);
         for (i, r) in places.apps.iter().enumerate() {
@@ -298,6 +326,7 @@ impl Look {
 fn place_of(p: &Places, part: Part) -> Option<Rect> {
     match part {
         Part::Start => p.start,
+        Part::Extra(e) => p.buttons.iter().find(|b| b.0 == e).map(|b| b.1),
         Part::App(i) => p.apps.get(i).copied(),
         Part::Tray(i) => p.tray.get(i).copied(),
         Part::Arrow => p.arrow,
@@ -331,6 +360,8 @@ struct Layers {
     /// As wide as the dock, like the two below.
     attention: Layer,
     start: Option<Layer>,
+    /// The buttons after Start and the line after them.
+    buttons: Vec<Layer>,
     apps: Vec<Layer>,
     marks: Layer,
     /// Where a dragged icon goes.
@@ -367,6 +398,10 @@ pub struct Dock {
     items: RefCell<Rc<Items>>,
     tip: Rc<Tooltip>,
     info: Rc<Info>,
+    /// The number of items in the Recycle Bin and its icon.
+    bin: RefCell<(i64, Option<Rc<Pixels>>)>,
+    /// Seconds of the timer, for what is looked at every few seconds.
+    ticks: Cell<u32>,
     /// Before the window: it goes first.
     bar: AppBar,
     taskbar: RefCell<Option<Rc<HiddenTaskbar>>>,
@@ -462,6 +497,8 @@ impl Dock {
             items: RefCell::default(),
             tip: Tooltip::new(ui)?,
             info: Info::new(ui)?,
+            bin: RefCell::new((-2, None)),
+            ticks: Cell::default(),
             bar: AppBar::new(window.hwnd()),
             taskbar: RefCell::new(taskbar.map(Rc::new)),
             window,
@@ -917,6 +954,16 @@ impl Dock {
         if let Some(l) = &start {
             l.draw(ui, |p| look.start(p, &ui.palette()))?;
         }
+        let mut buttons = vec![];
+        for (_, r) in &places.buttons {
+            buttons.push(add(*r)?);
+        }
+        if let Some(r) = places.start_line {
+            let l = add(r)?;
+            let line = Rect::new(0.0, 0.0, r.w, r.h);
+            l.draw(ui, |p| p.fill(line, 0.0, ui.palette().divider))?;
+            buttons.push(l);
+        }
         let apps: Vec<Layer> = places.apps.iter().map(|r| add(*r)).collect::<Result<_>>()?;
         for (i, (l, r)) in apps.iter().zip(&places.apps).enumerate() {
             l.draw(ui, |p| look.app(p, i, r.w, &ui.palette()))?;
@@ -945,6 +992,7 @@ impl Dock {
             highlight,
             attention,
             start,
+            buttons,
             apps,
             marks,
             line,
@@ -954,11 +1002,44 @@ impl Dock {
             clock,
         }));
         self.point(None)?;
+        self.update_bin(true)?;
+        self.draw_buttons()?;
         self.draw_marks()?;
         self.draw_tray()?;
         self.draw_status()?;
         self.draw_language()?;
         self.draw_clock()
+    }
+
+    /// Search, task view, the Recycle Bin (empty or full) and Downloads.
+    fn draw_buttons(&self) -> Result<()> {
+        let Some(layers) = self.layers() else {
+            return Ok(());
+        };
+        let (ui, look) = (self.window.ui(), self.look());
+        let colors = ui.palette();
+        let bin = self.bin.borrow().1.clone();
+        for ((extra, r), l) in layers.places.buttons.iter().zip(&layers.buttons) {
+            let r = Rect::new(0.0, 0.0, r.w, r.h);
+            l.draw(ui, |p| look.extra(p, *extra, r, bin.as_deref(), &colors))?;
+        }
+        Ok(())
+    }
+
+    /// The Recycle Bin every 5 s: its icon when it got empty or full, the number for its tooltip.
+    fn update_bin(&self, force: bool) -> Result<()> {
+        if !crate::layout::extras(&self.look().settings).contains(&Extra::Bin) {
+            return Ok(());
+        }
+        let n = shell::recycle_bin::count();
+        let old = self.bin.borrow().0;
+        if n == old && !force {
+            return Ok(());
+        }
+        let px = (self.look().sizes.system_icon * self.window.scale()).round() as u32;
+        let icon = shell_icon(shell::recycle_bin::ICON, px).ok().map(Rc::new);
+        *self.bin.borrow_mut() = (n, icon);
+        self.draw_buttons()
     }
 
     fn draw_clock(&self) -> Result<()> {
@@ -984,6 +1065,7 @@ impl Dock {
         let p = &layers.places;
         let apps = (0..p.apps.len()).map(Part::App);
         let tray = (0..p.tray.len()).map(Part::Tray);
+        let extras = p.buttons.iter().map(|b| Part::Extra(b.0));
         let single = [
             Part::Start,
             Part::Arrow,
@@ -992,7 +1074,7 @@ impl Dock {
             Part::Clock,
         ]
         .into_iter();
-        let mut parts = single.chain(apps).chain(tray);
+        let mut parts = single.chain(extras).chain(apps).chain(tray);
         parts.find(|part| place_of(p, *part).is_some_and(|r| r.contains(x, y)))
     }
 
@@ -1010,7 +1092,7 @@ impl Dock {
         let look = self.look();
         let icon = hot.filter(|h| match h {
             Part::App(i) => look.entries[*i].kind == Kind::App,
-            h => *h == Part::Start,
+            h => matches!(h, Part::Start | Part::Extra(_)),
         });
         // the magnification starts over an icon and stays until the mouse leaves the dock
         let wave = at.is_some() && (icon.is_some() || self.magnifying.get());
@@ -1059,6 +1141,17 @@ impl Dock {
             let mut at = self.above(0.0);
             at.x = (place.left + place.right) / 2;
             self.tip.show(&icon.title, at);
+        }
+        if new == Some(Part::Extra(Extra::Bin))
+            && let Some(r) = self
+                .layers()
+                .and_then(|l| place_of(&l.places, Part::Extra(Extra::Bin)))
+        {
+            let text = match self.bin.borrow().0 {
+                n if n > 0 => format!("{} ({n})", t("Recycle Bin")),
+                _ => t("Recycle Bin").to_string(),
+            };
+            self.tip.show(&text, self.above(r.x + r.w / 2.0));
         }
         if new == Some(Part::Lang)
             && let Some(r) = self.layers().and_then(|l| l.places.lang)
@@ -1190,6 +1283,23 @@ impl Dock {
             Part::Lang => self
                 .menu
                 .open(self.language_menu(), self.above(r.x + r.w / 2.0)),
+            Part::Extra(Extra::Search) => {
+                self.start.toggle(self.start_point(), &self.look().settings)
+            }
+            // Win + Tab
+            Part::Extra(Extra::TaskView) => {
+                keys::tap(&[VK_LWIN, VK_TAB]);
+                Ok(())
+            }
+            Part::Extra(Extra::Bin) => {
+                shell::recycle_bin::open();
+                Ok(())
+            }
+            Part::Extra(Extra::Downloads) => {
+                let profile = std::env::var("USERPROFILE").unwrap_or_default();
+                programs::open(&format!(r"{profile}\Downloads"), "", false);
+                Ok(())
+            }
             Part::Start => {
                 let look = self.look();
                 self.start
@@ -1726,6 +1836,18 @@ impl Dock {
         if part == Some(Part::Start) {
             return self.menu.open(self.power_menu(), self.start_point());
         }
+        if part == Some(Part::Extra(Extra::Bin)) {
+            let empty = self.later(|d| {
+                shell::recycle_bin::empty(d.window.hwnd());
+                d.update_bin(true)
+            });
+            let full = self.bin.borrow().0 != 0;
+            let items = vec![
+                MenuItem::new('\u{E8A7}', t("Open"), shell::recycle_bin::open),
+                MenuItem::new('\u{E74D}', t("Empty Recycle Bin"), empty).enabled(full),
+            ];
+            return self.menu.open(items, self.above(x));
+        }
         let items = match part {
             Some(Part::App(i)) => self.app_menu(i),
             // a right click on the dock itself: in edit mode spaces and lines (after the pinned apps, then dragged where
@@ -1998,6 +2120,11 @@ impl Dock {
                 }
                 if let Some(t) = self.tray() {
                     t.tray.forget_dead();
+                }
+                let tick = self.ticks.get().wrapping_add(1);
+                self.ticks.set(tick);
+                if tick.is_multiple_of(5) {
+                    self.update_bin(false)?;
                 }
                 let late = |at: &mut Instant| at.elapsed() > Duration::from_secs(8);
                 let mut starting = self.starting.borrow_mut();

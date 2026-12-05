@@ -8,6 +8,7 @@ pub mod game_mode;
 pub mod keys;
 pub mod programs;
 pub mod recent;
+pub mod recycle_bin;
 mod taskbar;
 pub mod tasks;
 pub mod tray;
