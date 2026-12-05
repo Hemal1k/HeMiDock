@@ -30,6 +30,8 @@ const SOUND: f32 = 104.0;
 const BATTERY: f32 = 84.0;
 const LIGHT: f32 = 78.0;
 const MEDIA: f32 = 122.0;
+/// The card of the display with only its title and the switch.
+const LIGHT_TITLE: f32 = 44.0;
 /// The slider of the time and the times under it.
 const TIMELINE: f32 = 38.0;
 /// A row of small buttons of the players.
@@ -230,6 +232,8 @@ struct State {
     filter: bool,
     /// The brightness of the displays, when it can be set.
     light: Option<u8>,
+    /// Automatic brightness, with a light sensor.
+    auto_light: Option<bool>,
     /// What plays, with its picture and the name and icon of its app.
     media: Option<Playing>,
     /// The power mode, when this PC has the modes.
@@ -313,6 +317,8 @@ fn media_app(id: &str) -> (String, Option<String>) {
 }
 
 type Save = Box<dyn Fn(String)>;
+/// The brightness and the automatic brightness, as read.
+type LightNow = (Option<u8>, Option<bool>);
 
 fn tile(id: &str, st: &State, s: &Settings) -> Option<Tile> {
     let now = &st.status;
@@ -437,6 +443,7 @@ enum Spot {
     Media(system::media::Command),
     Seek,
     Player(usize),
+    AutoLight,
     Power(PowerMode),
     Device,
     /// On a page: back to the main page, a device (outputs first, then inputs).
@@ -666,6 +673,11 @@ fn sound_parts(card: Rect) -> SoundParts {
 }
 
 /// The slider of the brightness card and its value.
+/// The switch of the automatic brightness, in the head of the card.
+fn auto_switch(card: Rect) -> Rect {
+    Rect::new(card.x + card.w - 12.0 - 40.0, card.y + 12.0, 40.0, 20.0)
+}
+
 fn light_parts(card: Rect) -> (Rect, Rect, Rect) {
     let inner = Rect::new(card.x + 12.0, card.y + 8.0, card.w - 24.0, card.h - 16.0);
     let row = inner.y + 30.0;
@@ -877,9 +889,12 @@ fn frame(s: &Settings, st: &State) -> Frame {
             }
             "sound" if now.sound.is_some() => sound = Some(next(SOUND)),
             "battery" if now.battery.is_some() => battery = Some(next(BATTERY)),
-            "brightness" if st.light.is_some() && !on_bar(s, "brightness") => {
-                light = Some(next(LIGHT))
-            }
+            "brightness" if !on_bar(s, "brightness") => match (st.light, st.auto_light) {
+                (Some(_), _) => light = Some(next(LIGHT)),
+                // only the switch of the automatic brightness
+                (None, Some(_)) => light = Some(next(LIGHT_TITLE)),
+                _ => {}
+            },
             "media" if st.media.is_some() => {
                 media = st.media.as_ref().map(|m| next(m.height()));
             }
@@ -928,7 +943,7 @@ pub struct Control {
     /// The slider dragged now and its level.
     dragged: Cell<Option<(Spot, f32)>>,
     /// The brightness read on a thread of its own when the window opens.
-    light_came: Arc<Mutex<Option<Option<u8>>>>,
+    light_came: Arc<Mutex<Option<LightNow>>>,
     /// The brightness to set when the slider settles.
     light_wish: Cell<Option<u8>>,
     media_came: Arc<Mutex<Option<Option<system::media::Media>>>>,
@@ -1013,9 +1028,9 @@ impl Control {
     }
 
     fn read(&self) {
-        let (light, media, power) = {
+        let (light, auto_light, media, power) = {
             let st = self.state.borrow();
-            (st.light, st.media.clone(), st.power)
+            (st.light, st.auto_light, st.media.clone(), st.power)
         };
         let vpn_profiles = system::vpn::profiles();
         *self.state.borrow_mut() = State {
@@ -1029,6 +1044,7 @@ impl Control {
             sticky: system::access::sticky_keys(),
             filter: system::access::filter_keys(),
             light,
+            auto_light,
             media,
             power,
         };
@@ -1125,7 +1141,7 @@ impl Control {
     fn read_light(&self) {
         let (into, waker) = (self.light_came.clone(), self.window.waker());
         std::thread::spawn(move || {
-            let light = system::brightness::get();
+            let light = (system::brightness::get(), system::brightness::auto());
             *into.lock().unwrap_or_else(PoisonError::into_inner) = Some(light);
             waker.wake();
         });
@@ -1137,10 +1153,13 @@ impl Control {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        let Some(light) = came else { return false };
+        let Some((light, auto)) = came else {
+            return false;
+        };
         let mut st = self.state.borrow_mut();
-        let changed = st.light != light;
+        let changed = (st.light, st.auto_light) != (light, auto);
         st.light = light;
+        st.auto_light = auto;
         changed
     }
 
@@ -1699,6 +1718,7 @@ impl Control {
         *self.state.borrow_mut() = State {
             status,
             light: Some(70),
+            auto_light: Some(false),
             power: Some(PowerMode::Balanced),
             media: Some(Playing {
                 media: system::media::Media {
@@ -1936,6 +1956,18 @@ impl Control {
             lit(Spot::SoundSettings, s.settings);
             p.glyph('\u{E9E9}', s.settings, 14.0, c.text);
         }
+        let auto = self.state.borrow().auto_light;
+        if let (Some(r), None) = (f.light, self.state.borrow().light) {
+            card(r);
+            let title = Rect::new(r.x + 12.0, r.y + 8.0, 200.0, 26.0);
+            p.text(t("Display"), title, TITLE, c.text);
+            if let Some(on) = auto {
+                let switch = auto_switch(r);
+                let name = Rect::new(switch.x - 160.0, switch.y - 4.0, 152.0, switch.h + 8.0);
+                p.text(t("Automatic"), name, LINK, c.text2);
+                wifi::paint_switch(p, switch, on, hot == Some(Spot::AutoLight), c);
+            }
+        }
         if let (Some(r), Some(level)) = (f.light, self.state.borrow().light) {
             card(r);
             p.text(
@@ -1944,6 +1976,12 @@ impl Control {
                 TITLE,
                 c.text,
             );
+            if let Some(on) = auto {
+                let switch = auto_switch(r);
+                let name = Rect::new(switch.x - 160.0, switch.y - 4.0, 152.0, switch.h + 8.0);
+                p.text(t("Automatic"), name, LINK, c.text2);
+                wifi::paint_switch(p, switch, on, hot == Some(Spot::AutoLight), c);
+            }
             let (sun, slider, value) = light_parts(r);
             let level = match self.dragged.get() {
                 Some((Spot::Light, v)) => v,
@@ -2258,6 +2296,10 @@ impl Control {
                 return Some(Spot::Media(command));
             }
         }
+        let auto = self.state.borrow().auto_light.is_some();
+        if auto && f.light.is_some_and(|r| inside(&auto_switch(r).inset(-4.0))) {
+            return Some(Spot::AutoLight);
+        }
         if f.light.is_some_and(|r| inside(&light_parts(r).1)) {
             return Some(Spot::Light);
         }
@@ -2377,6 +2419,12 @@ impl Control {
                 self.read_media();
             }
             Spot::Seek => {}
+            Spot::AutoLight => {
+                let mut st = self.state.borrow_mut();
+                let Some(on) = st.auto_light else { return };
+                st.auto_light = Some(!on);
+                std::thread::spawn(move || system::brightness::set_auto(!on));
+            }
             Spot::Power(mode) => {
                 self.state.borrow_mut().power = Some(mode);
                 std::thread::spawn(move || system::power::set_mode(mode));

@@ -36,6 +36,11 @@ pub struct Battery {
     pub seconds_left: Option<u32>,
 }
 
+/// Runs on battery now.
+pub(crate) fn on_battery() -> bool {
+    battery().is_some_and(|b| !b.plugged)
+}
+
 /// None on a PC without one.
 fn battery() -> Option<Battery> {
     const NO_BATTERY: u8 = 128;

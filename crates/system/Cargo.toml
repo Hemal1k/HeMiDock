@@ -21,6 +21,7 @@ features = [
     "UI_Notifications_Management",
     "Win32_System_Time",
     "Devices_Radios",
+    "Devices_Sensors",
     "Media_Control",
     "Storage_Streams",
     "Win32_Devices_Display",

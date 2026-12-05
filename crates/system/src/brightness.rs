@@ -21,6 +21,76 @@ enum Kind {
 /// One command at a time (DDC/CI is a slow bus), and the kind found by the last reading.
 static GATE: Mutex<Kind> = Mutex::new(Kind::None);
 
+/// "Change brightness automatically when lighting changes" (a setting of the power plan), for the power source now; None
+/// without a light sensor, as in the settings of Windows.
+pub fn auto() -> Option<bool> {
+    use windows::Devices::Sensors::LightSensor;
+    use windows::Win32::System::Power::{PowerReadACValueIndex, PowerReadDCValueIndex};
+    LightSensor::GetDefault().ok()?;
+    let scheme = active_scheme()?;
+    let mut value = 0u32;
+    // SAFETY: local values.
+    // the two calls give their result in two kinds
+    let read = unsafe {
+        if crate::on_battery() {
+            PowerReadDCValueIndex(
+                None,
+                Some(&scheme),
+                Some(&SUB_VIDEO),
+                Some(&ADAPTIVE),
+                &mut value,
+            ) == 0
+        } else {
+            PowerReadACValueIndex(
+                None,
+                Some(&scheme),
+                Some(&SUB_VIDEO),
+                Some(&ADAPTIVE),
+                &mut value,
+            )
+            .is_ok()
+        }
+    };
+    Some(read && value != 0)
+}
+
+/// For both power sources, as the switch in the settings of Windows; the plan is applied at once.
+pub fn set_auto(on: bool) {
+    use windows::Win32::System::Power::{
+        PowerSetActiveScheme, PowerWriteACValueIndex, PowerWriteDCValueIndex,
+    };
+    let Some(scheme) = active_scheme() else {
+        return;
+    };
+    let value = u32::from(on);
+    // SAFETY: local values.
+    unsafe {
+        let _ = PowerWriteACValueIndex(None, &scheme, Some(&SUB_VIDEO), Some(&ADAPTIVE), value);
+        let _ = PowerWriteDCValueIndex(None, &scheme, Some(&SUB_VIDEO), Some(&ADAPTIVE), value);
+        let _ = PowerSetActiveScheme(None, Some(&scheme));
+    }
+}
+
+const SUB_VIDEO: windows::core::GUID =
+    windows::core::GUID::from_u128(0x7516b95f_f776_4464_8c53_06167f40cc99);
+const ADAPTIVE: windows::core::GUID =
+    windows::core::GUID::from_u128(0xfbd9aa66_9553_4097_ba44_ed6e9d65eab8);
+
+fn active_scheme() -> Option<windows::core::GUID> {
+    use windows::Win32::Foundation::{HLOCAL, LocalFree};
+    use windows::Win32::System::Power::PowerGetActiveScheme;
+    let mut p = std::ptr::null_mut();
+    // SAFETY: Windows gives memory with the GUID, freed here.
+    unsafe {
+        if PowerGetActiveScheme(None, &mut p).is_err() || p.is_null() {
+            return None;
+        }
+        let scheme = *p;
+        let _ = LocalFree(Some(HLOCAL(p.cast())));
+        Some(scheme)
+    }
+}
+
 /// The brightness in percent; None when no display can be set.
 pub fn get() -> Option<u8> {
     let mut kind = GATE
