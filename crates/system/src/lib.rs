@@ -59,6 +59,8 @@ pub struct Status {
     /// The radios of the PC, None without one.
     pub wifi_radio: Option<bool>,
     pub bluetooth_radio: Option<bool>,
+    /// The Bluetooth devices connected now.
+    pub bluetooth_devices: Vec<String>,
     pub mobile_radio: Option<bool>,
     /// The ids and times of the notifications of Windows, when it allows reading them.
     pub notifications: Vec<(u32, i64)>,
@@ -149,6 +151,7 @@ fn read_again(
             input_name: input.name(),
             wifi_radio: radios::state(radios::Kind::Wifi),
             bluetooth_radio: radios::state(radios::Kind::Bluetooth),
+            bluetooth_devices: radios::bluetooth_connected(),
             mobile_radio: radios::state(radios::Kind::Mobile),
             notifications: notifications::list_if_allowed().unwrap_or_default(),
         };

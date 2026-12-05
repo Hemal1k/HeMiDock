@@ -24,6 +24,8 @@ enum Sign {
     Number(String),
     /// A cable and Wi-Fi at once, with the sign of the Wi-Fi.
     Both(char),
+    /// Bluetooth switched on: bright with a device connected (a dot on each side), dim without one.
+    Bluetooth(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -86,6 +88,10 @@ impl Signs {
                 (None, false) => add('\u{E839}', 1.0, Tone::Dim),
             }
         }
+        // switched off: no icon at all
+        if s.show_bluetooth && now.bluetooth_radio == Some(true) {
+            all.push(Sign::Bluetooth(!now.bluetooth_devices.is_empty()));
+        }
         if let Some(v) = now.sound.filter(|_| s.show_volume) {
             all.push(Sign::Glyph {
                 glyph: volume_glyph(v.volume, v.muted),
@@ -114,6 +120,7 @@ impl Signs {
             Sign::Battery(_) => ((self.size + 1.0) * 1.5).round() + 2.5,
             Sign::Number(text) => gfx.measure(text, NUMBER).ceil(),
             Sign::Both(_) => self.size + (self.size * 0.45).round(),
+            Sign::Bluetooth(_) => self.size.round(),
         }
     }
 
@@ -167,6 +174,21 @@ impl Signs {
                     p.glyph(*wifi, at, small, c.text);
                 }
                 Sign::Battery(b) => self.battery(p, *b, x, middle, c),
+                Sign::Bluetooth(linked) => {
+                    let color = if *linked {
+                        c.text
+                    } else {
+                        c.text.with_alpha(153)
+                    };
+                    p.glyph('\u{E702}', square, w, color);
+                    if *linked {
+                        let dot = (w * 0.14).max(2.5);
+                        for dx in [0.0, w - dot] {
+                            let r = Rect::new(x + dx, middle - dot / 2.0, dot, dot);
+                            p.fill(r, dot / 2.0, c.text);
+                        }
+                    }
+                }
             }
         }
     }

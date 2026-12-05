@@ -20,6 +20,8 @@ features = [
     "UI_Notifications_Management",
     "Win32_System_Time",
     "Devices_Radios",
+    "Devices_Bluetooth",
+    "Devices_Enumeration",
     "Foundation_Collections",
     "Win32_Devices_FunctionDiscovery",
     "Win32_System_Com_StructuredStorage",

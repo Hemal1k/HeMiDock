@@ -36,6 +36,35 @@ pub fn state(kind: Kind) -> Option<bool> {
     Some(radio.State().ok()? == RadioState::On)
 }
 
+/// The names of the Bluetooth devices connected now (classic and Low Energy). Waits for Windows.
+pub fn bluetooth_connected() -> Vec<String> {
+    use windows::Devices::Bluetooth::{
+        BluetoothConnectionStatus, BluetoothDevice, BluetoothLEDevice,
+    };
+    use windows::Devices::Enumeration::DeviceInformation;
+    let connected = BluetoothConnectionStatus::Connected;
+    let selectors = [
+        BluetoothDevice::GetDeviceSelectorFromConnectionStatus(connected),
+        BluetoothLEDevice::GetDeviceSelectorFromConnectionStatus(connected),
+    ];
+    let mut names: Vec<String> = vec![];
+    for selector in selectors.into_iter().flatten() {
+        let Ok(found) = DeviceInformation::FindAllAsyncAqsFilter(&selector).and_then(|f| f.join())
+        else {
+            continue;
+        };
+        for device in found {
+            if let Ok(name) = device.Name().map(|n| n.to_string())
+                && !name.is_empty()
+                && !names.contains(&name)
+            {
+                names.push(name);
+            }
+        }
+    }
+    names
+}
+
 pub fn set(kind: Kind, on: bool) -> Result<()> {
     if let Some(radio) = find(kind)? {
         let state = if on { RadioState::On } else { RadioState::Off };
