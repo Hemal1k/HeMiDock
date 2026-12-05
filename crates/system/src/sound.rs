@@ -113,6 +113,160 @@ pub fn all_devices() -> (Vec<Device>, Vec<Device>) {
     (devices(Kind::Output), devices(Kind::Input))
 }
 
+/// One app in the volume mixer: all its sessions of sound (a browser has several) on all the outputs, under one name.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AppSound {
+    /// The name shown, which also joins the sessions; empty for the sounds of the system.
+    pub name: String,
+    /// The program, for its icon.
+    pub program: Option<String>,
+    pub volume: f32,
+    pub muted: bool,
+}
+
+impl AppSound {
+    pub fn system(&self) -> bool {
+        self.name.is_empty()
+    }
+}
+
+/// The sessions of sound on all the active outputs that are not gone, each with the name of its app.
+fn sessions() -> Vec<(String, Option<String>, ISimpleAudioVolume)> {
+    use windows_core::Interface;
+    let mut found = vec![];
+    // SAFETY: COM calls on live objects; a text of Windows is freed after it is copied.
+    unsafe {
+        let Ok(all) =
+            CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
+        else {
+            return found;
+        };
+        let Ok(devices) = all.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) else {
+            return found;
+        };
+        for d in 0..devices.GetCount().unwrap_or(0) {
+            let Ok(device) = devices.Item(d) else {
+                continue;
+            };
+            let Ok(manager) = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else {
+                continue;
+            };
+            let Ok(list) = manager.GetSessionEnumerator() else {
+                continue;
+            };
+            for i in 0..list.GetCount().unwrap_or(0) {
+                let Ok(session) = list.GetSession(i) else {
+                    continue;
+                };
+                let Ok(session) = session.cast::<IAudioSessionControl2>() else {
+                    continue;
+                };
+                if session
+                    .GetState()
+                    .is_ok_and(|s| s == AudioSessionStateExpired)
+                {
+                    continue;
+                }
+                let Ok(volume) = session.cast::<ISimpleAudioVolume>() else {
+                    continue;
+                };
+                if session.IsSystemSoundsSession() == windows_core::HRESULT(0) {
+                    found.push((String::new(), None, volume));
+                    continue;
+                }
+                let program = session
+                    .GetProcessId()
+                    .ok()
+                    .and_then(shell::programs::program);
+                let mut name = program.as_deref().and_then(shell::programs::name);
+                if name.is_none() {
+                    name = program.as_deref().map(|p| {
+                        let file = p.rsplit('\\').next().unwrap_or(p);
+                        file.rsplit_once('.')
+                            .map_or(file, |(stem, _)| stem)
+                            .to_string()
+                    });
+                }
+                if let Ok(text) = session.GetDisplayName() {
+                    let own = text.to_string().unwrap_or_default();
+                    CoTaskMemFree(Some(text.0.cast()));
+                    if !own.trim().is_empty() && !own.starts_with('@') {
+                        name = Some(own);
+                    }
+                }
+                // the app is gone already
+                let Some(name) = name.filter(|n| !n.trim().is_empty()) else {
+                    continue;
+                };
+                found.push((name, program, volume));
+            }
+        }
+    }
+    found
+}
+
+/// The apps with sound, the sounds of the system first, then by name. On a thread of its own (it gets COM ready).
+pub fn apps() -> Vec<AppSound> {
+    // SAFETY: the apartment of this thread.
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let mut apps: Vec<(AppSound, bool)> = vec![];
+    for (name, program, volume) in sessions() {
+        // SAFETY: calls on a live object.
+        let (level, muted) = unsafe {
+            (
+                volume.GetMasterVolume().unwrap_or(0.0),
+                volume.GetMute().is_ok_and(|m| m.as_bool()),
+            )
+        };
+        match apps
+            .iter_mut()
+            .find(|(a, _)| a.name.to_lowercase() == name.to_lowercase())
+        {
+            Some((app, all_muted)) => {
+                app.volume = app.volume.max(level);
+                *all_muted &= muted;
+                app.muted = *all_muted;
+                if app.program.is_none() {
+                    app.program = program;
+                }
+            }
+            None => apps.push((
+                AppSound {
+                    name,
+                    program,
+                    volume: level,
+                    muted,
+                },
+                muted,
+            )),
+        }
+    }
+    let mut apps: Vec<_> = apps.into_iter().map(|(a, _)| a).collect();
+    apps.sort_by_key(|a| (!a.system(), a.name.to_lowercase()));
+    apps
+}
+
+/// The volume or the mute of all the sessions of an app, by its name.
+pub fn set_app(name: &str, volume: Option<f32>, muted: Option<bool>) {
+    // SAFETY: the apartment of this thread.
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let name = name.to_lowercase();
+    for (own, _, session) in sessions() {
+        if own.to_lowercase() != name {
+            continue;
+        }
+        // SAFETY: calls on a live object.
+        unsafe {
+            if let Some(volume) = volume {
+                let _ = session.SetMasterVolume(volume.clamp(0.0, 1.0), std::ptr::null());
+            }
+            if let Some(muted) = muted {
+                let _ = session.SetMute(muted, std::ptr::null());
+            }
+        }
+    }
+}
+
 /// The interface Windows itself uses to choose the default device; it does not document it.
 mod policy {
     #![allow(non_snake_case)]
@@ -317,5 +471,16 @@ fn open(device: &IMMDevice, id: String, listener: Listener) -> Result<Open> {
             volume,
             listener,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_apps_and_devices_can_be_read() {
+        let apps = super::apps();
+        let (outputs, _) = super::all_devices();
+        eprintln!("apps: {apps:?}\noutputs: {outputs:?}");
+        assert!(apps.windows(2).all(|w| w[0].system() || !w[1].system()));
     }
 }

@@ -336,6 +336,8 @@ enum Spot {
     /// On a page: back to the main page, a device (outputs first, then inputs).
     Back,
     Choose(usize),
+    AppMute(usize),
+    AppVolume(usize),
     Microphone,
     SoundSettings,
     BatterySettings,
@@ -360,6 +362,20 @@ struct Frame {
 struct SoundPage {
     outputs: Vec<system::sound::Device>,
     inputs: Vec<system::sound::Device>,
+    /// The volume mixer, with the icons of the apps.
+    apps: Vec<system::sound::AppSound>,
+    icons: Vec<Option<Arc<Pixels>>>,
+}
+
+/// Everything of the page, read on a thread of its own.
+fn read_page() -> SoundPage {
+    let (outputs, inputs) = system::sound::all_devices();
+    SoundPage {
+        outputs,
+        inputs,
+        apps: system::sound::apps(),
+        icons: vec![],
+    }
 }
 
 impl SoundPage {
@@ -372,40 +388,108 @@ impl SoundPage {
 struct PageFrame {
     height: f32,
     back: Rect,
+    /// The volume on top: its card, the mute button, the slider and the value.
+    master: (Rect, Rect, Rect, Rect),
     /// The titles and the cards under them.
     cards: Vec<(&'static str, Rect)>,
+    /// The devices: the outputs first, then the inputs.
     rows: Vec<Rect>,
+    /// The apps of the mixer, or the note that none plays.
+    apps: Vec<AppParts>,
+    empty: Option<Rect>,
     footer: Rect,
+}
+
+const APP_ROW: f32 = 58.0;
+
+/// One app in the mixer: its icon and name over its mute button, slider and value.
+struct AppParts {
+    icon: Rect,
+    name: Rect,
+    mute: Rect,
+    slider: Rect,
+    value: Rect,
+}
+
+/// A row with a slider: the mute button, the slider and the value.
+fn slider_row(r: Rect) -> (Rect, Rect, Rect) {
+    let right = r.x + r.w;
+    (
+        Rect::new(r.x, r.y + (r.h - 28.0) / 2.0, 28.0, 28.0),
+        Rect::new(r.x + 34.0, r.y, r.w - 34.0 - 36.0, r.h),
+        Rect::new(right - 28.0, r.y, 28.0, r.h),
+    )
 }
 
 fn page_frame(page: &SoundPage) -> PageFrame {
     let inner_w = WIDTH - 2.0 * PAD;
     let back = Rect::new(PAD, PAD, 32.0, 32.0);
     let mut y = PAD + PAGE_HEAD + 8.0;
-    let (mut cards, mut rows) = (vec![], vec![]);
-    for (title, list) in [("Output", &page.outputs), ("Input", &page.inputs)] {
-        if list.is_empty() {
-            continue;
+    let card = Rect::new(PAD, y, inner_w, 48.0);
+    let (mute, slider, value) =
+        slider_row(Rect::new(card.x + 10.0, card.y + 8.0, card.w - 22.0, 32.0));
+    let master = (card, mute, slider, value);
+    y += card.h + GAP;
+    let (mut cards, mut rows, mut apps, mut empty) = (vec![], vec![], vec![], None);
+    let devices = |title: &'static str,
+                   count: usize,
+                   y: &mut f32,
+                   rows: &mut Vec<Rect>,
+                   cards: &mut Vec<(&'static str, Rect)>| {
+        if count == 0 {
+            return;
         }
-        y += 24.0;
-        let card = Rect::new(PAD, y, inner_w, list.len() as f32 * PAGE_ROW + 8.0);
-        for n in 0..list.len() {
-            rows.push(Rect::new(
-                card.x + 4.0,
-                card.y + 4.0 + n as f32 * PAGE_ROW,
-                card.w - 8.0,
-                PAGE_ROW,
-            ));
+        *y += 24.0;
+        let card = Rect::new(PAD, *y, inner_w, count as f32 * PAGE_ROW + 8.0);
+        for n in 0..count {
+            let at = card.y + 4.0 + n as f32 * PAGE_ROW;
+            rows.push(Rect::new(card.x + 4.0, at, card.w - 8.0, PAGE_ROW));
         }
         cards.push((title, card));
-        y += card.h + GAP;
+        *y += card.h + GAP;
+    };
+    devices("Output", page.outputs.len(), &mut y, &mut rows, &mut cards);
+    y += 24.0;
+    let lines = page.apps.len().max(1) as f32;
+    let row_h = if page.apps.is_empty() { 32.0 } else { APP_ROW };
+    let mixer = Rect::new(PAD, y, inner_w, lines * row_h + 8.0);
+    if page.apps.is_empty() {
+        empty = Some(Rect::new(
+            mixer.x + 12.0,
+            mixer.y + 4.0,
+            mixer.w - 24.0,
+            32.0,
+        ));
     }
+    for n in 0..page.apps.len() {
+        let r = Rect::new(
+            mixer.x + 10.0,
+            mixer.y + 4.0 + n as f32 * APP_ROW,
+            mixer.w - 22.0,
+            APP_ROW,
+        );
+        let (mute, slider, value) = slider_row(Rect::new(r.x, r.y + 22.0, r.w, 32.0));
+        apps.push(AppParts {
+            icon: Rect::new(r.x + 6.0, r.y + 5.0, 16.0, 16.0),
+            name: Rect::new(r.x + 30.0, r.y + 2.0, r.w - 30.0, 22.0),
+            mute,
+            slider,
+            value,
+        });
+    }
+    cards.push(("Volume mixer", mixer));
+    y += mixer.h + GAP;
+    // the inputs after the mixer, as in the original
+    devices("Input", page.inputs.len(), &mut y, &mut rows, &mut cards);
     let footer = Rect::new(PAD + inner_w - 200.0, y, 200.0, FOOTER);
     PageFrame {
         height: y + FOOTER + PAD,
         back,
+        master,
         cards,
         rows,
+        apps,
+        empty,
         footer,
     }
 }
@@ -784,7 +868,8 @@ impl Control {
         }
         let before = self.height();
         self.read();
-        if self.page.borrow().is_some() {
+        // not while a slider moves: each step of it is a change
+        if self.page.borrow().is_some() && self.dragged.get().is_none() {
             self.read_devices();
         }
         if self.height() == before {
@@ -835,9 +920,7 @@ impl Control {
     fn read_devices(&self) {
         let (into, waker) = (self.devices_came.clone(), self.window.waker());
         std::thread::spawn(move || {
-            let (outputs, inputs) = system::sound::all_devices();
-            *into.lock().unwrap_or_else(PoisonError::into_inner) =
-                Some(SoundPage { outputs, inputs });
+            *into.lock().unwrap_or_else(PoisonError::into_inner) = Some(read_page());
             waker.wake();
         });
     }
@@ -850,7 +933,13 @@ impl Control {
             .take();
         let mut page = self.page.borrow_mut();
         match (came, page.as_mut()) {
-            (Some(came), Some(page)) => {
+            (Some(mut came), Some(page)) => {
+                let px = (16.0 * self.window.scale()).round() as u32;
+                let icon = |a: &system::sound::AppSound| {
+                    let program = a.program.as_deref()?;
+                    shell_icon(program, px).ok().map(Arc::new)
+                };
+                came.icons = came.apps.iter().map(icon).collect();
                 *page = came;
                 true
             }
@@ -878,15 +967,58 @@ impl Control {
                 p.fill(r, 4.0, c.hover);
             }
         };
+        let dragged = self.dragged.get();
         lit(Spot::Back, f.back);
         p.glyph('\u{E72B}', f.back, 14.0, c.text);
         let title = Rect::new(f.back.x + f.back.w + 8.0, PAD, 200.0, 32.0);
         p.text(t("Sound"), title, PAGE_TITLE, c.text);
-        for (name, card) in &f.cards {
-            let head = Rect::new(card.x + 4.0, card.y - 24.0, card.w, 20.0);
+        let card = |r: Rect| {
+            p.fill(r, 8.0, card_fill(c));
+            p.outline(r, 8.0, card_stroke(c));
+        };
+        let slider = |mute: Rect,
+                      mute_spot: Spot,
+                      slider: Rect,
+                      value: Rect,
+                      spot: Spot,
+                      level: f32,
+                      muted: bool| {
+            let level = match dragged {
+                Some((s, v)) if s == spot => v,
+                _ => level,
+            };
+            lit(mute_spot, mute);
+            p.glyph(
+                crate::status::volume_glyph(level, muted),
+                mute,
+                15.0,
+                c.text,
+            );
+            paint_slider(p, slider, level, c);
+            p.text(
+                &format!("{}", (level * 100.0).round() as i32),
+                value,
+                VALUE,
+                c.text,
+            );
+        };
+        let (master, mute, bar, value) = f.master;
+        card(master);
+        if let Some(level) = self.state.borrow().status.sound {
+            slider(
+                mute,
+                Spot::Mute,
+                bar,
+                value,
+                Spot::Slider,
+                level.volume,
+                level.muted,
+            );
+        }
+        for (name, r) in &f.cards {
+            let head = Rect::new(r.x + 4.0, r.y - 24.0, r.w, 20.0);
             p.text(t(name), head, TILE_NAME, c.text);
-            p.fill(*card, 8.0, card_fill(c));
-            p.outline(*card, 8.0, card_stroke(c));
+            card(*r);
         }
         let inputs_from = page.outputs.len();
         for (n, row) in f.rows.iter().enumerate() {
@@ -907,11 +1039,39 @@ impl Control {
             p.glyph(glyph, Rect::new(row.x + 8.0, row.y, 26.0, row.h), 15.0, ink);
             let style = if device.default { ROW_ON } else { ROW };
             let text = Rect::new(row.x + 44.0, row.y, row.w - 44.0 - 30.0, row.h);
-            p.text(&device.name, text, style, c.text);
+            p.text(&logic::sound::shown(&device.name), text, style, c.text);
             if device.default {
                 let check = Rect::new(row.x + row.w - 28.0, row.y, 20.0, row.h);
                 p.glyph('\u{E73E}', check, 12.0, accent_ink(c));
             }
+        }
+        if let Some(r) = f.empty {
+            p.text(t("No app is playing sound"), r, ROW, c.text2);
+        }
+        for (n, (app, parts)) in page.apps.iter().zip(&f.apps).enumerate() {
+            match page.icons.get(n).and_then(Option::as_ref) {
+                Some(icon) => p.picture(icon, parts.icon),
+                None => {
+                    let glyph = if app.system() { '\u{E7F5}' } else { '\u{E8D6}' };
+                    p.glyph(glyph, parts.icon, 13.0, c.text);
+                }
+            }
+            let name = if app.system() {
+                t("System sounds")
+            } else {
+                &app.name
+            };
+            p.text(name, parts.name, ROW, c.text);
+            let (mute, bar, value) = (parts.mute, parts.slider, parts.value);
+            slider(
+                mute,
+                Spot::AppMute(n),
+                bar,
+                value,
+                Spot::AppVolume(n),
+                app.volume,
+                app.muted,
+            );
         }
         lit(Spot::SoundSettings, f.footer);
         let link = Rect::new(f.footer.x, f.footer.y, f.footer.w - 30.0, f.footer.h);
@@ -922,13 +1082,47 @@ impl Control {
 
     fn under_page(&self, page: &SoundPage, x: f32, y: f32) -> Option<Spot> {
         let f = page_frame(page);
-        if f.back.contains(x, y) {
+        let inside = |r: &Rect| r.contains(x, y);
+        if inside(&f.back) {
             return Some(Spot::Back);
         }
-        if let Some(n) = f.rows.iter().position(|r| r.contains(x, y)) {
+        let (_, mute, slider, _) = f.master;
+        if inside(&mute) {
+            return Some(Spot::Mute);
+        }
+        if inside(&slider) {
+            return Some(Spot::Slider);
+        }
+        if let Some(n) = f.rows.iter().position(inside) {
             return Some(Spot::Choose(n));
         }
-        f.footer.contains(x, y).then_some(Spot::SoundSettings)
+        for (n, parts) in f.apps.iter().enumerate() {
+            if inside(&parts.mute) {
+                return Some(Spot::AppMute(n));
+            }
+            if inside(&parts.slider) {
+                return Some(Spot::AppVolume(n));
+            }
+        }
+        inside(&f.footer).then_some(Spot::SoundSettings)
+    }
+
+    /// The apps of the mixer changed: a new volume or mute, at once on the page, a moment later in Windows.
+    fn set_app(&self, n: usize, volume: Option<f32>, muted: Option<bool>) {
+        let name = {
+            let mut page = self.page.borrow_mut();
+            let Some(app) = page.as_mut().and_then(|p| p.apps.get_mut(n)) else {
+                return;
+            };
+            if let Some(volume) = volume {
+                app.volume = volume;
+            }
+            if let Some(muted) = muted {
+                app.muted = muted;
+            }
+            app.name.clone()
+        };
+        std::thread::spawn(move || system::sound::set_app(&name, volume, muted));
     }
 
     fn redraw(&self) -> Result<()> {
@@ -990,10 +1184,25 @@ impl Control {
         };
         let page = SoundPage {
             outputs: vec![
-                device("Reproduktory (Realtek(R) Audio)", true),
+                device("4 - LG HDR 4K (AMD High Definition Audio Device)", true),
                 device("Sluchátka (WH-1000XM4)", false),
             ],
             inputs: vec![device("Mikrofon (Realtek(R) Audio)", true)],
+            apps: vec![
+                system::sound::AppSound {
+                    name: String::new(),
+                    program: None,
+                    volume: 1.0,
+                    muted: false,
+                },
+                system::sound::AppSound {
+                    name: "Spotify".into(),
+                    program: None,
+                    volume: 0.4,
+                    muted: false,
+                },
+            ],
+            icons: vec![],
         };
         self.hot.set(Some(Spot::Choose(1)));
         let h = page_frame(&page).height;
@@ -1094,8 +1303,9 @@ impl Control {
             p.text(&shown, s.value, VALUE, c.text);
             lit(Spot::Device, s.device);
             let name = Rect::new(s.device.x + 4.0, s.device.y, s.device.w - 22.0, s.device.h);
-            p.text(&now.output_name, name, SMALL, c.text2);
-            let w = p.gfx.measure(&now.output_name, SMALL).min(name.w);
+            let output = logic::sound::shown(&now.output_name);
+            p.text(&output, name, SMALL, c.text2);
+            let w = p.gfx.measure(&output, SMALL).min(name.w);
             let chevron = Rect::new(name.x + w + 6.0, s.device.y, 10.0, s.device.h);
             p.glyph('\u{E70D}', chevron, 9.0, c.text2);
             if let Some(mic) = now.microphone {
@@ -1343,6 +1553,18 @@ impl Control {
             Spot::SoundMore | Spot::Device => self.show_page(Some(SoundPage::default())),
             Spot::SoundSettings => self.open("ms-settings:sound"),
             Spot::Back => self.show_page(None),
+            Spot::AppMute(n) => {
+                let muted = self
+                    .page
+                    .borrow()
+                    .as_ref()
+                    .and_then(|p| p.apps.get(n))
+                    .map(|a| a.muted);
+                if let Some(muted) = muted {
+                    self.set_app(n, None, Some(!muted));
+                }
+            }
+            Spot::AppVolume(_) => {}
             Spot::Choose(n) => {
                 let page = self.page.borrow().clone();
                 let Some(device) = page.as_ref().and_then(|p| p.device(n)) else {
@@ -1360,9 +1582,7 @@ impl Control {
                     if let Err(err) = system::sound::set_default(&id) {
                         eprintln!("sound device: {err}");
                     }
-                    let (outputs, inputs) = system::sound::all_devices();
-                    *into.lock().unwrap_or_else(PoisonError::into_inner) =
-                        Some(SoundPage { outputs, inputs });
+                    *into.lock().unwrap_or_else(PoisonError::into_inner) = Some(read_page());
                     waker.wake();
                 });
             }
@@ -1433,10 +1653,12 @@ impl Control {
 
     /// The level under `x` of the slider being dragged.
     fn slide(&self, spot: Spot, x: f32) {
-        let f = self.frame();
-        let slider = match spot {
-            Spot::Light => f.light.map(|r| light_parts(r).1),
-            _ => f.sound.map(|r| sound_parts(r).slider),
+        let page = self.page.borrow().clone();
+        let slider = match (&page, spot) {
+            (Some(page), Spot::AppVolume(n)) => page_frame(page).apps.get(n).map(|a| a.slider),
+            (Some(page), _) => Some(page_frame(page).master.2),
+            (None, Spot::Light) => self.frame().light.map(|r| light_parts(r).1),
+            (None, _) => self.frame().sound.map(|r| sound_parts(r).slider),
         };
         let Some(slider) = slider else { return };
         let bar = slider_bar(slider);
@@ -1446,6 +1668,13 @@ impl Control {
             self.light_wish.set(Some((level * 100.0).round() as u8));
             self.window.stop_timer(LIGHT_TIMER);
             self.window.timer(LIGHT_TIMER, 150);
+        } else if let Spot::AppVolume(n) = spot {
+            // a muted app sounds again when it is moved up
+            let muted = page
+                .as_ref()
+                .and_then(|p| p.apps.get(n))
+                .is_some_and(|a| a.muted);
+            self.set_app(n, Some(level), (muted && level > 0.0).then_some(false));
         } else {
             self.watch.set_volume(level);
         }
@@ -1504,7 +1733,9 @@ impl Handler for Control {
             }
             Event::Down(Button::Left, x, y) => {
                 let spot = self.under(x, y);
-                let Some(spot) = spot.filter(|s| matches!(s, Spot::Slider | Spot::Light)) else {
+                let sliders =
+                    |s: &Spot| matches!(s, Spot::Slider | Spot::Light | Spot::AppVolume(_));
+                let Some(spot) = spot.filter(sliders) else {
                     return;
                 };
                 self.window.capture();

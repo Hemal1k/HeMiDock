@@ -5,5 +5,6 @@ pub mod date;
 pub mod ics;
 pub mod number;
 pub mod search;
+pub mod sound;
 pub mod text;
 pub mod zones;
