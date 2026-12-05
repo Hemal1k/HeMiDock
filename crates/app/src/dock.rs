@@ -494,6 +494,7 @@ impl Dock {
             }),
         });
         dock.window.set_handler(weak);
+        dock.apply_zones();
         dock.build()?;
         dock.window.show();
         dock.window.timer(TICK, 1000);
@@ -606,7 +607,16 @@ impl Dock {
         let (_, scale) = monitor_work_area(self.monitor);
         let new = Look::new(s, old.entries.clone(), scale, Some(&old));
         *self.look.borrow_mut() = Rc::new(new);
+        self.apply_zones();
         self.build()
+    }
+
+    /// The window zones as the settings say, in the accent colour.
+    fn apply_zones(&self) {
+        let s = &self.look().settings;
+        let zones = logic::zones::layout(s.zone_layout, &s.zone_custom);
+        let accent = self.window.ui().palette().accent.0 & 0xFF_FFFF;
+        shell::zones::set(s.zones_on, zones, s.zone_key, accent);
     }
 
     /// The notifications were looked at: none is new now. Written only into the test copy.
@@ -1412,7 +1422,16 @@ impl Dock {
                 Ok(())
             }
             "autohide" => self.change_settings(|s| s.auto_hide = !s.auto_hide),
-            // the zones, the workspaces and the settings come later
+            "zones" => self.change_settings(|s| s.zones_on = !s.zones_on),
+            "zonelayout" => {
+                let s = &self.look().settings;
+                let (layout, _name) = logic::zones::next(s.zone_layout, &s.zone_custom);
+                self.change_settings(|s| s.zone_layout = layout)?;
+                // the name of the layout in a small window comes with the settings
+                shell::zones::preview();
+                Ok(())
+            }
+            // the workspaces and the settings come later
             _ => Ok(()),
         }
     }
@@ -1822,7 +1841,11 @@ impl Dock {
                 self.read_tray(scale);
                 self.build()
             }
-            Event::Theme | Event::Screens => self.build(),
+            Event::Theme => {
+                self.apply_zones();
+                self.build()
+            }
+            Event::Screens => self.build(),
             Event::Explorer => {
                 self.bar.forget();
                 self.build()

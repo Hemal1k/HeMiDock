@@ -11,6 +11,7 @@ mod taskbar;
 pub mod tasks;
 pub mod tray;
 pub mod watchdog;
+pub mod zones;
 
 pub use appbar::{AppBar, Edge};
 pub use taskbar::{HiddenTaskbar, TaskbarState};
