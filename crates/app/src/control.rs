@@ -922,6 +922,9 @@ pub struct Control {
     /// The bottom middle of the window on the screen.
     at: Cell<POINT>,
     hot: Cell<Option<Spot>>,
+    /// Taller than the monitor: how far it is scrolled, and how much of it is seen.
+    scroll: Cell<f32>,
+    visible: Cell<f32>,
     /// The slider dragged now and its level.
     dragged: Cell<Option<(Spot, f32)>>,
     /// The brightness read on a thread of its own when the window opens.
@@ -983,6 +986,8 @@ impl Control {
             back: RefCell::default(),
             at: Cell::default(),
             hot: Cell::default(),
+            scroll: Cell::default(),
+            visible: Cell::default(),
             dragged: Cell::default(),
             light_came: Arc::default(),
             light_wish: Cell::default(),
@@ -1141,6 +1146,7 @@ impl Control {
 
     /// Above the point of the screen (pixels).
     pub fn toggle(&self, at: POINT, settings: &Settings) -> Result<()> {
+        self.scroll.set(0.0);
         if self.window.visible() {
             self.window.hide();
             return Ok(());
@@ -1203,14 +1209,19 @@ impl Control {
     fn place(&self) -> Result<()> {
         let at = self.at.get();
         let (work, scale) = monitor_work_area(Some(at));
-        let height = self.height();
+        let gap = (10.0 * scale) as i32;
+        let bottom = at.y.min(work.bottom - gap);
+        // taller than the monitor: it scrolls
+        let room = ((bottom - work.top - gap) as f32 / scale).max(120.0);
+        let height = self.height().min(room);
+        self.visible.set(height);
+        let most = (self.height() - height).max(0.0);
+        self.scroll.set(self.scroll.get().clamp(0.0, most));
         let (w, h) = (
             (WIDTH * scale).round() as i32,
             (height * scale).round() as i32,
         );
-        let gap = (10.0 * scale) as i32;
         let left = (at.x - w / 2).clamp(work.left + gap, (work.right - w - gap).max(work.left));
-        let bottom = at.y.min(work.bottom - gap);
         self.window.place(RECT {
             left,
             top: bottom - h,
@@ -1277,6 +1288,7 @@ impl Control {
     }
 
     fn show_wifi(&self, on: bool) {
+        self.scroll.set(0.0);
         let radio = self.state.borrow().status.wifi_radio;
         *self.wifi.borrow_mut() = on.then(|| wifi::Page::new(self.window.waker(), radio));
         self.hot.set(None);
@@ -1294,6 +1306,7 @@ impl Control {
     }
 
     fn show_list(&self, kind: Option<list::Kind>) {
+        self.scroll.set(0.0);
         let page = kind.map(|k| list::Page::new(k, self.list_now(), self.window.waker()));
         *self.list.borrow_mut() = page;
         self.hot.set(None);
@@ -1371,6 +1384,7 @@ impl Control {
     }
 
     fn show_bluetooth(&self, on: bool) {
+        self.scroll.set(0.0);
         let radio = self.state.borrow().status.bluetooth_radio;
         *self.bluetooth.borrow_mut() = on.then(|| bluetooth::Page::new(self.window.waker(), radio));
         self.hot.set(None);
@@ -1422,6 +1436,7 @@ impl Control {
     }
 
     fn show_page(&self, page: Option<SoundPage>) {
+        self.scroll.set(0.0);
         let going = page.is_some();
         *self.page.borrow_mut() = page;
         self.hot.set(None);
@@ -1632,6 +1647,13 @@ impl Control {
         };
         let ui = self.window.ui();
         let c = ui.palette();
+        let scroll = self.scroll.get();
+        back.draw(ui, |p| p.at(0.0, -scroll, |p| self.paint_view(p, &c)))
+    }
+
+    /// The page shown or the main view, from its top.
+    fn paint_view(&self, p: &Painter, c: &Palette) {
+        let c = *c;
         if let Some(page) = &*self.list.borrow() {
             let hot = match self.hot.get() {
                 Some(Spot::List(s)) => Some(s),
@@ -1641,27 +1663,27 @@ impl Control {
                 Some((Spot::List(_), v)) => Some(v),
                 _ => None,
             };
-            return back.draw(ui, |p| page.paint(p, &c, hot, dragged));
+            return page.paint(p, &c, hot, dragged);
         }
         if let Some(page) = &*self.bluetooth.borrow() {
             let hot = match self.hot.get() {
                 Some(Spot::Bluetooth(s)) => Some(s),
                 _ => None,
             };
-            return back.draw(ui, |p| page.paint(p, &c, hot));
+            return page.paint(p, &c, hot);
         }
         if let Some(page) = &*self.wifi.borrow() {
             let hot = match self.hot.get() {
                 Some(Spot::Wifi(s)) => Some(s),
                 _ => None,
             };
-            return back.draw(ui, |p| page.paint(p, &c, hot));
+            return page.paint(p, &c, hot);
         }
         if let Some(page) = self.page.borrow().clone() {
-            return back.draw(ui, |p| self.paint_page(p, &page, &c));
+            return self.paint_page(p, &page, &c);
         }
         let f = self.frame();
-        back.draw(ui, |p| self.paint(p, &f, &c))
+        self.paint(p, &f, &c)
     }
 
     /// A picture without showing the window, for comparing.
@@ -2153,6 +2175,7 @@ impl Control {
     }
 
     fn under(&self, x: f32, y: f32) -> Option<Spot> {
+        let y = y + self.scroll.get();
         if let Some(page) = &*self.list.borrow() {
             return page.under(self.window.ui().gfx(), x, y).map(Spot::List);
         }
@@ -2622,6 +2645,15 @@ impl Handler for Control {
                 if !moved {
                     return;
                 }
+            }
+            Event::Wheel(w) if self.height() > self.visible.get() + 0.5 => {
+                let most = self.height() - self.visible.get();
+                let to = (self.scroll.get() - w * 48.0).clamp(0.0, most);
+                if self.scroll.replace(to) == to {
+                    return;
+                }
+                let (x, y) = self.mouse.get();
+                self.hot.set(self.under(x, y));
             }
             Event::Wheel(w) => {
                 let (x, y) = self.mouse.get();
