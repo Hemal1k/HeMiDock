@@ -65,6 +65,8 @@ pub struct Look {
     pub sizes: Sizes,
     pub entries: Vec<Entry>,
     icons: Vec<Option<Rc<Pixels>>>,
+    /// The own picture of the Start button (`StartIconLook` 4).
+    start_picture: Option<Rc<Pixels>>,
     time: RefCell<(String, String)>,
     /// The number of new notifications beside the clock, when shown.
     badge: Cell<Option<usize>>,
@@ -94,7 +96,13 @@ impl Look {
                 known => known,
             }
         };
+        let start_px = (sizes.system_icon * sizes.magnification * scale).round() as u32;
+        let start_picture = (settings.start_icon_look == 4)
+            .then(|| crate::own_picture::load(&settings.start_button_image, start_px))
+            .flatten()
+            .map(Rc::new);
         let look = Look {
+            start_picture,
             icons: entries.iter().map(icon).collect(),
             entries,
             settings,
@@ -145,22 +153,13 @@ impl Look {
         places(&self.settings, &self.sizes, content)
     }
 
-    /// The logo, drawn on a grid of 100 units.
-    fn start(&self, p: &Painter) {
-        let size = self.sizes.system_icon * 0.86;
-        let (unit, edge) = (size / 100.0, (self.sizes.slot - size) / 2.0);
-        p.at(edge, edge, |p| {
-            for (x, y, radius) in [
-                (0.0, 0.0, 15.0),
-                (55.0, 0.0, 15.0),
-                (0.0, 55.0, 15.0),
-                (55.0, 55.0, 22.5),
-            ] {
-                let r = Rect::new(x * unit, y * unit, 45.0 * unit, 45.0 * unit);
-                let (from, to) = (Color(0xFF60_CDFF), Color(0xFF00_78D4));
-                p.fill_gradient(r, radius * unit, size, from, to);
-            }
-        });
+    /// The Start button in the look of the settings.
+    fn start(&self, p: &Painter, c: &Palette) {
+        let s = &self.settings;
+        let mono = crate::own_picture::mono(s.accent_mode, c);
+        let own = self.start_picture.as_deref();
+        let (slot, size) = (self.sizes.slot, self.sizes.system_icon);
+        crate::own_picture::start_icon(p, s.start_icon_look, own, slot, size, mono);
     }
 
     /// An icon, or a gap between icons, in a place of this width.
@@ -273,7 +272,7 @@ impl Look {
             p.fill(r, 6.0, c.hover);
         }
         if let Some(r) = places.start {
-            p.at(r.x, r.y, |p| self.start(p));
+            p.at(r.x, r.y, |p| self.start(p, c));
         }
         self.attention(p, places);
         for (i, r) in places.apps.iter().enumerate() {
@@ -509,6 +508,7 @@ impl Dock {
                 eprintln!("{e}");
             }
         });
+        dock.settings_window.set_folder(dock.save.clone());
         let icons = weak.clone();
         dock.settings_window.set_tray_source(move || {
             let tray = icons.upgrade().and_then(|d| d.tray());
@@ -905,7 +905,7 @@ impl Dock {
         }
         let start = places.start.map(add).transpose()?;
         if let Some(l) = &start {
-            l.draw(ui, |p| look.start(p))?;
+            l.draw(ui, |p| look.start(p, &ui.palette()))?;
         }
         let apps: Vec<Layer> = places.apps.iter().map(|r| add(*r)).collect::<Result<_>>()?;
         for (i, (l, r)) in apps.iter().zip(&places.apps).enumerate() {

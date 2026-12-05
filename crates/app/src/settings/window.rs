@@ -111,6 +111,10 @@ pub struct SettingsWindow {
     windows_light: Cell<bool>,
     /// The programs with icons in the notification area now.
     tray_source: RefCell<Option<TraySource>>,
+    /// The folder of the settings, for the own picture of Start.
+    folder: RefCell<Option<std::path::PathBuf>>,
+    /// The preview of the own picture of Start, with its file.
+    preview: RefCell<Option<(String, Option<Rc<ui::Pixels>>)>>,
     /// The page a sub-page goes back to.
     back: Cell<usize>,
     /// The row of the shortcut being recorded.
@@ -142,6 +146,8 @@ impl SettingsWindow {
             recording: Cell::default(),
             back: Cell::default(),
             tray_source: RefCell::default(),
+            folder: RefCell::default(),
+            preview: RefCell::default(),
             note: RefCell::default(),
         });
         *me.me.borrow_mut() = Rc::downgrade(&me);
@@ -151,6 +157,47 @@ impl SettingsWindow {
     }
 
     /// Where the changes go (the dock keeps the settings).
+    pub fn set_folder(&self, folder: Option<std::path::PathBuf>) {
+        *self.folder.borrow_mut() = folder;
+    }
+
+    /// The own picture of Start, read again only when it is another file.
+    fn preview(&self, file: &str) -> Option<Rc<ui::Pixels>> {
+        let mut cache = self.preview.borrow_mut();
+        if cache.as_ref().is_none_or(|c| c.0 != file) {
+            let picture = crate::own_picture::load(file, 56).map(Rc::new);
+            *cache = Some((file.to_string(), picture));
+        }
+        cache.as_ref().and_then(|c| c.1.clone())
+    }
+
+    /// Windows' dialog for a file, with the pictures and programs a picture can be made of.
+    fn ask_picture(&self) -> Option<String> {
+        use windows::Win32::UI::Controls::Dialogs::{
+            GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OPENFILENAMEW,
+        };
+        let filter: Vec<u16> = format!(
+            "{}\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.ico;*.exe;*.lnk\0\0",
+            t("Pictures")
+        )
+        .encode_utf16()
+        .collect();
+        let mut file = vec![0u16; 1024];
+        let mut dialog = OPENFILENAMEW {
+            lStructSize: size_of::<OPENFILENAMEW>() as u32,
+            hwndOwner: self.window.hwnd(),
+            lpstrFilter: windows::core::PCWSTR(filter.as_ptr()),
+            lpstrFile: windows::core::PWSTR(file.as_mut_ptr()),
+            nMaxFile: file.len() as u32,
+            Flags: OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR,
+            ..Default::default()
+        };
+        // SAFETY: the struct, the filter and the buffer live during the call.
+        let chosen = unsafe { GetOpenFileNameW(&mut dialog) }.as_bool();
+        let end = file.iter().position(|&c| c == 0).unwrap_or(file.len());
+        chosen.then(|| String::from_utf16_lossy(&file[..end]))
+    }
+
     pub fn set_tray_source(&self, source: impl Fn() -> Vec<String> + 'static) {
         *self.tray_source.borrow_mut() = Some(Box::new(source));
     }
@@ -672,6 +719,31 @@ impl SettingsWindow {
             Row::Info(text) => p.text(text, r, BODY_END, c.text2),
             Row::Later => p.text(t("Not in HeMiDockRs yet"), r, BODY_END, c.text2),
             Row::Nav(_) => p.glyph('\u{E76C}', r, 12.0, c.text),
+            Row::Picture => {
+                let shown = Rect::new(r.x, r.y + (BOX - 28.0) / 2.0, 28.0, 28.0);
+                if let Some(picture) = self.preview(&s.start_button_image) {
+                    p.picture(&picture, shown);
+                }
+                let choose = Rect::new(r.x + 38.0, r.y, r.w - 38.0, BOX);
+                button(choose, lit);
+                p.text(
+                    t("Choose…"),
+                    choose,
+                    Style::new(Font::Text, 14.0, Align::Middle),
+                    c.text,
+                );
+                if let Some((_, note)) = self.note.borrow().as_ref().filter(|n| n.0 == i) {
+                    let card = placed.card;
+                    let under =
+                        Rect::new(card.x + 18.0, card.y + card.h - 20.0, card.w - 36.0, 16.0);
+                    p.text(
+                        note,
+                        under,
+                        Style::new(Font::Text, 11.5, Align::End),
+                        c.caution,
+                    );
+                }
+            }
             Row::Links => {
                 for (k, (name, _)) in pages::LINKS.iter().enumerate() {
                     let b = link_place(r, k);
@@ -859,6 +931,12 @@ impl SettingsWindow {
                 }
                 Row::Nav(_) => {
                     if placed.card.contains(x, y) {
+                        return Some(Spot::Row(i));
+                    }
+                }
+                Row::Picture => {
+                    let r = placed.control;
+                    if Rect::new(r.x + 38.0, r.y, r.w - 38.0, BOX).contains(x, y) {
                         return Some(Spot::Row(i));
                     }
                 }
@@ -1149,6 +1227,24 @@ impl SettingsWindow {
                 if let Some(v) = self.slider_value(i, x) {
                     self.dragged.set(Some((i, v)));
                     self.window.capture();
+                }
+            }
+            Row::Picture => {
+                self.note.take();
+                if let Some(file) = self.ask_picture() {
+                    if crate::own_picture::load(&file, 56).is_none() {
+                        let note = t("This file cannot be used as a picture.");
+                        *self.note.borrow_mut() = Some((i, note.into()));
+                    } else {
+                        let folder = self.folder.borrow().clone();
+                        match crate::own_picture::import_start(&file, folder.as_deref()) {
+                            Ok(path) => {
+                                self.preview.take();
+                                self.change(|s| s.start_button_image = path.clone());
+                            }
+                            Err(e) => eprintln!("start picture: {e}"),
+                        }
+                    }
                 }
             }
             Row::Tray(n) => {
@@ -1544,6 +1640,10 @@ fn control_place(gfx: &ui::Gfx, row: &Row, card: Rect, s: &Settings) -> Rect {
         Row::Quick(..) => middle(124.0, BOX),
         Row::Nav(_) => middle(20.0, BOX),
         Row::Item(List::Places, ..) => middle(100.0, BOX),
+        Row::Picture => {
+            let text = gfx.measure(t("Choose…"), BODY);
+            middle(38.0 + (text + 32.0).max(100.0), BOX)
+        }
         Row::Links => Rect::new(
             card.x + 18.0,
             card.y + (card.h - BOX) / 2.0,

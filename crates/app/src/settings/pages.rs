@@ -58,6 +58,8 @@ pub enum Row {
     Accent,
     /// The buttons of `LINKS` side by side.
     Links,
+    /// The own picture of the Start button: a preview and "Choose…".
+    Picture,
 }
 
 /// The pages of HeMiDock on GitHub (the licenses of the original are of its .NET parts: not here).
@@ -623,7 +625,7 @@ fn dock(r: &mut Rows, f: &Facts) {
     ];
     r.choice("Start button look", "StartIconLook", &looks)
         .when(|s, _| s.show_start_button);
-    r.later("Custom image")
+    r.add("Custom image", None, Row::Picture)
         .when(|s, _| s.show_start_button && s.start_icon_look == 4);
     let menu = Row::Nav("menu");
     r.add(

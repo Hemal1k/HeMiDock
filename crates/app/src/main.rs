@@ -9,6 +9,7 @@ mod control;
 mod dock;
 mod items;
 mod layout;
+mod own_picture;
 mod preview;
 mod settings;
 mod spotlight;
@@ -385,6 +386,16 @@ mod tests {
                 let page = if page.is_empty() { "search" } else { page };
                 shot.save_png(&folder.join(format!("settings-{page}-{name}.png")))?;
             }
+            let gfx = ui.gfx();
+            let looks = gfx.off_screen(4.0 * 48.0, 48.0, 2.0, back, |p| {
+                for look in 0..4 {
+                    let mono = own_picture::mono(look % 2, &colors);
+                    p.at(look as f32 * 48.0, 0.0, |p| {
+                        own_picture::start_icon(p, look, None, 48.0, 28.0, mono)
+                    });
+                }
+            })?;
+            looks.save_png(&folder.join(format!("start-looks-{name}.png")))?;
             let mut own = settings.clone();
             (own.accent_mode, own.accent_color) = (1, "#C239B3".into());
             let shot = window.picture(&own, "general", "#Color", &colors)?;
