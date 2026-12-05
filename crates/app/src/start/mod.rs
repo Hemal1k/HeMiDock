@@ -184,6 +184,61 @@ pub fn power_glyph(id: &str) -> char {
     }
 }
 
+/// The letter index: # and A to Z, then the letters of other alphabets that are there; with whether each is there.
+fn index_letters(rows: &[Row]) -> Vec<(String, bool)> {
+    let present: Vec<&str> = rows
+        .iter()
+        .filter_map(|r| match r {
+            Row::Letter(l) => Some(l.as_str()),
+            _ => None,
+        })
+        .collect();
+    let latin = std::iter::once("#".to_string()).chain(('A'..='Z').map(String::from));
+    let mut letters: Vec<String> = latin.collect();
+    let mut other: Vec<String> = present
+        .iter()
+        .filter(|l| !letters.iter().any(|k| k == *l))
+        .map(|l| l.to_string())
+        .collect();
+    other.sort();
+    letters.extend(other);
+    letters
+        .into_iter()
+        .map(|l| {
+            let on = present.contains(&l.as_str());
+            (l, on)
+        })
+        .collect()
+}
+
+const INDEX_COLUMNS: usize = 5;
+const INDEX_CELL: (f32, f32) = (58.0, 50.0);
+const INDEX_STYLE: Style = Style::new(Font::Semibold, 15.0, Align::Middle);
+
+/// The buttons of the letter index, in the middle of the list.
+fn index_places(list: Rect, count: usize) -> Vec<Rect> {
+    let lines = count.div_ceil(INDEX_COLUMNS);
+    let (w, h) = (
+        INDEX_COLUMNS as f32 * INDEX_CELL.0,
+        lines as f32 * INDEX_CELL.1,
+    );
+    let (x, y) = (
+        list.x + (list.w - w) / 2.0,
+        list.y + ((list.h - h) / 2.0).max(0.0),
+    );
+    (0..count)
+        .map(|i| {
+            let (col, line) = ((i % INDEX_COLUMNS) as f32, (i / INDEX_COLUMNS) as f32);
+            Rect::new(
+                x + col * INDEX_CELL.0 + 3.0,
+                y + line * INDEX_CELL.1 + 3.0,
+                52.0,
+                44.0,
+            )
+        })
+        .collect()
+}
+
 fn row_height(r: &Row) -> f32 {
     match r {
         Row::Item(_) => ITEM,
@@ -197,6 +252,8 @@ fn row_height(r: &Row) -> f32 {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Spot {
     Row(usize),
+    /// A letter of the letter index.
+    Index(usize),
     Switch,
     Field,
     User,
@@ -340,6 +397,8 @@ pub struct Start {
     /// The chosen result for Enter.
     selected: Cell<Option<usize>>,
     icons: RefCell<HashMap<String, Option<Rc<Pixels>>>>,
+    /// The letter index is shown instead of the list.
+    letters: Cell<bool>,
 }
 
 impl Start {
@@ -379,6 +438,7 @@ impl Start {
             hot: Cell::default(),
             selected: Cell::default(),
             icons: RefCell::default(),
+            letters: Cell::default(),
         });
         *start.me.borrow_mut() = Rc::downgrade(&start);
         let weak: Weak<Start> = Rc::downgrade(&start);
@@ -406,6 +466,7 @@ impl Start {
         self.scroll.set(0.0);
         self.selected.set(None);
         self.hot.set(None);
+        self.letters.set(false);
         let (work, scale) = monitor_work_area(Some(at));
         let room = (work.bottom - work.top) as f32 / scale - 110.0;
         let height = (settings.start_height as f32).min(room).max(400.0);
@@ -461,9 +522,14 @@ impl Start {
             m.page = if all { Page::All } else { Page::Pinned };
         }
         self.field.borrow_mut().clear();
-        self.field.borrow_mut().insert(query);
+        // \u{1}: the letter index
+        let letters = query == "\u{1}";
+        if !letters {
+            self.field.borrow_mut().insert(query);
+        }
         self.selected.set(None);
         self.typed();
+        self.letters.set(letters);
         self.hot.set(Some(Spot::Row(1)));
         let gfx = self.window.ui().gfx();
         let (f, rows) = (self.frame(), self.rows());
@@ -606,7 +672,24 @@ impl Start {
                 _ => p.glyph('\u{E70D}', r, 10.0, c.text),
             }
         }
-        // the list
+        // the list, or the letter index in its place
+        if self.letters.get() {
+            let letters = index_letters(rows);
+            let places = index_places(f.list, letters.len());
+            for (i, ((l, on), r)) in letters.iter().zip(places).enumerate() {
+                if *on && hot == Some(Spot::Index(i)) {
+                    p.fill(r, 4.0, c.hover);
+                }
+                let ink = if *on { c.text } else { c.text.with_alpha(77) };
+                p.text(l, r, INDEX_STYLE, ink);
+            }
+        } else {
+            self.paint_list(p, f, rows, px, c);
+        }
+        self.paint_field(p, f, c);
+    }
+
+    fn paint_list(&self, p: &Painter, f: &Frame, rows: &[Row], px: u32, c: &Palette) {
         p.clip(f.list, |p| {
             let mut y = f.list.y - self.scroll.get();
             for (i, row) in rows.iter().enumerate() {
@@ -618,9 +701,12 @@ impl Start {
                 y += h;
             }
         });
+    }
+
+    fn paint_field(&self, p: &Painter, f: &Frame, c: &Palette) {
+        let hot = self.hot.get();
         if let Some(r) = f.switch {
             p.fill(Rect::new(r.x, r.y - 7.0, r.w, 1.0), 0.0, c.divider);
-            lit(Spot::Switch, r, None);
             let all = self.model.borrow().page == Page::All;
             let (text, glyph) = if all {
                 ("Back", '\u{E76B}')
@@ -634,6 +720,9 @@ impl Start {
                 SWITCH_STYLE,
                 c.text,
             );
+            if hot == Some(Spot::Switch) {
+                p.fill(r, 4.0, c.hover);
+            }
             let glyph_x = if all { r.x + 10.0 } else { r.x + r.w - 20.0 };
             p.glyph(glyph, Rect::new(glyph_x, r.y, 10.0, r.h), 10.0, c.text);
         }
@@ -718,6 +807,16 @@ impl Start {
     fn under(&self, x: f32, y: f32) -> Option<Spot> {
         let f = self.frame();
         let inside = |r: &Rect| r.contains(x, y);
+        if self.letters.get() && f.list.contains(x, y) {
+            let letters = index_letters(&self.rows());
+            let places = index_places(f.list, letters.len());
+            let i = places.iter().position(|r| r.contains(x, y));
+            // outside the letters: back to the list
+            return Some(
+                i.filter(|&i| letters[i].1)
+                    .map_or(Spot::Index(usize::MAX), Spot::Index),
+            );
+        }
         if f.list.contains(x, y) {
             let mut top = f.list.y - self.scroll.get();
             for (i, row) in self.rows().iter().enumerate() {
@@ -791,13 +890,32 @@ impl Start {
         let s = self.settings.borrow().clone();
         match spot {
             Spot::Row(i) => {
-                // a letter goes back to the top of all apps there (the letter index comes later)
+                // a letter opens the letter index
                 if let Some(Row::Letter(_)) = self.rows().get(i) {
+                    self.letters.set(true);
+                    self.hot.set(None);
                     return;
                 }
                 self.launch(i, admin_keys());
             }
+            Spot::Index(i) => {
+                self.letters.set(false);
+                self.hot.set(None);
+                let rows = self.rows();
+                let letters = index_letters(&rows);
+                if let Some((l, true)) = letters.get(i) {
+                    let at = rows
+                        .iter()
+                        .position(|r| matches!(r, Row::Letter(k) if k == l));
+                    if let Some(at) = at {
+                        let top: f32 = rows[..at].iter().map(row_height).sum();
+                        self.scroll.set(0.0);
+                        self.scroll_by(top);
+                    }
+                }
+            }
             Spot::Switch => {
+                self.letters.set(false);
                 let mut m = self.model.borrow_mut();
                 m.page = if m.page == Page::All {
                     Page::Pinned
@@ -952,6 +1070,7 @@ impl Start {
     }
 
     fn typed(&self) {
+        self.letters.set(false);
         self.scroll.set(0.0);
         let searching = !self.field.borrow().text().trim().is_empty();
         self.selected
@@ -962,7 +1081,8 @@ impl Start {
         let searching = !self.field.borrow().text().trim().is_empty();
         match k {
             VK_ESCAPE => {
-                if !self.field.borrow().text().is_empty() {
+                if self.letters.replace(false) {
+                } else if !self.field.borrow().text().is_empty() {
                     self.field.borrow_mut().clear();
                     self.typed();
                 } else if self.model.borrow().page == Page::All {
@@ -1028,6 +1148,7 @@ impl Handler for Start {
                 }
             }
             Event::Leave => self.hot.set(None),
+            Event::Wheel(_) if self.letters.get() => return,
             Event::Wheel(w) => self.scroll_by(-w * 100.0),
             Event::Up(Button::Left, x, y) => {
                 if let Some(spot) = self.under(x, y) {
@@ -1054,6 +1175,23 @@ impl Handler for Start {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_letter_index() {
+        let rows = vec![
+            Row::Letter("#".into()),
+            Row::Letter("C".into()),
+            Row::Letter("Ж".into()),
+        ];
+        let letters = index_letters(&rows);
+        assert_eq!(letters.len(), 28);
+        assert_eq!(letters[0], ("#".to_string(), true));
+        assert_eq!(letters[1], ("A".to_string(), false));
+        assert_eq!(letters[3], ("C".to_string(), true));
+        assert_eq!(letters[27], ("Ж".to_string(), true));
+        let places = index_places(Rect::new(0.0, 0.0, 300.0, 400.0), 28);
+        assert!(places[4].x + places[4].w <= 300.0 && places[5].y > places[0].y);
+    }
 
     #[test]
     fn the_frame_fits() {

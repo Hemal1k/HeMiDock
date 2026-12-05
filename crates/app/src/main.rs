@@ -262,6 +262,7 @@ mod tests {
             for (page, all, query) in [
                 ("pinned", false, ""),
                 ("all", true, ""),
+                ("letters", true, "\u{1}"),
                 ("search", false, "po"),
             ] {
                 let picture = start.picture(settings, all, query, &colors, back)?;
