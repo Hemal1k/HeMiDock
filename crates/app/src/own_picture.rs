@@ -31,29 +31,8 @@ fn extension(file: &str) -> String {
 
 /// Windows' dialog for a file, with the pictures and programs a picture can be made of.
 pub fn ask(owner: windows::Win32::Foundation::HWND) -> Option<String> {
-    use windows::Win32::UI::Controls::Dialogs::{
-        GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OPENFILENAMEW,
-    };
-    let filter: Vec<u16> = format!(
-        "{}\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.ico;*.exe;*.lnk\0\0",
-        t("Pictures")
-    )
-    .encode_utf16()
-    .collect();
-    let mut file = vec![0u16; 1024];
-    let mut dialog = OPENFILENAMEW {
-        lStructSize: size_of::<OPENFILENAMEW>() as u32,
-        hwndOwner: owner,
-        lpstrFilter: windows::core::PCWSTR(filter.as_ptr()),
-        lpstrFile: windows::core::PWSTR(file.as_mut_ptr()),
-        nMaxFile: file.len() as u32,
-        Flags: OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR,
-        ..Default::default()
-    };
-    // SAFETY: the struct, the filter and the buffer live during the call.
-    let chosen = unsafe { GetOpenFileNameW(&mut dialog) }.as_bool();
-    let end = file.iter().position(|&c| c == 0).unwrap_or(file.len());
-    chosen.then(|| String::from_utf16_lossy(&file[..end]))
+    let types = "*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.ico;*.exe;*.lnk";
+    crate::dialogs::open_file(owner, (t("Pictures"), types))
 }
 
 /// An image file, or the icon of a program, shortcut or .ico; None when it cannot be read.

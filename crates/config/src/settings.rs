@@ -437,6 +437,20 @@ impl Settings {
         }
     }
 
+    /// Takes over the keys of a file of settings (an export), the others stay; false when it is not one.
+    pub fn apply_json(&mut self, text: &str) -> bool {
+        let text = text.trim_start_matches('\u{feff}');
+        let Ok(Value::Object(mut values)) = serde_json::from_str(text) else {
+            return false;
+        };
+        values.retain(|_, v| v.is_boolean() || v.is_number() || v.is_string());
+        if !convert(&mut values) {
+            return false;
+        }
+        self.set_all(&values);
+        true
+    }
+
     /// None when the text is not a file of settings.
     pub fn from_json(text: &str) -> Option<Settings> {
         let text = text.trim_start_matches('\u{feff}');

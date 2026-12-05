@@ -570,6 +570,14 @@ impl Dock {
                 eprintln!("{e}");
             }
         });
+        let files = weak.clone();
+        dock.settings_window.set_on_file(move |action| {
+            if let Some(d) = files.upgrade()
+                && let Err(e) = d.settings_file(action)
+            {
+                eprintln!("settings file: {e}");
+            }
+        });
         let changes = weak.clone();
         dock.settings_window.set_on_change(move |change| {
             if let Some(d) = changes.upgrade()
@@ -707,6 +715,117 @@ impl Dock {
             self.settings_window.update(&self.look().settings)?;
         }
         self.build()
+    }
+
+    /// The menu of the settings file. Everything is written only into the test copy: without it the export still
+    /// works, the rest changes nothing.
+    fn settings_file(&self, action: crate::settings::window::FileAction) -> Result<()> {
+        use crate::settings::window::FileAction;
+        use crate::{dialogs, settings_file};
+        let owner = self.settings_window.hwnd();
+        let folder = self.save.clone();
+        let profile = std::env::var("USERPROFILE").unwrap_or_default();
+        let at = settings_file::Places {
+            app: folder.as_deref(),
+            profile: &profile,
+        };
+        let types = ("HeMiDock", "*.json");
+        match action {
+            FileAction::Folder => {
+                if let Some(f) = &folder {
+                    programs::open("explorer.exe", &format!("\"{}\"", f.display()), false);
+                }
+            }
+            FileAction::Export => {
+                let Some(file) = dialogs::save_file(owner, types, "HeMiDock-settings", "json")
+                else {
+                    return Ok(());
+                };
+                let (start, own) = self.start.pins_and_own();
+                let s = &self.look().settings;
+                let text = settings_file::export(s, &self.pins.borrow(), &start, &own, &at);
+                if let Err(e) = std::fs::write(&file, text) {
+                    eprintln!("export: {e}");
+                }
+            }
+            FileAction::Import => {
+                let Some(file) = dialogs::open_file(owner, types) else {
+                    return Ok(());
+                };
+                let text = std::fs::read_to_string(&file).unwrap_or_default();
+                let title = t("Import settings");
+                if !self.look().settings.clone().apply_json(&text) {
+                    dialogs::info(
+                        owner,
+                        title,
+                        t("This file does not contain HeMiDock settings."),
+                    );
+                    return Ok(());
+                }
+                let value: serde_json::Value =
+                    serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap_or_default();
+                // pinned apps in the file start programs: the user sees which ones before they are taken over
+                let mut pins = false;
+                if settings_file::has_pins(&value) {
+                    let list = settings_file::describe(&value, &at);
+                    let (yes, no) = if logic::text::is_czech() {
+                        ("Ano", "Ne")
+                    } else {
+                        ("Yes", "No")
+                    };
+                    let question = format!(
+                        "{}\n\n{}\n\n{yes}: {}\n{no}: {}",
+                        t(
+                            "The file also contains pinned apps. They replace your current pins of the dock and Start and will start these programs and paths:"
+                        ),
+                        if list.is_empty() { "–" } else { &list },
+                        t("Import with pinned apps"),
+                        t("Settings only"),
+                    );
+                    match dialogs::choose(owner, title, &question) {
+                        Some(with) => pins = with,
+                        None => return Ok(()),
+                    }
+                }
+                self.change_settings(|s| {
+                    s.apply_json(&text);
+                })?;
+                if pins {
+                    let imported = settings_file::pins_of(&value, &at);
+                    for (path, bytes) in &imported.files {
+                        if let Some(dir) = path.parent() {
+                            let _ = std::fs::create_dir_all(dir);
+                        }
+                        if let Err(e) = std::fs::write(path, bytes) {
+                            eprintln!("import {}: {e}", path.display());
+                        }
+                    }
+                    if let Some(dock) = imported.dock
+                        && self.save.is_some()
+                    {
+                        self.change_pins(|p| *p = dock)?;
+                    }
+                    if self.save.is_some() {
+                        self.start.replace_pins(imported.start, imported.own);
+                    }
+                }
+            }
+            FileAction::Reset => {
+                let text = t(
+                    "All settings of HeMiDock go back to how they were after installing. Pinned apps stay.",
+                );
+                if dialogs::confirm(owner, t("Reset to defaults"), text) {
+                    // the guide is not shown again
+                    self.change_settings(|s| {
+                        *s = Settings {
+                            setup_done: true,
+                            ..Settings::default()
+                        }
+                    })?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The frosted glass and the lighter drawing: always, in energy saver mode or with a low battery, or with an old

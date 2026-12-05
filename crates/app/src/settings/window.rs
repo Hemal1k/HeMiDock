@@ -64,7 +64,20 @@ enum Spot {
     Swatch(usize, usize),
     /// A button of the links.
     Link(usize),
+    /// The button of the settings file under the pages.
+    File,
 }
+
+/// What the menu of the settings file asks the dock for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileAction {
+    Folder,
+    Export,
+    Import,
+    Reset,
+}
+
+type OnFile = Box<dyn Fn(FileAction)>;
 
 /// Where the keys go.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -109,6 +122,8 @@ pub struct SettingsWindow {
     focus: Cell<Focus>,
     on_change: RefCell<Option<Change>>,
     windows_light: Cell<bool>,
+    /// The menu of the settings file.
+    on_file: RefCell<Option<OnFile>>,
     /// The programs with icons in the notification area now.
     tray_source: RefCell<Option<TraySource>>,
     /// The folder of the settings, for the own picture of Start.
@@ -146,6 +161,7 @@ impl SettingsWindow {
             recording: Cell::default(),
             back: Cell::default(),
             tray_source: RefCell::default(),
+            on_file: RefCell::default(),
             folder: RefCell::default(),
             preview: RefCell::default(),
             note: RefCell::default(),
@@ -157,6 +173,43 @@ impl SettingsWindow {
     }
 
     /// Where the changes go (the dock keeps the settings).
+    pub fn set_on_file(&self, act: impl Fn(FileAction) + 'static) {
+        *self.on_file.borrow_mut() = Some(Box::new(act));
+    }
+
+    /// Open app folder, Export…, Import…, Reset to defaults (asked first).
+    fn file_menu(&self) -> Result<()> {
+        let me = self.me.borrow().clone();
+        let item = |glyph: char, text: &'static str, action: FileAction| {
+            let me = me.clone();
+            MenuItem::new(glyph, t(text), move || {
+                if let Some(w) = me.upgrade()
+                    && let Some(act) = &*w.on_file.borrow()
+                {
+                    act(action);
+                }
+            })
+        };
+        let items = vec![
+            item('\u{E838}', "Open app folder", FileAction::Folder),
+            MenuItem::line(),
+            item('\u{EDE1}', "Export…", FileAction::Export),
+            item('\u{E8B5}', "Import…", FileAction::Import),
+            MenuItem::line(),
+            item('\u{E72C}', "Reset to defaults", FileAction::Reset),
+        ];
+        let (_, h) = self.window.client_size();
+        let b = file_button(h);
+        let at = self.window.to_screen(b);
+        self.menu.open(
+            items,
+            POINT {
+                x: at.left,
+                y: at.top,
+            },
+        )
+    }
+
     pub fn set_folder(&self, folder: Option<std::path::PathBuf>) {
         *self.folder.borrow_mut() = folder;
     }
@@ -186,6 +239,11 @@ impl SettingsWindow {
 
     pub fn set_on_change(&self, change: impl Fn(&dyn Fn(&mut Settings)) + 'static) {
         *self.on_change.borrow_mut() = Some(Box::new(change));
+    }
+
+    /// The window, as the owner of the dialogs of Windows.
+    pub fn hwnd(&self) -> windows::Win32::Foundation::HWND {
+        self.window.hwnd()
     }
 
     pub fn shown(&self) -> bool {
@@ -447,6 +505,14 @@ impl SettingsWindow {
                 c.text,
             );
         }
+        // the settings file
+        let file = file_button(h);
+        p.fill(file, 6.0, c.control);
+        p.outline(file, 6.0, c.control_stroke);
+        if hot == Some(Spot::File) {
+            p.fill(file, 6.0, c.hover);
+        }
+        p.glyph('\u{E8CB}', file, 15.0, c.text);
         // the page
         let pages = self.pages.borrow();
         let page = pages.get(self.page.get());
@@ -850,6 +916,9 @@ impl SettingsWindow {
         if search_box().contains(x, y) {
             return Some(Spot::Search);
         }
+        if file_button(self.window.client_size().1).contains(x, y) {
+            return Some(Spot::File);
+        }
         let count = self
             .pages
             .borrow()
@@ -1083,6 +1152,7 @@ impl SettingsWindow {
         match spot {
             Spot::Nav(n) => self.go_to(n),
             Spot::Back => self.go_to(self.back.get()),
+            Spot::File => self.file_menu()?,
             Spot::Link(k) => {
                 if let Some((_, url)) = pages::LINKS.get(k) {
                     shell::programs::open(url, "", false);
@@ -1543,6 +1613,11 @@ fn hex_color(hex: &str) -> Color {
         .strip_prefix('#')
         .and_then(|h| u32::from_str_radix(h, 16).ok());
     Color(0xFF00_0000 | rgb.unwrap_or(0x80_8080) & 0xFF_FFFF)
+}
+
+/// The button of the settings file at the bottom of the pages.
+fn file_button(h: f32) -> Rect {
+    Rect::new(16.0, h - 16.0 - 32.0, 44.0, 32.0)
 }
 
 /// The button back of a sub-page, before its title.

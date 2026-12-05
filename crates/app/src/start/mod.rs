@@ -1244,6 +1244,30 @@ impl Start {
         items
     }
 
+    /// The pins of Start with their own names and pictures, for an export.
+    pub fn pins_and_own(&self) -> (Vec<String>, HashMap<String, model::Own>) {
+        let m = self.model.borrow();
+        (m.pins.clone(), m.own.clone())
+    }
+
+    /// The pins of an import instead of the current ones.
+    pub fn replace_pins(&self, pins: Option<Vec<String>>, own: HashMap<String, model::Own>) {
+        let mut m = self.model.borrow_mut();
+        if let Some(pins) = pins {
+            m.pins = pins;
+        }
+        m.own = own;
+        if let Some(folder) = &self.save {
+            let text = config::tray::write(&m.pins);
+            if let Err(e) = std::fs::write(folder.join("startpins.json"), text) {
+                eprintln!("startpins.json: {e}");
+            }
+        }
+        drop(m);
+        self.icons.borrow_mut().clear();
+        self.save_own();
+    }
+
     /// `startpins-own.json` into the test copy; gone when nothing is own.
     fn save_own(&self) {
         let Some(folder) = &self.save else {
