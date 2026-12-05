@@ -10,6 +10,13 @@ windows-core.workspace = true
 [dependencies.windows]
 workspace = true
 features = [
+    "Devices_Radios",
+    "Foundation_Collections",
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Shell_PropertiesSystem",
     "Networking_Connectivity",
     "Win32_Foundation",
     "Win32_Globalization",

@@ -2,8 +2,10 @@
 
 use crate::Ask;
 use std::sync::mpsc::Sender;
+use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Media::Audio::Endpoints::*;
 use windows::Win32::Media::Audio::*;
+use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
 use windows::Win32::System::Com::*;
 use windows_core::{Result, implement};
 
@@ -51,9 +53,23 @@ fn id(device: &IMMDevice) -> Result<String> {
     }
 }
 
+/// What Windows calls the device: "Reproduktory (Realtek(R) Audio)".
+fn friendly_name(device: &IMMDevice) -> Option<String> {
+    // SAFETY: calls on live objects; the text is freed after it is copied.
+    unsafe {
+        let store = device.OpenPropertyStore(STGM_READ).ok()?;
+        let value = store.GetValue(&PKEY_Device_FriendlyName).ok()?;
+        let text = PropVariantToStringAlloc(&value).ok()?;
+        let copy = text.to_string().ok();
+        CoTaskMemFree(Some(text.0.cast()));
+        copy
+    }
+}
+
 /// The open device, until another one is the default.
 struct Open {
     id: String,
+    name: String,
     volume: IAudioEndpointVolume,
     listener: IAudioEndpointVolumeCallback,
 }
@@ -103,6 +119,35 @@ impl Endpoint {
 }
 
 impl Endpoint {
+    pub fn name(&self) -> String {
+        self.open
+            .as_ref()
+            .map(|o| o.name.clone())
+            .unwrap_or_default()
+    }
+
+    /// From 0 to 1.
+    pub fn set(&self, level: f32) {
+        if let Some(open) = &self.open {
+            // SAFETY: a call on a live object.
+            let _ = unsafe {
+                open.volume
+                    .SetMasterVolumeLevelScalar(level.clamp(0.0, 1.0), std::ptr::null())
+            };
+        }
+    }
+
+    pub fn toggle_mute(&self) {
+        if let Some(open) = &self.open {
+            // SAFETY: calls on a live object.
+            unsafe {
+                if let Ok(muted) = open.volume.GetMute() {
+                    let _ = open.volume.SetMute(!muted.as_bool(), std::ptr::null());
+                }
+            }
+        }
+    }
+
     /// Louder or quieter by a part of the whole range.
     pub fn change(&self, by: f32) {
         let Some(open) = &self.open else {
@@ -128,6 +173,7 @@ fn open(device: &IMMDevice, id: String, listener: Listener) -> Result<Open> {
         volume.RegisterControlChangeNotify(&listener)?;
         Ok(Open {
             id,
+            name: friendly_name(device).unwrap_or_default(),
             volume,
             listener,
         })

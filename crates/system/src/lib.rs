@@ -1,11 +1,13 @@
 //! The state of the PC for the status icons.
 
+pub mod access;
 pub mod keyboard;
 pub mod locale;
 mod network;
 pub mod power;
 mod privacy;
 pub mod quiet;
+pub mod radios;
 pub mod sound;
 
 pub use network::Network;
@@ -48,12 +50,24 @@ pub struct Status {
     pub listening: Vec<String>,
     pub watching: Vec<String>,
     pub locating: Vec<String>,
+    /// What Windows calls the output and the input of the sound.
+    pub output_name: String,
+    pub input_name: String,
+    /// The radios of the PC, None without one.
+    pub wifi_radio: Option<bool>,
+    pub bluetooth_radio: Option<bool>,
+    pub mobile_radio: Option<bool>,
 }
 
 /// What the thread of `Watch` is asked for.
 pub(crate) enum Ask {
     Read,
+    /// By a part of the whole range.
     Volume(f32),
+    SetVolume(f32),
+    Mute,
+    MuteMicrophone,
+    Radio(radios::Kind, bool),
 }
 
 /// Reads the state on its own thread: some parts take tens of milliseconds.
@@ -81,6 +95,28 @@ impl Watch {
     pub fn change_volume(&self, by: f32) {
         let _ = self.again.send(Ask::Volume(by));
     }
+
+    /// From 0 to 1.
+    pub fn set_volume(&self, level: f32) {
+        let _ = self.again.send(Ask::SetVolume(level));
+    }
+
+    pub fn toggle_mute(&self) {
+        let _ = self.again.send(Ask::Mute);
+    }
+
+    pub fn toggle_microphone(&self) {
+        let _ = self.again.send(Ask::MuteMicrophone);
+    }
+
+    pub fn set_radio(&self, kind: radios::Kind, on: bool) {
+        let _ = self.again.send(Ask::Radio(kind, on));
+    }
+
+    /// Something changed that Windows does not tell (Do not disturb switched here).
+    pub fn read(&self) {
+        let _ = self.again.send(Ask::Read);
+    }
 }
 
 /// As long as the program runs.
@@ -104,6 +140,11 @@ fn read_again(
             listening: privacy::in_use("microphone"),
             watching: privacy::in_use("webcam"),
             locating: privacy::in_use("location"),
+            output_name: output.name(),
+            input_name: input.name(),
+            wifi_radio: radios::state(radios::Kind::Wifi),
+            bluetooth_radio: radios::state(radios::Kind::Bluetooth),
+            mobile_radio: radios::state(radios::Kind::Mobile),
         };
         let mut last = store.lock().unwrap_or_else(PoisonError::into_inner);
         let other = *last != new;
@@ -114,8 +155,15 @@ fn read_again(
         }
         let mut wait = Duration::from_secs(5);
         while let Ok(ask) = asked.recv_timeout(wait) {
-            if let Ask::Volume(by) = ask {
-                output.change(by);
+            match ask {
+                Ask::Read => {}
+                Ask::Volume(by) => output.change(by),
+                Ask::SetVolume(level) => output.set(level),
+                Ask::Mute => output.toggle_mute(),
+                Ask::MuteMicrophone => input.toggle_mute(),
+                Ask::Radio(kind, on) => {
+                    let _ = radios::set(kind, on);
+                }
             }
             // a slider moves in many small steps
             wait = Duration::from_millis(20);
