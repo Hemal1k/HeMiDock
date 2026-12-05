@@ -178,7 +178,7 @@ pub fn toggle_touch_keyboard() {
             return;
         }
         let common = std::env::var_os("CommonProgramFiles").unwrap_or_default();
-        let tab_tip = std::path::PathBuf::from(common).join(r"microsoft sharedinkTabTip.exe");
+        let tab_tip = std::path::PathBuf::from(common).join(r"microsoft shared\ink\TabTip.exe");
         if tab_tip.exists() {
             shell::programs::open(&tab_tip.to_string_lossy(), "", false);
             for _ in 0..10 {
