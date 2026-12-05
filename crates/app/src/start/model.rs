@@ -96,6 +96,20 @@ pub fn read_own(text: &str) -> HashMap<String, Own> {
         .collect()
 }
 
+/// `startpins-own.json` again; None when nothing is own (the file goes, as in HeMiDock).
+pub fn write_own(own: &HashMap<String, Own>) -> Option<String> {
+    let sorted: std::collections::BTreeMap<&String, &Own> = own.iter().collect();
+    let map: serde_json::Map<String, serde_json::Value> = sorted
+        .into_iter()
+        .map(|(key, o)| {
+            let items = (!o.items.is_empty()).then(|| o.items.clone());
+            let value = serde_json::json!({ "Name": o.name, "IconPath": o.icon, "Items": items });
+            (key.clone(), value)
+        })
+        .collect();
+    (!map.is_empty()).then(|| serde_json::Value::Object(map).to_string())
+}
+
 pub fn is_group(key: &str) -> bool {
     key.starts_with("group:")
 }
@@ -180,6 +194,28 @@ impl Model {
     }
 
     /// The picture of a pin: its own one, else that of its app.
+    /// Own name of a pin; empty: the name of the app again.
+    pub fn rename(&mut self, key: &str, name: &str) {
+        let name = name.trim();
+        self.change_own(key, |o| {
+            o.name = (!name.is_empty()).then(|| name.to_string())
+        });
+    }
+
+    /// Own picture of a pin; None: the icon of the app again.
+    pub fn set_icon(&mut self, key: &str, icon: Option<String>) {
+        self.change_own(key, |o| o.icon = icon);
+    }
+
+    fn change_own(&mut self, key: &str, change: impl FnOnce(&mut Own)) {
+        let key = key.to_lowercase();
+        let own = self.own.entry(key.clone()).or_default();
+        change(own);
+        if own.name.is_none() && own.icon.is_none() && own.items.is_empty() {
+            self.own.remove(&key);
+        }
+    }
+
     pub fn icon_key<'a>(&'a self, key: &'a str) -> &'a str {
         self.own(key).and_then(|o| o.icon.as_deref()).unwrap_or(key)
     }
@@ -395,6 +431,25 @@ mod tests {
         m.unpin("a");
         assert_eq!(m.pins, ["x", "b"]);
         assert!(m.own.is_empty() && !m.is_pinned("a"));
+    }
+
+    #[test]
+    fn own_names_are_kept_and_written() {
+        let mut m = Model {
+            pins: vec![r"C:\Note.exe".into()],
+            ..Model::default()
+        };
+        m.rename(r"C:\Note.exe", " Poznámky ");
+        m.set_icon(r"c:\note.exe", Some(r"C:\n.png".into()));
+        assert_eq!(m.icon_key(r"C:\Note.exe"), r"C:\n.png");
+        let text = write_own(&m.own).unwrap();
+        assert_eq!(
+            read_own(&text)[r"c:\note.exe"].name.as_deref(),
+            Some("Poznámky")
+        );
+        m.rename(r"C:\Note.exe", "");
+        m.set_icon(r"C:\Note.exe", None);
+        assert!(m.own.is_empty() && write_own(&m.own).is_none());
     }
 
     #[test]

@@ -442,6 +442,8 @@ pub struct Start {
     menu: Rc<Menu>,
     /// Opens the page of Start in the settings.
     on_settings: RefCell<Option<Box<dyn Fn()>>>,
+    /// Asks for the own name of a pin.
+    prompt: Rc<crate::prompt::Prompt>,
     model: RefCell<Model>,
     loaded: Loaded,
     settings: RefCell<Settings>,
@@ -490,6 +492,7 @@ impl Start {
             window,
             menu: Menu::new(ui)?,
             on_settings: RefCell::default(),
+            prompt: crate::prompt::Prompt::new(ui)?,
             model: RefCell::new(Model {
                 pins,
                 usage,
@@ -542,6 +545,9 @@ impl Start {
                 eprintln!("startpins.json: {e}");
             }
         }
+        drop(m);
+        // a group of one app is gone with the unpinned one
+        self.save_own();
     }
 
     /// Over the point of the screen (pixels), as a fresh Start: pinned apps, empty search.
@@ -700,9 +706,10 @@ impl Start {
 
     fn icon(&self, key: &str, px: u32) -> Option<Rc<Pixels>> {
         let mut icons = self.icons.borrow_mut();
-        let found = icons
-            .entry(key.to_string())
-            .or_insert_with(|| shell_icon(key, px).ok().map(Rc::new));
+        let found = icons.entry(key.to_string()).or_insert_with(|| {
+            let own = crate::own_picture::load(key, px);
+            own.or_else(|| shell_icon(key, px).ok()).map(Rc::new)
+        });
         found.clone()
     }
 
@@ -1177,6 +1184,82 @@ impl Start {
         let _ = self.menu.open(items, at);
     }
 
+    /// Rename…, Change icon… and Original icon of a pin.
+    fn own_items(&self, key: &str, name: &str) -> Vec<MenuItem> {
+        let (me, key_now, name) = (self.me.borrow().clone(), key.to_string(), name.to_string());
+        let rename = move || {
+            let Some(start) = me.upgrade() else {
+                return;
+            };
+            start.window.hide();
+            let (me, key) = (me.clone(), key_now.clone());
+            let question = t("Name in Start (empty = the app's name)");
+            let asked = start.prompt.ask(t("Rename"), question, &name, move |text| {
+                if let Some(start) = me.upgrade() {
+                    start.model.borrow_mut().rename(&key, &text);
+                    start.save_own();
+                }
+            });
+            if let Err(e) = asked {
+                eprintln!("rename: {e}");
+            }
+        };
+        let (me, key_now) = (self.me.borrow().clone(), key.to_string());
+        let change = move || {
+            let Some(start) = me.upgrade() else {
+                return;
+            };
+            start.window.hide();
+            let Some(file) = crate::own_picture::ask(start.window.hwnd()) else {
+                return;
+            };
+            match crate::own_picture::import_icon(&file, start.save.as_deref()) {
+                Ok(path) if crate::own_picture::load(&path, 32).is_some() => {
+                    start.model.borrow_mut().set_icon(&key_now, Some(path));
+                    start.save_own();
+                }
+                Ok(_) => {}
+                Err(e) => eprintln!("start icon: {e}"),
+            }
+        };
+        let mut items = vec![
+            MenuItem::new('\u{E8AC}', t("Rename…"), rename),
+            MenuItem::new('\u{E8B9}', t("Change icon…"), change),
+        ];
+        let own_icon = self
+            .model
+            .borrow()
+            .own(key)
+            .is_some_and(|o| o.icon.is_some());
+        if own_icon {
+            let (me, key) = (self.me.borrow().clone(), key.to_string());
+            items.push(MenuItem::new('\u{E7A7}', t("Original icon"), move || {
+                if let Some(start) = me.upgrade() {
+                    start.model.borrow_mut().set_icon(&key, None);
+                    start.save_own();
+                    let _ = start.redraw();
+                }
+            }));
+        }
+        items
+    }
+
+    /// `startpins-own.json` into the test copy; gone when nothing is own.
+    fn save_own(&self) {
+        let Some(folder) = &self.save else {
+            return;
+        };
+        let file = folder.join("startpins-own.json");
+        let result = match model::write_own(&self.model.borrow().own) {
+            Some(text) => std::fs::write(file, text),
+            None if file.exists() => std::fs::remove_file(file),
+            None => Ok(()),
+        };
+        if let Err(e) = result {
+            eprintln!("startpins-own.json: {e}");
+        }
+    }
+
     fn entry_menu(&self, i: usize) {
         let rows = self.rows();
         let Some(item) = rows
@@ -1216,6 +1299,10 @@ impl Start {
         } else {
             "Pin to Start"
         };
+        // own name and picture of a pinned app (edit mode, like the dock)
+        if pinned && self.settings.borrow().dock_edit_mode {
+            items.extend(self.own_items(&item.key, &item.name));
+        }
         let glyph = if pinned { '\u{E77A}' } else { '\u{E718}' };
         let program = exe.clone();
         items.push(MenuItem::new(glyph, t(text), move || {
