@@ -338,6 +338,7 @@ enum Spot {
     Choose(usize),
     AppMute(usize),
     AppVolume(usize),
+    MicVolume,
     Microphone,
     SoundSettings,
     BatterySettings,
@@ -397,6 +398,8 @@ struct PageFrame {
     /// The apps of the mixer, or the note that none plays.
     apps: Vec<AppParts>,
     empty: Option<Rect>,
+    /// The mute button, the slider and the value of the microphone.
+    microphone: Option<(Rect, Rect, Rect)>,
     footer: Rect,
 }
 
@@ -432,6 +435,7 @@ fn page_frame(page: &SoundPage) -> PageFrame {
     y += card.h + GAP;
     let (mut cards, mut rows, mut apps, mut empty) = (vec![], vec![], vec![], None);
     let devices = |title: &'static str,
+                   top: f32,
                    count: usize,
                    y: &mut f32,
                    rows: &mut Vec<Rect>,
@@ -440,15 +444,22 @@ fn page_frame(page: &SoundPage) -> PageFrame {
             return;
         }
         *y += 24.0;
-        let card = Rect::new(PAD, *y, inner_w, count as f32 * PAGE_ROW + 8.0);
+        let card = Rect::new(PAD, *y, inner_w, top + count as f32 * PAGE_ROW + 8.0);
         for n in 0..count {
-            let at = card.y + 4.0 + n as f32 * PAGE_ROW;
+            let at = card.y + top + 4.0 + n as f32 * PAGE_ROW;
             rows.push(Rect::new(card.x + 4.0, at, card.w - 8.0, PAGE_ROW));
         }
         cards.push((title, card));
         *y += card.h + GAP;
     };
-    devices("Output", page.outputs.len(), &mut y, &mut rows, &mut cards);
+    devices(
+        "Output",
+        0.0,
+        page.outputs.len(),
+        &mut y,
+        &mut rows,
+        &mut cards,
+    );
     y += 24.0;
     let lines = page.apps.len().max(1) as f32;
     let row_h = if page.apps.is_empty() { 32.0 } else { APP_ROW };
@@ -480,7 +491,18 @@ fn page_frame(page: &SoundPage) -> PageFrame {
     cards.push(("Volume mixer", mixer));
     y += mixer.h + GAP;
     // the inputs after the mixer, as in the original
-    devices("Input", page.inputs.len(), &mut y, &mut rows, &mut cards);
+    // the level of the microphone on top of its devices
+    let microphone = (!page.inputs.is_empty())
+        .then(|| slider_row(Rect::new(PAD + 10.0, y + 24.0 + 8.0, inner_w - 22.0, 32.0)));
+    let top = if microphone.is_some() { 40.0 } else { 0.0 };
+    devices(
+        "Input",
+        top,
+        page.inputs.len(),
+        &mut y,
+        &mut rows,
+        &mut cards,
+    );
     let footer = Rect::new(PAD + inner_w - 200.0, y, 200.0, FOOTER);
     PageFrame {
         height: y + FOOTER + PAD,
@@ -490,6 +512,7 @@ fn page_frame(page: &SoundPage) -> PageFrame {
         rows,
         apps,
         empty,
+        microphone,
         footer,
     }
 }
@@ -1045,6 +1068,24 @@ impl Control {
                 p.glyph('\u{E73E}', check, 12.0, accent_ink(c));
             }
         }
+        if let (Some((mute, bar, value)), Some(level)) =
+            (f.microphone, self.state.borrow().status.microphone)
+        {
+            let volume = match dragged {
+                Some((Spot::MicVolume, v)) => v,
+                _ => level.volume,
+            };
+            lit(Spot::Microphone, mute);
+            let glyph = if level.muted { '\u{F781}' } else { '\u{E720}' };
+            p.glyph(glyph, mute, 15.0, c.text);
+            paint_slider(p, bar, volume, c);
+            p.text(
+                &format!("{}", (volume * 100.0).round() as i32),
+                value,
+                VALUE,
+                c.text,
+            );
+        }
         if let Some(r) = f.empty {
             p.text(t("No app is playing sound"), r, ROW, c.text2);
         }
@@ -1095,6 +1136,14 @@ impl Control {
         }
         if let Some(n) = f.rows.iter().position(inside) {
             return Some(Spot::Choose(n));
+        }
+        if let Some((mute, slider, _)) = f.microphone {
+            if inside(&mute) {
+                return Some(Spot::Microphone);
+            }
+            if inside(&slider) {
+                return Some(Spot::MicVolume);
+            }
         }
         for (n, parts) in f.apps.iter().enumerate() {
             if inside(&parts.mute) {
@@ -1564,7 +1613,7 @@ impl Control {
                     self.set_app(n, None, Some(!muted));
                 }
             }
-            Spot::AppVolume(_) => {}
+            Spot::AppVolume(_) | Spot::MicVolume => {}
             Spot::Choose(n) => {
                 let page = self.page.borrow().clone();
                 let Some(device) = page.as_ref().and_then(|p| p.device(n)) else {
@@ -1656,6 +1705,7 @@ impl Control {
         let page = self.page.borrow().clone();
         let slider = match (&page, spot) {
             (Some(page), Spot::AppVolume(n)) => page_frame(page).apps.get(n).map(|a| a.slider),
+            (Some(page), Spot::MicVolume) => page_frame(page).microphone.map(|m| m.1),
             (Some(page), _) => Some(page_frame(page).master.2),
             (None, Spot::Light) => self.frame().light.map(|r| light_parts(r).1),
             (None, _) => self.frame().sound.map(|r| sound_parts(r).slider),
@@ -1668,6 +1718,8 @@ impl Control {
             self.light_wish.set(Some((level * 100.0).round() as u8));
             self.window.stop_timer(LIGHT_TIMER);
             self.window.timer(LIGHT_TIMER, 150);
+        } else if spot == Spot::MicVolume {
+            self.watch.set_microphone(level);
         } else if let Spot::AppVolume(n) = spot {
             // a muted app sounds again when it is moved up
             let muted = page
@@ -1733,8 +1785,12 @@ impl Handler for Control {
             }
             Event::Down(Button::Left, x, y) => {
                 let spot = self.under(x, y);
-                let sliders =
-                    |s: &Spot| matches!(s, Spot::Slider | Spot::Light | Spot::AppVolume(_));
+                let sliders = |s: &Spot| {
+                    matches!(
+                        s,
+                        Spot::Slider | Spot::Light | Spot::AppVolume(_) | Spot::MicVolume
+                    )
+                };
                 let Some(spot) = spot.filter(sliders) else {
                     return;
                 };

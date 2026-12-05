@@ -76,6 +76,7 @@ pub(crate) enum Ask {
     SetVolume(f32),
     Mute,
     MuteMicrophone,
+    SetMicrophone(f32),
     Radio(radios::Kind, bool),
 }
 
@@ -116,6 +117,11 @@ impl Watch {
 
     pub fn toggle_microphone(&self) {
         let _ = self.again.send(Ask::MuteMicrophone);
+    }
+
+    /// From 0 to 1.
+    pub fn set_microphone(&self, level: f32) {
+        let _ = self.again.send(Ask::SetMicrophone(level));
     }
 
     pub fn set_radio(&self, kind: radios::Kind, on: bool) {
@@ -172,6 +178,7 @@ fn read_again(
                 Ask::SetVolume(level) => output.set(level),
                 Ask::Mute => output.toggle_mute(),
                 Ask::MuteMicrophone => input.toggle_mute(),
+                Ask::SetMicrophone(level) => input.set(level),
                 Ask::Radio(kind, on) => {
                     let _ = radios::set(kind, on);
                 }
