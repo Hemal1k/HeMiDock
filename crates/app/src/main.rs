@@ -378,6 +378,7 @@ mod tests {
                 ("menu", ""),
                 ("side", ""),
                 ("icons", ""),
+                ("about", ""),
                 ("", "icon"),
             ] {
                 let shot = window.picture(settings, page, query, &colors)?;

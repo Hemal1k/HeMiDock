@@ -62,6 +62,8 @@ enum Spot {
     Back,
     /// A colour of the accent row, 10 = "Choose…".
     Swatch(usize, usize),
+    /// A button of the links.
+    Link(usize),
 }
 
 /// Where the keys go.
@@ -670,6 +672,18 @@ impl SettingsWindow {
             Row::Info(text) => p.text(text, r, BODY_END, c.text2),
             Row::Later => p.text(t("Not in HeMiDockRs yet"), r, BODY_END, c.text2),
             Row::Nav(_) => p.glyph('\u{E76C}', r, 12.0, c.text),
+            Row::Links => {
+                for (k, (name, _)) in pages::LINKS.iter().enumerate() {
+                    let b = link_place(r, k);
+                    button(b, hot == Some(Spot::Link(k)));
+                    p.text(
+                        t(name),
+                        b,
+                        Style::new(Font::Text, 14.0, Align::Middle),
+                        c.text,
+                    );
+                }
+            }
             Row::Accent => {
                 let now = s.accent_color.to_uppercase();
                 let parts = accent_parts(r);
@@ -848,6 +862,13 @@ impl SettingsWindow {
                         return Some(Spot::Row(i));
                     }
                 }
+                Row::Links => {
+                    let k = (0..pages::LINKS.len())
+                        .find(|&k| link_place(placed.control, k).contains(x, y));
+                    if let Some(k) = k {
+                        return Some(Spot::Link(k));
+                    }
+                }
                 Row::Accent => {
                     let parts = accent_parts(placed.control);
                     if let Some(k) = parts.iter().position(|b| b.contains(x, y)) {
@@ -1011,6 +1032,11 @@ impl SettingsWindow {
         match spot {
             Spot::Nav(n) => self.go_to(n),
             Spot::Back => self.go_to(self.back.get()),
+            Spot::Link(k) => {
+                if let Some((_, url)) = pages::LINKS.get(k) {
+                    shell::programs::open(url, "", false);
+                }
+            }
             Spot::Swatch(_, k) => {
                 let hex = match pages::ACCENTS.get(k) {
                     Some(hex) => Some(hex.to_string()),
@@ -1421,6 +1447,13 @@ fn nav_row(n: usize) -> Rect {
     Rect::new(12.0, 60.0 + n as f32 * (NAV_ROW + 4.0), NAV - 24.0, NAV_ROW)
 }
 
+/// A button of the links, all of the same width.
+fn link_place(r: Rect, k: usize) -> Rect {
+    let n = pages::LINKS.len() as f32;
+    let w = (r.w - (n - 1.0) * 8.0) / n;
+    Rect::new(r.x + k as f32 * (w + 8.0), r.y, w, r.h)
+}
+
 /// The ten colours and the "Choose…" button.
 const ACCENT_WIDTH: f32 = 10.0 * 26.0 + 9.0 * 6.0 + 12.0;
 
@@ -1511,6 +1544,12 @@ fn control_place(gfx: &ui::Gfx, row: &Row, card: Rect, s: &Settings) -> Rect {
         Row::Quick(..) => middle(124.0, BOX),
         Row::Nav(_) => middle(20.0, BOX),
         Row::Item(List::Places, ..) => middle(100.0, BOX),
+        Row::Links => Rect::new(
+            card.x + 18.0,
+            card.y + (card.h - BOX) / 2.0,
+            card.w - 36.0,
+            BOX,
+        ),
         Row::Accent => middle(ACCENT_WIDTH + gfx.measure(t("Choose…"), BODY) + 44.0, BOX),
         Row::Tray(_) => {
             let text = gfx

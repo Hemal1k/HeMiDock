@@ -56,7 +56,19 @@ pub enum Row {
     Tray(usize),
     /// The own accent colour: ten colours and one of Windows' colour dialog.
     Accent,
+    /// The buttons of `LINKS` side by side.
+    Links,
 }
+
+/// The pages of HeMiDock on GitHub (the licenses of the original are of its .NET parts: not here).
+pub const LINKS: [(&str, &str); 3] = [
+    ("GitHub", "https://github.com/Hemal1k/HeMiDock"),
+    ("What's new", "https://github.com/Hemal1k/HeMiDock/releases"),
+    (
+        "Report a problem",
+        "https://github.com/Hemal1k/HeMiDock/issues",
+    ),
+];
 
 /// The colours offered for the accent, as in HeMiDock.
 pub const ACCENTS: [&str; 10] = [
@@ -884,7 +896,7 @@ fn about(r: &mut Rows) {
     let version = format!("{} (HeMiDockRs)", env!("CARGO_PKG_VERSION"));
     r.add("Version", None, Row::Info(version));
     r.header("Links");
-    r.later("GitHub");
+    r.add("", None, Row::Links);
     r.header("Diagnostics");
     r.toggle("Debug mode", None, "DebugMode");
 }
@@ -1027,7 +1039,7 @@ pub fn search(pages: &[Page], s: &Settings, f: &Facts, query: &str) -> Vec<(usiz
             }
             let without = matches!(
                 item.row,
-                Row::Hint | Row::Quick(..) | Row::Gap | Row::Tray(_)
+                Row::Hint | Row::Quick(..) | Row::Gap | Row::Tray(_) | Row::Links
             );
             if without || !item.shown(s, f) {
                 continue;
