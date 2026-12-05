@@ -166,6 +166,8 @@ pub enum Event {
     Explorer,
     /// From another thread, see `Waker`.
     Wake,
+    /// A second start of the program asks for something, see `ask_window`.
+    Request(usize),
 }
 
 pub trait Handler {
@@ -523,6 +525,7 @@ impl Window {
             WM_CLOSE => self.send(Event::Close),
             WM_ENDSESSION if wp.0 != 0 => self.send(Event::EndSession),
             WM_APP => self.send(Event::Wake),
+            REQUEST => self.send(Event::Request(wp.0)),
             WM_MOUSEWHEEL => self.send(Event::Wheel((wp.0 >> 16) as i16 as f32 / 120.0)),
             WM_DISPLAYCHANGE => self.send(Event::Screens),
             _ if m == explorer_started() => self.send(Event::Explorer),
@@ -633,6 +636,19 @@ pub fn quit_after(ms: u32) {
 }
 
 /// Asks the window of a running copy to close.
+const REQUEST: u32 = WM_APP + 1;
+
+/// Asks the window of this title (another process) for something; false when there is none.
+pub fn ask_window(title: &str, what: usize) -> bool {
+    // SAFETY: a message without any pointer.
+    unsafe {
+        match FindWindowW(CLASS, &HSTRING::from(title)) {
+            Ok(w) => PostMessageW(Some(w), REQUEST, WPARAM(what), LPARAM(0)).is_ok(),
+            Err(_) => false,
+        }
+    }
+}
+
 pub fn close_window(title: &str) {
     // SAFETY: a message without any pointer.
     unsafe {

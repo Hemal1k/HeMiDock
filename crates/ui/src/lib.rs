@@ -23,8 +23,8 @@ pub use theme::{Color, Palette};
 pub use thumbnail::Thumbnail;
 pub use tooltip::Tooltip;
 pub use window::{
-    Button, Event, Handler, Mods, Ui, Waker, Window, WindowKind, close_window, monitor_bounds,
-    monitor_work_area, quit, quit_after, run,
+    Button, Event, Handler, Mods, Ui, Waker, Window, WindowKind, ask_window, close_window,
+    monitor_bounds, monitor_work_area, quit, quit_after, run,
 };
 
 /// A place or a size in points (1/96 inch).

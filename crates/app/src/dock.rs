@@ -1416,6 +1416,18 @@ impl Dock {
         }
     }
 
+    /// What `--open` of a second start asks for, as numbered in `OPEN`.
+    fn open_part(&self, what: usize) -> Result<()> {
+        match OPEN.get(what).copied() {
+            Some("start") => self.pressed_key(Key::Start),
+            Some("search") => self.spotlight.toggle(),
+            Some("control") => self.pressed_key(Key::Control),
+            Some("calendar") => self.shortcut("calendar"),
+            // the window of the settings is not written yet
+            _ => Ok(()),
+        }
+    }
+
     /// An own shortcut of the settings.
     fn shortcut(&self, action: &str) -> Result<()> {
         match action {
@@ -1806,6 +1818,7 @@ impl Dock {
                 Ok(())
             }
             Event::Timer(AUTO_HIDE) => self.auto_hide(),
+            Event::Request(what) => self.open_part(what),
             Event::Wake => {
                 if self.keys.is_some() {
                     for key in Hook::take() {
@@ -1917,6 +1930,9 @@ fn window_item(e: &Entry, w: &TaskWindow) -> MenuItem {
     let w = w.clone();
     MenuItem::new(glyph, text, move || w.activate())
 }
+
+/// What `--open` can open; a second start sends its number.
+pub const OPEN: [&str; 5] = ["start", "search", "control", "calendar", "settings"];
 
 impl Handler for Dock {
     fn event(&self, e: Event) {

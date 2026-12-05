@@ -26,13 +26,16 @@ use windows::core::{PCWSTR, Result, w};
 
 /// The title of the main window, `--exit` finds it by this.
 const TITLE: &str = "HeMiDockRs";
-const USAGE: &str =
-    "HeMiDockRs [--config FOLDER] [--monitor X,Y] [--seconds N] [--hide-taskbar] [--tray] [--exit]";
+const USAGE: &str = "HeMiDockRs [--config FOLDER] [--monitor X,Y] [--seconds N] [--hide-taskbar] [--tray] [--exit]      [--open start|search|control|calendar|settings[:PAGE]] [--wait-pid PID]";
 
 #[derive(Default)]
 struct Options {
     config: Option<PathBuf>,
     exit: bool,
+    /// Something to open in the dock that runs: a number of `dock::OPEN`.
+    open: Option<usize>,
+    /// The dock started before, to wait for.
+    wait_pid: Option<u32>,
     hide_taskbar: bool,
     /// Takes the icons of the notification area over from Explorer.
     tray: bool,
@@ -52,6 +55,11 @@ fn options() -> Option<Options> {
         match a.as_str() {
             "--config" => o.config = Some(args.next()?.into()),
             "--exit" => o.exit = true,
+            "--open" => o.open = Some(open_arg(args.next().as_deref().unwrap_or("settings"))?),
+            // the older forms
+            "--search" => o.open = Some(open_arg("search")?),
+            s if s.starts_with("--settings") => o.open = Some(open_arg("settings")?),
+            "--wait-pid" => o.wait_pid = Some(args.next()?.parse().ok()?),
             "--tray" => o.tray = true,
             "--hide-taskbar" => o.hide_taskbar = true,
             "--seconds" => o.seconds = Some(args.next()?.parse().ok()?),
@@ -67,6 +75,34 @@ fn options() -> Option<Options> {
         }
     }
     Some(o)
+}
+
+/// The number of what `--open` asks for; a page of the settings after ':' (`settings:keys`) is not used yet.
+fn open_arg(what: &str) -> Option<usize> {
+    let part = what.split(':').next().unwrap_or_default().to_lowercase();
+    let part = if part == "spotlight" {
+        "search".into()
+    } else {
+        part
+    };
+    dock::OPEN
+        .iter()
+        .position(|p| *p == part)
+        .or(Some(dock::OPEN.len() - 1))
+}
+
+/// Waits at most 10 s for the end of a process (the dock started again by itself).
+fn wait_for(pid: u32) {
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
+    // SAFETY: the handle is closed.
+    unsafe {
+        if let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            WaitForSingleObject(h, 10_000);
+            let _ = CloseHandle(h);
+        }
+    }
 }
 
 /// Does a program with this mutex run?
@@ -148,6 +184,10 @@ fn start(o: Options) -> Result<ExitCode> {
         let pins = pins.ok().and_then(|t| config::tray::read(&t));
         dock.start_tray(pins.unwrap_or_default())?;
     }
+    // asked at the start: once the dock is there (the message comes after its first frame)
+    if let Some(what) = o.open {
+        ui::ask_window(TITLE, what);
+    }
     if let Some(s) = o.seconds {
         ui::quit_after(s * 1000);
     }
@@ -178,6 +218,14 @@ fn main() -> ExitCode {
         ui::close_window(TITLE);
         return ExitCode::SUCCESS;
     }
+    if let Some(pid) = o.wait_pid {
+        wait_for(pid);
+    }
+    // the dock runs: it opens what is asked for, without a switch its settings (as HeMiDock)
+    let settings = dock::OPEN.len() - 1;
+    if runs(w!("HeMiDockRs_SingleInstance")) && ui::ask_window(TITLE, o.open.unwrap_or(settings)) {
+        return ExitCode::SUCCESS;
+    }
     start(o).unwrap_or_else(|e| {
         eprintln!("{e}");
         ExitCode::FAILURE
@@ -189,6 +237,14 @@ mod tests {
     use super::*;
     use dock::{Look, Part};
     use ui::{Color, Menu, MenuItem, Palette};
+
+    #[test]
+    fn open_understands_the_parts() {
+        assert_eq!(open_arg("Control"), Some(2));
+        assert_eq!(open_arg("spotlight"), Some(1));
+        assert_eq!(open_arg("settings:keys"), Some(4));
+        assert_eq!(open_arg("nonsense"), Some(4));
+    }
 
     /// The interface in pictures: to look at it and to compare it without opening any window.
     fn render(
