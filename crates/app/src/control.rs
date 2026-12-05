@@ -6,6 +6,7 @@ use logic::text::t;
 use shell::programs;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
+use std::sync::{Arc, Mutex, PoisonError};
 use system::radios::Kind as Radio;
 use system::{Status, Watch};
 use ui::*;
@@ -22,6 +23,9 @@ const TILE_GAP: f32 = 8.0;
 const PRIVACY_ROW: f32 = 20.0;
 const SOUND: f32 = 104.0;
 const BATTERY: f32 = 84.0;
+const LIGHT: f32 = 78.0;
+/// The brightness is set after the slider settles: the monitor is slow.
+const LIGHT_TIMER: usize = 1;
 const FOOTER: f32 = 32.0;
 
 const TITLE: Style = Style::new(Font::Semibold, 14.0, Align::Start);
@@ -190,6 +194,8 @@ struct State {
     awake: bool,
     sticky: bool,
     filter: bool,
+    /// The brightness of the displays, when it can be set.
+    light: Option<u8>,
 }
 
 fn tile(id: &str, st: &State, s: &Settings) -> Option<Tile> {
@@ -269,6 +275,7 @@ enum Spot {
     SoundMore,
     Mute,
     Slider,
+    Light,
     Device,
     Microphone,
     SoundSettings,
@@ -282,6 +289,7 @@ struct Frame {
     privacy: Option<Rect>,
     tiles: Vec<(&'static str, Tile, Rect)>,
     sound: Option<Rect>,
+    light: Option<Rect>,
     battery: Option<Rect>,
     settings: Rect,
 }
@@ -311,6 +319,18 @@ fn sound_parts(card: Rect) -> SoundParts {
         microphone: Rect::new(right - 56.0, bottom - 1.0, 26.0, 26.0),
         settings: Rect::new(right - 26.0, bottom - 1.0, 26.0, 26.0),
     }
+}
+
+/// The slider of the brightness card and its value.
+fn light_parts(card: Rect) -> (Rect, Rect, Rect) {
+    let inner = Rect::new(card.x + 12.0, card.y + 8.0, card.w - 24.0, card.h - 16.0);
+    let row = inner.y + 30.0;
+    let right = inner.x + inner.w;
+    (
+        Rect::new(inner.x, row + 2.0, 28.0, 28.0),
+        Rect::new(inner.x + 34.0, row, inner.w - 34.0 - 36.0, 32.0),
+        Rect::new(right - 28.0, row, 28.0, 32.0),
+    )
 }
 
 fn battery_settings(card: Rect) -> Rect {
@@ -350,7 +370,7 @@ fn frame(s: &Settings, st: &State) -> Frame {
         .into_iter()
         .filter_map(|id| tile(id, st, s).map(|tile| (id, tile)))
         .collect();
-    let (mut tiles, mut sound, mut battery) = (vec![], None, None);
+    let (mut tiles, mut sound, mut light, mut battery) = (vec![], None, None, None);
     for section in sections {
         match section {
             "tiles" if !all.is_empty() => {
@@ -371,7 +391,10 @@ fn frame(s: &Settings, st: &State) -> Frame {
             }
             "sound" if now.sound.is_some() => sound = Some(next(SOUND)),
             "battery" if now.battery.is_some() => battery = Some(next(BATTERY)),
-            // brightness, media and the power mode come later
+            "brightness" if st.light.is_some() && !on_bar(s, "brightness") => {
+                light = Some(next(LIGHT))
+            }
+            // media and the power mode come later
             _ => {}
         }
     }
@@ -381,6 +404,7 @@ fn frame(s: &Settings, st: &State) -> Frame {
         privacy,
         tiles,
         sound,
+        light,
         battery,
         settings,
     }
@@ -406,8 +430,12 @@ pub struct Control {
     /// The bottom middle of the window on the screen.
     at: Cell<POINT>,
     hot: Cell<Option<Spot>>,
-    /// The level while the slider is dragged.
-    dragged: Cell<Option<f32>>,
+    /// The slider dragged now and its level.
+    dragged: Cell<Option<(Spot, f32)>>,
+    /// The brightness read on a thread of its own when the window opens.
+    light_came: Arc<Mutex<Option<Option<u8>>>>,
+    /// The brightness to set when the slider settles.
+    light_wish: Cell<Option<u8>>,
     awake: Cell<bool>,
     /// The last place of the mouse.
     mouse: Cell<(f32, f32)>,
@@ -425,6 +453,8 @@ impl Control {
             at: Cell::default(),
             hot: Cell::default(),
             dragged: Cell::default(),
+            light_came: Arc::default(),
+            light_wish: Cell::default(),
             awake: Cell::default(),
             mouse: Cell::default(),
         });
@@ -435,12 +465,37 @@ impl Control {
     }
 
     fn read(&self) {
+        let light = self.state.borrow().light;
         *self.state.borrow_mut() = State {
             status: self.watch.last(),
             awake: self.awake.get(),
             sticky: system::access::sticky_keys(),
             filter: system::access::filter_keys(),
+            light,
         };
+    }
+
+    /// The brightness, slow to read: the window comes at once, the card when it is known.
+    fn read_light(&self) {
+        let (into, waker) = (self.light_came.clone(), self.window.waker());
+        std::thread::spawn(move || {
+            let light = system::brightness::get();
+            *into.lock().unwrap_or_else(PoisonError::into_inner) = Some(light);
+            waker.wake();
+        });
+    }
+
+    fn take_light(&self) -> bool {
+        let came = self
+            .light_came
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let Some(light) = came else { return false };
+        let mut st = self.state.borrow_mut();
+        let changed = st.light != light;
+        st.light = light;
+        changed
     }
 
     /// Above the point of the screen (pixels).
@@ -454,6 +509,7 @@ impl Control {
         self.hot.set(None);
         self.dragged.set(None);
         self.read();
+        self.read_light();
         self.place()?;
         let ui = self.window.ui();
         let scale = self.window.scale();
@@ -534,6 +590,7 @@ impl Control {
         *self.settings.borrow_mut() = settings.clone();
         *self.state.borrow_mut() = State {
             status,
+            light: Some(70),
             ..State::default()
         };
         self.hot.set(Some(Spot::Tile("net")));
@@ -620,7 +677,10 @@ impl Control {
             lit(Spot::SoundMore, s.more);
             p.glyph('\u{E76C}', s.more, 14.0, c.text);
             lit(Spot::Mute, s.mute);
-            let volume = self.dragged.get().unwrap_or(level.volume);
+            let volume = match self.dragged.get() {
+                Some((Spot::Slider, v)) => v,
+                _ => level.volume,
+            };
             p.glyph(
                 crate::status::volume_glyph(volume, level.muted),
                 s.mute,
@@ -643,6 +703,28 @@ impl Control {
             }
             lit(Spot::SoundSettings, s.settings);
             p.glyph('\u{E9E9}', s.settings, 14.0, c.text);
+        }
+        if let (Some(r), Some(level)) = (f.light, self.state.borrow().light) {
+            card(r);
+            p.text(
+                t("Display"),
+                Rect::new(r.x + 12.0, r.y + 8.0, 200.0, 26.0),
+                TITLE,
+                c.text,
+            );
+            let (sun, slider, value) = light_parts(r);
+            let level = match self.dragged.get() {
+                Some((Spot::Light, v)) => v,
+                _ => f32::from(level) / 100.0,
+            };
+            p.glyph('\u{E706}', sun, 15.0, c.text);
+            paint_slider(p, slider, level, c);
+            p.text(
+                &format!("{}", (level * 100.0).round() as i32),
+                value,
+                VALUE,
+                c.text,
+            );
         }
         if let (Some(r), Some(b)) = (f.battery, now.battery) {
             card(r);
@@ -724,6 +806,9 @@ impl Control {
                 return Some(Spot::Microphone);
             }
         }
+        if f.light.is_some_and(|r| inside(&light_parts(r).1)) {
+            return Some(Spot::Light);
+        }
         if f.battery.is_some_and(|r| inside(&battery_settings(r))) {
             return Some(Spot::BatterySettings);
         }
@@ -765,7 +850,7 @@ impl Control {
             Spot::Microphone => self.watch.toggle_microphone(),
             Spot::BatterySettings => self.open("ms-settings:powersleep"),
             Spot::Settings => self.open("ms-settings:"),
-            Spot::Slider => {}
+            Spot::Slider | Spot::Light => {}
         }
     }
 
@@ -811,15 +896,33 @@ impl Control {
         self.read();
     }
 
-    /// The level under `x` of the slider.
-    fn slide(&self, x: f32) {
+    /// The level under `x` of the slider being dragged.
+    fn slide(&self, spot: Spot, x: f32) {
         let f = self.frame();
-        let Some(r) = f.sound else { return };
-        let s = sound_parts(r);
-        let bar = slider_bar(s.slider);
+        let slider = match spot {
+            Spot::Light => f.light.map(|r| light_parts(r).1),
+            _ => f.sound.map(|r| sound_parts(r).slider),
+        };
+        let Some(slider) = slider else { return };
+        let bar = slider_bar(slider);
         let level = ((x - bar.x) / bar.w).clamp(0.0, 1.0);
-        self.dragged.set(Some(level));
-        self.watch.set_volume(level);
+        self.dragged.set(Some((spot, level)));
+        if spot == Spot::Light {
+            self.light_wish.set(Some((level * 100.0).round() as u8));
+            self.window.stop_timer(LIGHT_TIMER);
+            self.window.timer(LIGHT_TIMER, 150);
+        } else {
+            self.watch.set_volume(level);
+        }
+    }
+
+    /// The slider settled: the displays get the brightness.
+    fn set_light(&self) {
+        self.window.stop_timer(LIGHT_TIMER);
+        if let Some(level) = self.light_wish.take() {
+            self.state.borrow_mut().light = Some(level);
+            std::thread::spawn(move || system::brightness::set(level));
+        }
     }
 }
 
@@ -847,8 +950,8 @@ impl Handler for Control {
             Event::Active(false) => return self.close(),
             Event::Move(x, y) => {
                 self.mouse.set((x, y));
-                if self.dragged.get().is_some() {
-                    self.slide(x);
+                if let Some((spot, _)) = self.dragged.get() {
+                    self.slide(spot, x);
                 } else {
                     let spot = self.under(x, y);
                     if self.hot.replace(spot) == spot {
@@ -862,11 +965,12 @@ impl Handler for Control {
                 }
             }
             Event::Down(Button::Left, x, y) => {
-                if self.under(x, y) != Some(Spot::Slider) {
+                let spot = self.under(x, y);
+                let Some(spot) = spot.filter(|s| matches!(s, Spot::Slider | Spot::Light)) else {
                     return;
-                }
+                };
                 self.window.capture();
-                self.slide(x);
+                self.slide(spot, x);
             }
             Event::Up(Button::Left, x, y) => {
                 if self.dragged.take().is_some() {
@@ -879,6 +983,13 @@ impl Handler for Control {
                 let (x, y) = self.mouse.get();
                 if self.frame().sound.is_some_and(|r| r.contains(x, y)) {
                     self.watch.change_volume(w.signum() * 0.02);
+                }
+                return;
+            }
+            Event::Timer(LIGHT_TIMER) => self.set_light(),
+            Event::Wake => {
+                if self.take_light() && self.window.visible() {
+                    let _ = self.place();
                 }
                 return;
             }

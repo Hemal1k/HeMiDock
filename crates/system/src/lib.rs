@@ -2,6 +2,7 @@
 
 pub mod access;
 pub mod account;
+pub mod brightness;
 pub mod keyboard;
 pub mod locale;
 mod network;
