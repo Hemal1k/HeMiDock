@@ -312,7 +312,7 @@ mod tests {
             for scale in [1.0, 1.5] {
                 let look = Look::new(settings.clone(), entries.clone(), scale, None);
                 look.set_badge(Some(3));
-                let places = look.places(gfx, 0, false, signs.width(gfx), 0.0);
+                let places = look.places(gfx, 0, false, signs.width(gfx), 0.0, 0.0);
                 let (w, h) = (places.width, look.sizes.height());
                 let hot = Some(Part::App(0));
                 let draw = |p: &ui::Painter| look.paint(p, &places, hot, &signs, gfx, &colors);
@@ -327,12 +327,22 @@ mod tests {
             buttons.show_separators = true;
             buttons.show_desktop_button = true;
             let look = Look::new(buttons, entries.clone(), 1.0, None);
-            let places = look.places(gfx, 0, false, signs.width(gfx), 0.0);
+            let places = look.places(gfx, 0, false, signs.width(gfx), 0.0, 0.0);
             let (w, h) = (places.width, look.sizes.height());
             let hot = Some(Part::Extra(layout::Extra::Bin));
             let draw = |p: &ui::Painter| look.paint(p, &places, hot, &signs, gfx, &colors);
             let dock = gfx.off_screen(w, h, 1.0, back, draw)?;
             dock.save_png(&folder.join(format!("dock-buttons-{name}.png")))?;
+            let full = config::Settings {
+                dock_full: 1,
+                ..settings.clone()
+            };
+            let look = Look::new(full, entries.clone(), 1.0, None);
+            let places = look.places(gfx, 0, false, signs.width(gfx), 0.0, 1100.0);
+            let (w, h) = (places.width, look.sizes.height());
+            let draw = |p: &ui::Painter| look.paint(p, &places, None, &signs, gfx, &colors);
+            let dock = gfx.off_screen(w, h, 1.0, back, draw)?;
+            dock.save_png(&folder.join(format!("dock-full-{name}.png")))?;
             let one = entries.iter().find(|e| e.flashing()).unwrap();
             let mut many = one.clone();
             many.windows.extend(one.windows.clone());

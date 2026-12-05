@@ -142,7 +142,16 @@ impl Look {
         ]
     }
 
-    pub fn places(&self, gfx: &Gfx, tray: usize, arrow: bool, status: f32, lang: f32) -> Places {
+    /// `screen`: the width of the monitor in points, for a full-width dock.
+    pub fn places(
+        &self,
+        gfx: &Gfx,
+        tray: usize,
+        arrow: bool,
+        status: f32,
+        lang: f32,
+        screen: f32,
+    ) -> Places {
         let time = self.time.borrow();
         let [a, b] = self.clock_styles();
         let clock =
@@ -161,6 +170,7 @@ impl Look {
             status,
             lang,
             clock,
+            screen,
         };
         places(&self.settings, &self.sizes, content)
     }
@@ -1062,10 +1072,24 @@ impl Dock {
             !items.hidden.is_empty(),
             self.signs.borrow().width(ui.gfx()),
             self.language_width(),
+            (screen.right - screen.left) as f32 / scale,
         );
         let px = |points: f32| (points * scale).round() as i32;
         let (w, h) = (px(places.width), px(look.sizes.height()));
-        let gap = px(look.settings.bottom_margin as f32);
+        let full = look.settings.dock_full != 0;
+        let gap = if full {
+            0
+        } else {
+            px(look.settings.bottom_margin as f32)
+        };
+        // corners: Windows rounds the glass itself (none, small, normal)
+        let round = match look.settings.rounding {
+            _ if full => 0,
+            r if r < 2.0 => 0,
+            r if r < 6.0 => 1,
+            _ => 2,
+        };
+        self.window.set_frame(round, look.settings.dock_outline);
         // the prototype is always at the bottom
         let auto_hide = look.settings.auto_hide;
         let area = if auto_hide {
@@ -1080,8 +1104,15 @@ impl Dock {
             self.window.stop_timer(AUTO_HIDE);
             self.away_hidden.set(false);
         }
-        let left = area.left + (area.right - area.left - w) / 2;
-        let bottom = area.bottom - gap;
+        // full width: from edge to edge of the monitor, at its very edge (the area of an AppBar can be a few pixels smaller)
+        let (left, bottom) = if full {
+            (screen.left, screen.bottom)
+        } else {
+            (
+                area.left + (area.right - area.left - w) / 2,
+                area.bottom - gap,
+            )
+        };
         self.window.place(RECT {
             left,
             top: bottom - h,
@@ -2368,17 +2399,16 @@ impl Dock {
                 let items = self.items();
                 let (tray, arrow) = (items.pinned.len(), !items.hidden.is_empty());
                 let gfx = self.window.ui().gfx();
-                let width = self
-                    .look()
-                    .places(
-                        gfx,
-                        tray,
-                        arrow,
-                        self.signs.borrow().width(gfx),
-                        self.language_width(),
-                    )
-                    .width;
-                if self.layers().is_some_and(|l| l.places.width == width) {
+                let (screen, scale) = monitor_bounds(self.monitor);
+                let places = self.look().places(
+                    gfx,
+                    tray,
+                    arrow,
+                    self.signs.borrow().width(gfx),
+                    self.language_width(),
+                    (screen.right - screen.left) as f32 / scale,
+                );
+                if self.layers().is_some_and(|l| l.places == places) {
                     self.draw_clock()
                 } else {
                     self.build()

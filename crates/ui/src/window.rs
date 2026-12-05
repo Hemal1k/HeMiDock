@@ -381,6 +381,31 @@ impl Window {
     pub fn hwnd(&self) -> HWND {
         self.hwnd
     }
+    /// The corners Windows rounds (`round`: none 0, small 1, normal 2) and the thin line around the window.
+    pub fn set_frame(&self, round: u8, line: bool) {
+        let round = match round {
+            0 => DWMWCP_DONOTROUND,
+            1 => DWMWCP_ROUNDSMALL,
+            _ => DWMWCP_ROUND,
+        };
+        let line = if line {
+            DWMWA_COLOR_DEFAULT
+        } else {
+            DWMWA_COLOR_NONE
+        };
+        // SAFETY: plain values that live during the calls; not on every Windows, the window works without them.
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                self.hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&raw const round).cast(),
+                4,
+            );
+            let _ =
+                DwmSetWindowAttribute(self.hwnd, DWMWA_BORDER_COLOR, (&raw const line).cast(), 4);
+        }
+    }
+
     /// The title in the frame and the taskbar.
     pub fn set_title(&self, title: &str) {
         // SAFETY: a plain call with a text that lives during it.

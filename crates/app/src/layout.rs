@@ -79,7 +79,7 @@ pub fn extras(s: &Settings) -> Vec<Extra> {
         .collect()
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Places {
     pub start: Option<Rect>,
     pub buttons: Vec<(Extra, Rect)>,
@@ -113,6 +113,8 @@ pub struct Content<'a> {
     pub lang: f32,
     /// The width of the clock.
     pub clock: f32,
+    /// The width of the monitor, for a full-width dock (`DockFull`); 0 = as long as its content.
+    pub screen: f32,
 }
 
 /// The parts of the dock in their default order (`Parts` of the original); their ids are stored in `DockOrder`.
@@ -200,7 +202,59 @@ fn extra_id(e: Extra) -> &'static str {
     }
 }
 
+/// The parts that go to the far end of a full-width dock.
+const RIGHT_PARTS: [&str; 10] = [
+    "monitor", "usb", "lang", "keys", "tray", "overflow", "status", "clock", "desks", "desktop",
+];
+
 pub fn places(s: &Settings, sizes: &Sizes, content: Content<'_>) -> Places {
+    let full = s.dock_full != 0 && content.screen > 0.0;
+    let ids = order(&s.dock_order);
+    let mut p = Places::default();
+    if full {
+        // the apps at the start or in the middle, the notification area and the clock at the far end
+        let (left, right): (Vec<&'static str>, Vec<&'static str>) =
+            ids.iter().partition(|id| !RIGHT_PARTS.contains(id));
+        let width =
+            |ids: &[&'static str]| lay(s, sizes, content, ids, 0.0, 0.0, &mut Places::default());
+        let at = if s.dock_full == 1 {
+            sizes.pad
+        } else {
+            ((content.screen - width(&left)) / 2.0).max(sizes.pad)
+        };
+        lay(s, sizes, content, &left, at, 0.0, &mut p);
+        let end = content.screen - sizes.pad;
+        lay(s, sizes, content, &right, end - width(&right), 0.0, &mut p);
+        p.width = content.screen;
+        return p;
+    }
+    // a dock made longer by hand: the free room after the apps, like the taskbar of Windows
+    // (without the room of 3 points added around the content)
+    let natural = lay(
+        s,
+        sizes,
+        content,
+        &ids,
+        sizes.pad,
+        0.0,
+        &mut Places::default(),
+    ) + sizes.pad;
+    let fill = (s.dock_min_length as f32 - natural).round().max(0.0);
+    let x = lay(s, sizes, content, &ids, sizes.pad + 1.5, fill, &mut p);
+    p.width = x + 1.5 + sizes.pad;
+    p
+}
+
+/// The parts `ids` one after another from `x` into `p`, `fill` of free room after the apps; where they end.
+fn lay(
+    s: &Settings,
+    sizes: &Sizes,
+    content: Content<'_>,
+    ids: &[&'static str],
+    mut x: f32,
+    fill: f32,
+    p: &mut Places,
+) -> f32 {
     let Content {
         apps,
         tray,
@@ -208,6 +262,7 @@ pub fn places(s: &Settings, sizes: &Sizes, content: Content<'_>) -> Places {
         status,
         lang,
         clock,
+        screen: _,
     } = content;
     // between the parts of the row
     const GAP: f32 = 2.0;
@@ -225,25 +280,12 @@ pub fn places(s: &Settings, sizes: &Sizes, content: Content<'_>) -> Places {
         .iter()
         .any(|e| matches!(e, Extra::Search | Extra::TaskView));
     let line1 = s.show_separators && (s.show_start_button || first);
-    let line2 = tray > 0 || arrow || status > 0.0 || lang > 0.0 || s.show_clock;
-    let mut p = Places {
-        start: None,
-        buttons: vec![],
-        start_line: None,
-        apps: vec![],
-        tray: vec![],
-        arrow: None,
-        status: None,
-        lang: None,
-        clock: None,
-        desktop: None,
-        width: 0.0,
-        parts: vec![],
-    };
-    let mut x = sizes.pad + 1.5;
+    // full width: the free space itself separates them
+    let line2 =
+        s.dock_full == 0 && (tray > 0 || arrow || status > 0.0 || lang > 0.0 || s.show_clock);
     // the first part has no gap before it
     let mut gap = 0.0;
-    for id in order(&s.dock_order) {
+    for &id in ids {
         let from = x + gap;
         let width = match id {
             "start" if s.show_start_button => {
@@ -261,13 +303,18 @@ pub fn places(s: &Settings, sizes: &Sizes, content: Content<'_>) -> Places {
                 p.start_line = Some(Rect::new(from + 4.0, 3.0 + 10.0, 1.0, sizes.slot - 20.0));
                 9.0
             }
-            "apps" if !apps.is_empty() => {
+            "apps" if !apps.is_empty() || fill > 0.0 => {
                 let mut ax = from;
                 for &w in apps {
                     p.apps.push(Rect::new(ax, 3.0, w, sizes.slot));
                     ax += w + sizes.spacing;
                 }
-                ax - sizes.spacing - from
+                let used = if apps.is_empty() {
+                    0.0
+                } else {
+                    ax - sizes.spacing - from
+                };
+                used + fill
             }
             "line2" if line2 => DIVIDER,
             "tray" if tray > 0 => {
@@ -303,8 +350,7 @@ pub fn places(s: &Settings, sizes: &Sizes, content: Content<'_>) -> Places {
         x = from + width;
         gap = GAP;
     }
-    p.width = x + 1.5 + sizes.pad;
-    p
+    x
 }
 
 #[cfg(test)]
@@ -355,6 +401,7 @@ mod tests {
             status: 50.0,
             lang: 30.0,
             clock: 60.0,
+            screen: 0.0,
         };
         let p = places(&s, &z, content);
         let mut all = vec![p.start.unwrap()];
@@ -399,5 +446,46 @@ mod tests {
         assert_eq!(part_place(&p.parts, "clock", start.x).0, Some("start"));
         assert_eq!(part_place(&p.parts, "clock", p.width).0, None);
         assert_eq!(part_place(&p.parts, "start", 0.0).0, Some("clock"));
+    }
+
+    #[test]
+    fn full_width_and_longer_by_hand() {
+        let s = Settings::default();
+        let z = Sizes::new(&s);
+        let content = Content {
+            apps: &[z.slot; 2],
+            tray: 1,
+            clock: 60.0,
+            screen: 1000.0,
+            ..Default::default()
+        };
+        let auto = places(&s, &z, content);
+        assert!(auto.width < 400.0);
+        let left = Settings {
+            dock_full: 1,
+            ..s.clone()
+        };
+        let p = places(&left, &z, content);
+        assert_eq!(p.width, 1000.0);
+        assert_eq!(p.start.unwrap().x, z.pad);
+        let end = p.desktop.unwrap();
+        assert_eq!(end.x + end.w, 1000.0 - z.pad);
+        assert!(p.clock.unwrap().x < end.x);
+        assert!(p.tray[0].x > 500.0);
+        let middle = Settings {
+            dock_full: 2,
+            ..s.clone()
+        };
+        let p = places(&middle, &z, content);
+        let (a, b) = (p.start.unwrap().x, p.apps[1].x + p.apps[1].w);
+        assert!((a + b - 1000.0).abs() < 1.0);
+        let longer = Settings {
+            dock_min_length: 600.0,
+            ..s.clone()
+        };
+        let p = places(&longer, &z, content);
+        assert!((p.width - 3.0 - 600.0).abs() <= 0.5);
+        // the free room comes after the apps
+        assert!(p.tray[0].x - (p.apps[1].x + p.apps[1].w) > 200.0);
     }
 }
