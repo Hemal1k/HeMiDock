@@ -16,6 +16,7 @@ pub mod quick;
 pub mod quiet;
 pub mod radios;
 pub mod sound;
+pub mod vpn;
 pub mod web;
 pub mod wifi;
 

@@ -19,7 +19,7 @@ impl Network {
     pub(crate) fn now() -> Network {
         let mut n = Network::default();
         let mut names = vec![];
-        for a in adapters() {
+        for a in adapters().into_iter().filter(|a| a.physical) {
             n.has_wifi |= a.wifi;
             if a.connected && a.wifi && n.wifi.is_none() {
                 let (bars, name) = signal().unwrap_or((4, a.name));
@@ -49,14 +49,20 @@ fn signal() -> Option<(u8, String)> {
     Some((bars, profile.ProfileName().ok()?.to_string()))
 }
 
-struct Adapter {
-    name: String,
-    wifi: bool,
-    connected: bool,
+pub(crate) struct Adapter {
+    pub name: String,
+    pub description: String,
+    pub wifi: bool,
+    /// Wi-Fi or a cable.
+    pub physical: bool,
+    /// A dial-up or VPN link (PPP).
+    pub ppp: bool,
+    pub up: bool,
+    pub connected: bool,
 }
 
-/// Wi-Fi and cable only.
-fn adapters() -> Vec<Adapter> {
+/// All the network adapters.
+pub(crate) fn adapters() -> Vec<Adapter> {
     let mut list = vec![];
     let mut size = 32 * 1024;
     // u64: the structs in it need to be aligned
@@ -74,15 +80,18 @@ fn adapters() -> Vec<Adapter> {
                 let mut next = first.cast_const();
                 // SAFETY: Windows linked the structs inside of the buffer; the last one leads nowhere.
                 while let Some(a) = unsafe { next.as_ref() } {
-                    if matches!(a.IfType, IF_TYPE_IEEE80211 | IF_TYPE_ETHERNET_CSMACD) {
-                        list.push(Adapter {
-                            // SAFETY: a text in the buffer.
-                            name: unsafe { a.FriendlyName.to_string() }.unwrap_or_default(),
-                            wifi: a.IfType == IF_TYPE_IEEE80211,
-                            connected: a.OperStatus == IfOperStatusUp
-                                && !a.FirstGatewayAddress.is_null(),
-                        });
-                    }
+                    const IF_TYPE_PPP: u32 = 23;
+                    list.push(Adapter {
+                        // SAFETY: texts in the buffer.
+                        name: unsafe { a.FriendlyName.to_string() }.unwrap_or_default(),
+                        description: unsafe { a.Description.to_string() }.unwrap_or_default(),
+                        wifi: a.IfType == IF_TYPE_IEEE80211,
+                        physical: matches!(a.IfType, IF_TYPE_IEEE80211 | IF_TYPE_ETHERNET_CSMACD),
+                        ppp: a.IfType == IF_TYPE_PPP,
+                        up: a.OperStatus == IfOperStatusUp,
+                        connected: a.OperStatus == IfOperStatusUp
+                            && !a.FirstGatewayAddress.is_null(),
+                    });
                     next = a.Next;
                 }
                 break;

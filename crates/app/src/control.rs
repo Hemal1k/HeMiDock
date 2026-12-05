@@ -214,6 +214,9 @@ struct State {
     /// Airplane mode and night light, None when Windows does not say.
     airplane: Option<bool>,
     night: Option<bool>,
+    /// The VPN up now, and whether Windows has any.
+    vpn: Option<String>,
+    vpn_profiles: bool,
     sticky: bool,
     filter: bool,
     /// The brightness of the displays, when it can be set.
@@ -350,10 +353,17 @@ fn tile(id: &str, st: &State, s: &Settings) -> Option<Tile> {
         ),
         "sticky" => simple('\u{E718}', "Sticky keys", on_off(st.sticky), st.sticky),
         "filter" => simple('\u{E71C}', "Filter keys", on_off(st.filter), st.filter),
-        "vpn" => Tile {
-            name: "VPN".into(),
-            ..simple('\u{E705}', "", t("Settings").into(), false)
-        },
+        "vpn" => {
+            let state = match (&st.vpn, st.vpn_profiles) {
+                (Some(name), _) => name.clone(),
+                (None, true) => t("Not connected").into(),
+                (None, false) => t("Settings").into(),
+            };
+            Tile {
+                name: "VPN".into(),
+                ..simple('\u{E705}', "", state, st.vpn.is_some())
+            }
+        }
         "display" => simple('\u{E7F4}', "Monitors", t("Settings").into(), false),
         "awake" => {
             let state = match st.shutdown_at {
@@ -823,12 +833,15 @@ impl Control {
             let st = self.state.borrow();
             (st.light, st.media.clone(), st.power)
         };
+        let vpn_profiles = system::vpn::profiles();
         *self.state.borrow_mut() = State {
             status: self.watch.last(),
             awake: self.awake.get(),
             shutdown_at: self.shutdown_at.get(),
             airplane: system::quick::airplane(),
             night: system::quick::night_light(),
+            vpn: system::vpn::active(&vpn_profiles),
+            vpn_profiles: !vpn_profiles.is_empty(),
             sticky: system::access::sticky_keys(),
             filter: system::access::filter_keys(),
             light,
@@ -2045,10 +2058,20 @@ impl Control {
             }
             "cast" => return self.show_list(Some(list::Kind::Cast)),
             "access" => self.open("ms-settings:easeofaccess"),
-            "keyboard" => self.open("osk.exe"),
+            "keyboard" => {
+                self.close();
+                system::quick::toggle_touch_keyboard();
+            }
             "sticky" => system::access::set_sticky_keys(!st.sticky),
             "filter" => system::access::set_filter_keys(!st.filter),
-            "vpn" => self.open("ms-settings:network-vpn"),
+            "vpn" => {
+                if !system::vpn::toggle() {
+                    self.open("ms-settings:network-vpn");
+                } else if st.vpn.is_none() {
+                    // the dialog of Windows comes
+                    self.close();
+                }
+            }
             "display" => return self.show_list(Some(list::Kind::Monitors)),
             "awake" => return self.show_list(Some(list::Kind::Awake)),
             _ => {}

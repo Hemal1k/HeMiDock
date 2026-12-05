@@ -145,6 +145,53 @@ pub fn set_night_light(on: bool) -> bool {
     r.is_ok()
 }
 
+mod tip {
+    #![allow(non_snake_case)]
+
+    /// The touch keyboard of Windows; Windows does not document it.
+    #[windows_core::interface("37c994e7-432b-4834-a2f7-dce1f13b834b")]
+    pub unsafe trait ITipInvocation: windows_core::IUnknown {
+        pub fn Toggle(&self, desktop: windows::Win32::Foundation::HWND) -> windows_core::HRESULT;
+    }
+}
+
+fn toggle_tip() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::GetDesktopWindow;
+    const TIP: GUID = GUID::from_u128(0x4ce576fa_83dc_4f88_951c_9d0782b4e376);
+    // SAFETY: COM calls on a live object.
+    unsafe {
+        let Ok(tip) = CoCreateInstance::<_, tip::ITipInvocation>(&TIP, None, CLSCTX_ALL) else {
+            return false;
+        };
+        tip.Toggle(GetDesktopWindow()).is_ok()
+    }
+}
+
+/// Shows or hides the touch keyboard; started first when it does not run, the keyboard on the screen without it. On a
+/// thread of its own.
+pub fn toggle_touch_keyboard() {
+    std::thread::spawn(|| {
+        use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+        // SAFETY: the apartment of this thread.
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        if toggle_tip() {
+            return;
+        }
+        let common = std::env::var_os("CommonProgramFiles").unwrap_or_default();
+        let tab_tip = std::path::PathBuf::from(common).join(r"microsoft sharedinkTabTip.exe");
+        if tab_tip.exists() {
+            shell::programs::open(&tab_tip.to_string_lossy(), "", false);
+            for _ in 0..10 {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                if toggle_tip() {
+                    return;
+                }
+            }
+        }
+        shell::programs::open("osk.exe", "", false);
+    });
+}
+
 /// The battery saver; None while it cannot be used (on the charger Windows saves only on battery).
 pub fn battery_saver() -> Option<bool> {
     use windows::System::Power::{EnergySaverStatus, PowerManager};
