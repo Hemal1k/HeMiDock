@@ -427,20 +427,12 @@ impl Dock {
         let tasks = Tasks::new(move || waker.wake())?;
         let watch = Rc::new(Watch::new(move || waker.wake()));
         let start = Start::new(ui, folder, save.as_deref())?;
-        let s = &settings;
-        keys::set_shortcuts(&s.hotkeys);
+        apply_keys(&settings);
         // the quick search has a shortcut by default, so the hook is always on, as in the original; only in place of
         // the taskbar while this is a test
         let keys = taskbar
             .is_some()
             .then(|| {
-                let (o, set) = (&keys::OPTIONS, std::sync::atomic::Ordering::Relaxed);
-                let replace = s.replace_start_menu;
-                o.start.store(replace && s.key_start, set);
-                o.search.store(replace && s.key_search, set);
-                o.power.store(replace && s.key_power_menu, set);
-                o.control.store(s.key_control, set);
-                o.apps.store(s.app_shortcuts, set);
                 let waker = window.waker();
                 Hook::new(move || waker.wake()).ok()
             })
@@ -644,6 +636,7 @@ impl Dock {
         self.apply_zones();
         self.apply_look();
         self.theme.apply(&self.look().settings);
+        apply_keys(&self.look().settings);
         if self.settings_window.shown() {
             self.settings_window.update(&self.look().settings)?;
         }
@@ -1414,6 +1407,7 @@ impl Dock {
             Key::Search => self.start.toggle(self.start_point(), &self.look().settings),
             Key::PowerMenu => self.menu.open(self.power_menu(), self.start_point()),
             Key::Shortcut(i) => self.shortcut(keys::ACTIONS[i]),
+            Key::Recorded(code) => self.settings_window.recorded(code),
             Key::Control => {
                 let r = self.layers().and_then(|l| l.places.status);
                 let at = self.above(r.map_or(0.0, |r| r.x + r.w / 2.0));
@@ -1952,6 +1946,18 @@ fn window_item(e: &Entry, w: &TaskWindow) -> MenuItem {
     let glyph = if w.active { '\u{E73E}' } else { ' ' };
     let w = w.clone();
     MenuItem::new(glyph, text, move || w.activate())
+}
+
+/// The keys of Windows taken over and the own shortcuts, as the settings say.
+fn apply_keys(s: &Settings) {
+    let (o, set) = (&keys::OPTIONS, std::sync::atomic::Ordering::Relaxed);
+    let replace = s.replace_start_menu;
+    o.start.store(replace && s.key_start, set);
+    o.search.store(replace && s.key_search, set);
+    o.power.store(replace && s.key_power_menu, set);
+    o.control.store(s.key_control, set);
+    o.apps.store(s.app_shortcuts, set);
+    keys::set_shortcuts(&s.hotkeys);
 }
 
 /// What `--open` can open; a second start sends its number.

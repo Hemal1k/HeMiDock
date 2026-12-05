@@ -18,6 +18,8 @@ use super::pages::{self, Facts, Page, Row};
 use crate::control::{
     card_fill, card_stroke, on_accent, paint_slider, slider_bar, wifi::paint_switch,
 };
+use shell::keys;
+use std::sync::atomic::Ordering;
 
 pub const TITLE: &str = "HeMiDockRs settings";
 
@@ -98,6 +100,10 @@ pub struct SettingsWindow {
     focus: Cell<Focus>,
     on_change: RefCell<Option<Change>>,
     windows_light: Cell<bool>,
+    /// The row of the shortcut being recorded.
+    recording: Cell<Option<usize>>,
+    /// Said under a shortcut: a key that cannot be alone, or a shortcut taken from another action.
+    note: RefCell<Option<(usize, String)>>,
 }
 
 impl SettingsWindow {
@@ -120,6 +126,8 @@ impl SettingsWindow {
             focus: Cell::new(Focus::Nothing),
             on_change: RefCell::default(),
             windows_light: Cell::new(true),
+            recording: Cell::default(),
+            note: RefCell::default(),
         });
         *me.me.borrow_mut() = Rc::downgrade(&me);
         let weak: Weak<dyn Handler> = Rc::downgrade(&me) as Weak<SettingsWindow>;
@@ -183,6 +191,8 @@ impl SettingsWindow {
     }
 
     fn go_to(&self, n: usize) {
+        self.stop_recording();
+        self.note.take();
         self.page.set(n);
         self.scroll.set(0.0);
         self.more_open.set(false);
@@ -565,9 +575,26 @@ impl SettingsWindow {
                 p.glyph('\u{E711}', clear, 10.0, c.text);
                 button(key, lit);
                 let combo = pages::shortcut(&s.hotkeys, id);
-                let name = combo.map_or_else(|| t("Not set").to_string(), combo_name);
-                let ink = if combo.is_some() { c.text } else { c.text2 };
-                p.text(&name, key, Style::new(Font::Text, 14.0, Align::Middle), ink);
+                let middle = Style::new(Font::Text, 14.0, Align::Middle);
+                if self.recording.get() == Some(i) {
+                    p.outline(key, 6.0, c.accent);
+                    p.text(t("Press the keys…"), key, middle, c.text);
+                } else {
+                    let name = combo.map_or_else(|| t("Not set").to_string(), combo_name);
+                    let ink = if combo.is_some() { c.text } else { c.text2 };
+                    p.text(&name, key, middle, ink);
+                }
+                if let Some((_, note)) = self.note.borrow().as_ref().filter(|n| n.0 == i) {
+                    let card = placed.card;
+                    let under =
+                        Rect::new(card.x + 18.0, card.y + card.h - 20.0, card.w - 36.0, 16.0);
+                    p.text(
+                        note,
+                        under,
+                        Style::new(Font::Text, 11.5, Align::End),
+                        c.caution,
+                    );
+                }
             }
             Row::Info(text) => p.text(text, r, BODY_END, c.text2),
             Row::Later => p.text(t("Not in HeMiDockRs yet"), r, BODY_END, c.text2),
@@ -688,7 +715,58 @@ impl SettingsWindow {
         )
     }
 
+    fn stop_recording(&self) {
+        if self.recording.take().is_some() {
+            keys::OPTIONS.record.store(false, Ordering::Relaxed);
+        }
+    }
+
+    /// A shortcut pressed while recording (modifiers << 16 | key): Esc keeps the old one, Backspace or Delete takes it
+    /// away; a key alone only when it types nothing. The same keys of another action are taken from it.
+    pub fn recorded(&self, code: u32) -> Result<()> {
+        let Some(i) = self.recording.get() else {
+            return Ok(());
+        };
+        let Some(Row::Key(id)) = self.item(i).map(|it| it.row) else {
+            return Ok(());
+        };
+        let (mods, key) = (code >> 16, code & 0xFFFF);
+        self.note.take();
+        match (mods, key) {
+            (0, 0x1B) => self.stop_recording(),
+            (0, 0x08 | 0x2E) => {
+                self.stop_recording();
+                self.change(|s| s.hotkeys = pages::set_shortcut(&s.hotkeys, id, None));
+            }
+            (0, key) if !alone(key) => {
+                let note = t(
+                    "This key alone is used for typing: add Ctrl, Alt, Shift or Win. Alone: F1 … F24, Pause, Scroll Lock, Print Screen, the menu key or media keys.",
+                );
+                *self.note.borrow_mut() = Some((i, note.into()));
+            }
+            combo => {
+                self.stop_recording();
+                let stored = self.settings.borrow().hotkeys.clone();
+                let taken = pages::KEYS
+                    .iter()
+                    .find(|k| k.0 != id && pages::shortcut(&stored, k.0) == Some(combo));
+                if let Some((other, name, ..)) = taken {
+                    let text = t("{0} was removed from “{1}”.")
+                        .replace("{0}", &combo_name(combo))
+                        .replace("{1}", t(name));
+                    *self.note.borrow_mut() = Some((i, text));
+                    let other = *other;
+                    self.change(|s| s.hotkeys = pages::set_shortcut(&s.hotkeys, other, None));
+                }
+                self.change(|s| s.hotkeys = pages::set_shortcut(&s.hotkeys, id, Some(combo)));
+            }
+        }
+        self.redraw()
+    }
+
     fn click(&self, spot: Spot, x: f32) -> Result<()> {
+        let again = self.recording.get().is_some_and(|r| spot == Spot::Row(r));
+        self.stop_recording();
         if !matches!(spot, Spot::Row(_)) || !matches!(self.focus.get(), Focus::Row(_)) {
             self.leave_field();
         }
@@ -723,6 +801,8 @@ impl SettingsWindow {
                     self.set(key, f64::from(u8::from(left)));
                 }
             }
+            // a second click ends the recording
+            Spot::Row(_) if again => {}
             Spot::Clear(i) => {
                 if let Some(Row::Key(id)) = self.item(i).map(|it| it.row) {
                     self.change(|s| s.hotkeys = pages::set_shortcut(&s.hotkeys, id, None));
@@ -779,6 +859,11 @@ impl SettingsWindow {
                     self.dragged.set(Some((i, v)));
                     self.window.capture();
                 }
+            }
+            Row::Key(_) => {
+                self.note.take();
+                self.recording.set(Some(i));
+                keys::OPTIONS.record.store(true, Ordering::Relaxed);
             }
             Row::Text(key) | Row::Time(key) if self.focus.get() != Focus::Row(i) => {
                 let mut field = self.field.borrow_mut();
@@ -838,9 +923,22 @@ impl SettingsWindow {
                 self.redraw()?;
             }
             Event::Close => {
+                self.stop_recording();
                 self.leave_field();
                 self.menu.hide();
                 self.window.hide();
+            }
+            Event::Active(false) if self.recording.get().is_some() => {
+                self.stop_recording();
+                self.redraw()?;
+            }
+            // without the hook of the keys (the taskbar of Windows stays): the keys come to the window, not Win and Alt
+            Event::Key(key, mods) if self.recording.get().is_some() => {
+                let held = if mods.ctrl { keys::CTRL } else { 0 }
+                    | if mods.shift { keys::SHIFT } else { 0 };
+                if !matches!(key.0, 0x10..=0x12) {
+                    self.recorded(held << 16 | u32::from(key.0))?;
+                }
             }
             Event::Active(false) => {
                 if matches!(self.focus.get(), Focus::Row(_)) {
@@ -1051,6 +1149,12 @@ fn key_name(vk: u32) -> String {
         0x70..=0x87 => format!("F{}", vk - 0x6F),
         _ => ui::key_name(vk),
     }
+}
+
+/// Keys that may be a shortcut on their own: they type nothing (F1 … F24, Pause, Scroll Lock, Print Screen, the menu
+/// key, the media and launch keys).
+fn alone(vk: u32) -> bool {
+    matches!(vk, 0x70..=0x87 | 0x13 | 0x91 | 0x2C | 0x5D | 0xA6..=0xB7)
 }
 
 /// "7:5" or "07:05" as "07:05"; None when it is not a time.

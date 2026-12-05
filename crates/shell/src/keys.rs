@@ -19,6 +19,8 @@ pub enum Key {
     Shortcut(usize),
     /// The app at this place of the dock, from 0.
     App(usize),
+    /// Pressed while the settings record a shortcut: modifiers << 16 | key.
+    Recorded(u32),
 }
 
 /// What is taken over; the rest goes on to Windows.
@@ -28,6 +30,8 @@ pub struct Options {
     pub power: AtomicBool,
     pub control: AtomicBool,
     pub apps: AtomicBool,
+    /// The settings record a shortcut: the next key with its modifiers goes there, not to Windows.
+    pub record: AtomicBool,
 }
 
 pub static OPTIONS: Options = Options {
@@ -36,6 +40,7 @@ pub static OPTIONS: Options = Options {
     power: AtomicBool::new(true),
     control: AtomicBool::new(false),
     apps: AtomicBool::new(false),
+    record: AtomicBool::new(false),
 };
 
 /// The actions of the own shortcuts, as the original stores them.
@@ -126,6 +131,8 @@ struct Machine {
     mask: bool,
     /// The key whose press was swallowed: its release goes too.
     swallowed: u16,
+    /// The settings record a shortcut (`OPTIONS.record` when the key came).
+    record: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -194,6 +201,17 @@ impl Machine {
         if lost {
             return a;
         }
+        if down && !is_modifier(vk) && self.record {
+            if held.win {
+                (self.win_down, self.combo, self.mask) = (true, true, true);
+            } else if held.alt {
+                a.mask = true;
+            }
+            self.swallowed = vk;
+            a.swallow = true;
+            a.key = Some(Key::Recorded(code));
+            return a;
+        }
         if self.win_down && down {
             self.combo = true;
             let taken = match vk {
@@ -233,6 +251,7 @@ static MACHINE: Mutex<Machine> = Mutex::new(Machine {
     combo: false,
     mask: false,
     swallowed: 0,
+    record: false,
 });
 static PENDING: Mutex<Vec<Key>> = Mutex::new(vec![]);
 type Notify = Box<dyn Fn() + Send>;
@@ -264,12 +283,10 @@ extern "system" fn hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             alt: k.flags.0 & LLKHF_ALTDOWN.0 != 0 || down(VK_MENU),
         };
         let shortcuts = SHORTCUTS.lock().unwrap_or_else(PoisonError::into_inner);
-        let answer = MACHINE.lock().unwrap_or_else(PoisonError::into_inner).key(
-            k.vkCode as u16,
-            pressed,
-            held,
-            &shortcuts,
-        );
+        let mut machine = MACHINE.lock().unwrap_or_else(PoisonError::into_inner);
+        machine.record = OPTIONS.record.load(Ordering::Relaxed);
+        let answer = machine.key(k.vkCode as u16, pressed, held, &shortcuts);
+        drop(machine);
         drop(shortcuts);
         if answer.mask {
             mask();
@@ -372,6 +389,25 @@ mod tests {
         shift: false,
         alt: false,
     };
+
+    #[test]
+    fn recording_takes_the_next_key() {
+        let mut m = Machine {
+            record: true,
+            ..Machine::default()
+        };
+        let win = Held {
+            win: true,
+            ..Held::default()
+        };
+        assert!(m.key(VK_LWIN.0, true, win, &[]).key.is_none());
+        let a = m.key(0x53, true, win, &[]);
+        m.record = false;
+        assert_eq!(a.key, Some(Key::Recorded(super::WIN << 16 | 0x53)));
+        assert!(a.swallow);
+        // Win let go after it: no Start
+        assert_eq!(m.key(VK_LWIN.0, false, Held::default(), &[]).key, None);
+    }
 
     #[test]
     fn win_alone_and_with_keys() {
