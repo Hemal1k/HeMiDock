@@ -1,3 +1,5 @@
 /target
 /testdata/config
 *.bak
+testdata/Backup/
+testdata/config/last-version.txt

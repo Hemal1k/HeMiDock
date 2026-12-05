@@ -1244,6 +1244,16 @@ impl Start {
         items
     }
 
+    /// The pins and own looks again from the files (after a backup came back).
+    pub fn reload(&self, folder: &std::path::Path) {
+        let read = |name: &str| std::fs::read_to_string(folder.join(name)).unwrap_or_default();
+        let mut m = self.model.borrow_mut();
+        m.pins = config::tray::read(&read("startpins.json")).unwrap_or_default();
+        m.own = model::read_own(&read("startpins-own.json"));
+        drop(m);
+        self.icons.borrow_mut().clear();
+    }
+
     /// The pins of Start with their own names and pictures, for an export.
     pub fn pins_and_own(&self) -> (Vec<String>, HashMap<String, model::Own>) {
         let m = self.model.borrow();

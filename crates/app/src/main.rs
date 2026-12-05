@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod apps;
+mod backup;
 mod calendar;
 mod check;
 mod clock;
@@ -122,7 +123,7 @@ fn runs(mutex: PCWSTR) -> bool {
     }
 }
 
-fn load(folder: &Path) -> (Settings, Vec<Pin>) {
+pub(crate) fn load(folder: &Path) -> (Settings, Vec<Pin>) {
     let read = |name| std::fs::read_to_string(folder.join(name)).unwrap_or_default();
     let settings = Settings::from_json(&read("settings.json")).unwrap_or_default();
     let pins = Pin::read_all(&read("pinned.json")).unwrap_or_default();
@@ -184,6 +185,9 @@ fn start(o: Options) -> Result<ExitCode> {
         Some(folder) => folder.join("gamemode.txt"),
         None => std::env::temp_dir().join("HeMiDockRs-gamemode.txt"),
     };
+    if let Some(f) = &save {
+        backup::after_update(f);
+    }
     let dock = Dock::new(&ui, settings, pins, &folder, save, o.monitor, taskbar)?;
     // busy background programs slowed down during full screen; they get their speed back at the end
     let _game = shell::game_mode::GameMode::start(game_file);

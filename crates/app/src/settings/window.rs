@@ -75,6 +75,8 @@ pub enum FileAction {
     Export,
     Import,
     Reset,
+    /// Back to the newest backup (debug mode).
+    Restore,
 }
 
 type OnFile = Box<dyn Fn(FileAction)>;
@@ -190,14 +192,34 @@ impl SettingsWindow {
                 }
             })
         };
-        let items = vec![
+        let mut items = vec![
             item('\u{E838}', "Open app folder", FileAction::Folder),
             MenuItem::line(),
             item('\u{EDE1}', "Export…", FileAction::Export),
+        ];
+        let newest = self
+            .folder
+            .borrow()
+            .as_deref()
+            .and_then(crate::backup::newest);
+        if self.settings.borrow().debug_mode
+            && let Some(newest) = newest
+        {
+            let text = logic::text::t1("Back to the settings of {0}", crate::backup::when(&newest));
+            let me = me.clone();
+            items.push(MenuItem::new('\u{E777}', text, move || {
+                if let Some(w) = me.upgrade()
+                    && let Some(act) = &*w.on_file.borrow()
+                {
+                    act(FileAction::Restore);
+                }
+            }));
+        }
+        items.extend([
             item('\u{E8B5}', "Import…", FileAction::Import),
             MenuItem::line(),
             item('\u{E72C}', "Reset to defaults", FileAction::Reset),
-        ];
+        ]);
         let (_, h) = self.window.client_size();
         let b = file_button(h);
         let at = self.window.to_screen(b);
