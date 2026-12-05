@@ -420,6 +420,37 @@ impl<'a> Painter<'a> {
         self.text(glyph.encode_utf8(&mut [0; 4]), r, style, c);
     }
 
+    /// The picture filling a rounded rectangle (a circle for a square with half its width), cut to its middle.
+    pub fn picture_round(&self, p: &Pixels, r: Rect, radius: f32) {
+        let size = D2D_SIZE_U {
+            width: p.w,
+            height: p.h,
+        };
+        let scale = (r.w / p.w as f32).max(r.h / p.h as f32);
+        let (x, y) = (
+            r.x + (r.w - p.w as f32 * scale) / 2.0,
+            r.y + (r.h - p.h as f32 * scale) / 2.0,
+        );
+        // SAFETY: the pixels have w × h × 4 bytes and the pitch w × 4.
+        unsafe {
+            let data = Some(p.data.as_ptr().cast());
+            let props = bitmap(D2D1_BITMAP_OPTIONS_NONE);
+            let Ok(b) = self.ctx.CreateBitmap(size, data, p.w * 4, &props) else {
+                return;
+            };
+            let brush_props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
+                extendModeX: D2D1_EXTEND_MODE_CLAMP,
+                extendModeY: D2D1_EXTEND_MODE_CLAMP,
+                interpolationMode: D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+            };
+            if let Ok(brush) = self.ctx.CreateBitmapBrush(&b, Some(&brush_props), None) {
+                brush
+                    .SetTransform(&(Matrix3x2::scale(scale, scale) * Matrix3x2::translation(x, y)));
+                self.ctx.FillRoundedRectangle(&rounded(r, radius), &brush);
+            }
+        }
+    }
+
     pub fn picture(&self, p: &Pixels, r: Rect) {
         let size = D2D_SIZE_U {
             width: p.w,

@@ -374,8 +374,34 @@ fn main_power(s: &Settings) -> Option<&'static str> {
         .or_else(|| items.iter().copied().find(|&p| p != "Lock"))
 }
 
+/// The full name of the account, else the login name.
 fn user_name() -> String {
+    use windows::Win32::Security::Authentication::Identity::{GetUserNameExW, NameDisplay};
+    let mut b = [0u16; 256];
+    let mut size = b.len() as u32;
+    // SAFETY: the buffer passes its length.
+    let ok = unsafe {
+        GetUserNameExW(
+            NameDisplay,
+            Some(windows::core::PWSTR(b.as_mut_ptr())),
+            &mut size,
+        )
+    };
+    if ok && size > 0 {
+        return String::from_utf16_lossy(&b[..size as usize]);
+    }
     std::env::var("USERNAME").unwrap_or_default()
+}
+
+/// The account picture of Windows: its files are in the registry under the SID of the user.
+fn user_picture(px: u32) -> Option<Pixels> {
+    let sid = system::account::sid()?;
+    let key = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture\Users\{sid}");
+    ["Image192", "Image208", "Image240", "Image96", "Image448"]
+        .iter()
+        .filter_map(|v| system::account::machine_text(&key, v))
+        .find(|p| std::path::Path::new(p).is_file())
+        .and_then(|p| shell_photo(&p, px).ok())
 }
 
 /// Loads the apps on a thread of its own, the window learns it by its waker.
@@ -399,6 +425,8 @@ pub struct Start {
     icons: RefCell<HashMap<String, Option<Rc<Pixels>>>>,
     /// The letter index is shown instead of the list.
     letters: Cell<bool>,
+    /// The name and picture of the account, read once.
+    user: RefCell<Option<(String, Option<Rc<Pixels>>)>>,
 }
 
 impl Start {
@@ -439,6 +467,7 @@ impl Start {
             selected: Cell::default(),
             icons: RefCell::default(),
             letters: Cell::default(),
+            user: RefCell::default(),
         });
         *start.me.borrow_mut() = Rc::downgrade(&start);
         let weak: Weak<Start> = Rc::downgrade(&start);
@@ -625,10 +654,20 @@ impl Start {
         if let Some(r) = f.user {
             lit(Spot::User, r, None);
             let circle = Rect::new(r.x + 8.0, r.y + 8.0, 40.0, 40.0);
-            p.fill(circle, 20.0, c.control);
-            p.glyph('\u{E77B}', circle, 18.0, c.text);
-            let name = Rect::new(circle.x + 51.0, r.y, r.w - 67.0, r.h);
-            p.text(&user_name(), name, USER_STYLE, c.text);
+            let mut user = self.user.borrow_mut();
+            let (name, picture) = user.get_or_insert_with(|| {
+                let px = (40.0 * p.scale).round() as u32;
+                (user_name(), user_picture(px.max(96)).map(Rc::new))
+            });
+            match picture {
+                Some(picture) => p.picture_round(picture, circle, 20.0),
+                None => {
+                    p.fill(circle, 20.0, c.control);
+                    p.glyph('\u{E77B}', circle, 18.0, c.text);
+                }
+            }
+            let at = Rect::new(circle.x + 51.0, r.y, r.w - 67.0, r.h);
+            p.text(name, at, USER_STYLE, c.text);
         }
         for line in &f.lines {
             p.fill(*line, 0.0, c.divider);

@@ -1,6 +1,7 @@
 //! The state of the PC for the status icons.
 
 pub mod access;
+pub mod account;
 pub mod keyboard;
 pub mod locale;
 mod network;

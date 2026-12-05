@@ -4,7 +4,7 @@ use crate::Pixels;
 use windows::Win32::Foundation::SIZE;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::Shell::{
-    IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY,
+    IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetIconInfo, HICON, ICONINFO};
 use windows::core::{HSTRING, Result};
@@ -20,6 +20,24 @@ pub fn shell_icon(path: &str, size: u32) -> Result<Pixels> {
         let pixels = read(bitmap);
         let _ = DeleteObject(bitmap.into());
         Ok(pixels?.scaled(size))
+    }
+}
+
+/// A photo (an account picture, …) as a picture without transparency, about `size` pixels wide.
+pub fn shell_photo(path: &str, size: u32) -> Result<Pixels> {
+    let ask = size as i32;
+    // SAFETY: COM calls on live objects; the bitmap is deleted after its pixels are read.
+    unsafe {
+        let item: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(path), None)?;
+        let bitmap = item.GetImage(SIZE { cx: ask, cy: ask }, SIIGBF_RESIZETOFIT)?;
+        let pixels = read(bitmap);
+        let _ = DeleteObject(bitmap.into());
+        let mut pixels = pixels?;
+        // a photo has no alpha: Windows leaves it 0
+        for a in pixels.data.iter_mut().skip(3).step_by(4) {
+            *a = 255;
+        }
+        Ok(pixels)
     }
 }
 

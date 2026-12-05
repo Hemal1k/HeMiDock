@@ -13,7 +13,7 @@ mod tooltip;
 mod window;
 
 pub use gfx::{Align, Font, Gfx, Painter, Pixels, Style};
-pub use icons::{icon_pixels, shell_icon};
+pub use icons::{icon_pixels, shell_icon, shell_photo};
 pub use layer::Layer;
 pub use menu::{Menu, MenuItem};
 pub use text_field::{TextField, copy as copy_text};
