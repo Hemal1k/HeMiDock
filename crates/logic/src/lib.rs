@@ -1,3 +1,8 @@
 //! What the dock knows without asking Windows.
 
+pub mod convert;
+pub mod date;
+pub mod ics;
+pub mod number;
+pub mod search;
 pub mod text;
