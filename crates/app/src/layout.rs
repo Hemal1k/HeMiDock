@@ -23,7 +23,7 @@ impl Sizes {
         let icon = (s.icon_size.clamp(24.0, 96.0) * s.icon_scale / 100.0).round() as f32;
         let slot = icon.max(s.icon_size as f32) + 10.0;
         // a full dock has only the highlight
-        let wanted = if s.hover_effect == 1 || s.dock_full != 0 {
+        let wanted = if s.hover_effect == 1 || (s.dock_full != 0 && !vertical(s)) {
             1.0
         } else {
             s.magnification as f32
@@ -40,6 +40,7 @@ impl Sizes {
         }
     }
 
+    /// Across the dock: its height, the width of a side dock without wider parts.
     pub fn height(&self) -> f32 {
         self.slot + 6.0
     }
@@ -53,6 +54,16 @@ impl Sizes {
         let near = ((d * std::f32::consts::PI).cos() + 1.0) / 2.0;
         1.0 + (self.magnification - 1.0) * near
     }
+}
+
+/// At the left or the right edge: the parts one under another.
+pub fn vertical(s: &Settings) -> bool {
+    matches!(s.dock_position, 1 | 2)
+}
+
+/// The rect with its two axes swapped: along a side dock as along a dock at the bottom.
+pub fn flip(r: Rect) -> Rect {
+    Rect::new(r.y, r.x, r.h, r.w)
 }
 
 /// The buttons after Start, in the default order of HeMiDock.
@@ -98,6 +109,38 @@ pub struct Places {
     pub width: f32,
     /// The parts shown, in their order, with the place each takes (for moving them in edit mode).
     pub parts: Vec<(&'static str, Rect)>,
+    /// The parts one under another (a side dock): `width` is then its length.
+    pub vertical: bool,
+    /// Across the dock, with its edges: its height, or the width of a side dock.
+    pub thickness: f32,
+}
+
+impl Places {
+    /// The size of the window in points: along and across, or across and along for a side dock.
+    pub fn size(&self) -> (f32, f32) {
+        if self.vertical {
+            (self.thickness, self.width)
+        } else {
+            (self.width, self.thickness)
+        }
+    }
+
+    /// Where `r` is along the dock: its middle.
+    pub fn middle(&self, r: Rect) -> f32 {
+        if self.vertical {
+            r.y + r.h / 2.0
+        } else {
+            r.x + r.w / 2.0
+        }
+    }
+
+    /// The rects as along a dock at the bottom (for the moving of pins and parts).
+    pub fn lying(&self, rects: &[Rect]) -> Vec<Rect> {
+        rects
+            .iter()
+            .map(|r| if self.vertical { flip(*r) } else { *r })
+            .collect()
+    }
 }
 
 /// What is in the dock.
@@ -107,8 +150,11 @@ pub struct Content<'a> {
     pub apps: &'a [f32],
     pub tray: usize,
     pub arrow: bool,
-    /// The width of the status icons, 0 without any.
+    /// The length of the status icons along the dock (their width, their height one under another in a side dock),
+    /// 0 without any.
     pub status: f32,
+    /// The width of the status icons one under another (a side dock).
+    pub status_thick: f32,
     /// The width of the keyboard language, 0 without it.
     pub lang: f32,
     /// The width of the clock.
@@ -208,7 +254,60 @@ const RIGHT_PARTS: [&str; 10] = [
 ];
 
 pub fn places(s: &Settings, sizes: &Sizes, content: Content<'_>) -> Places {
-    let full = s.dock_full != 0 && content.screen > 0.0;
+    let mut p = along(s, sizes, content);
+    p.thickness = sizes.height();
+    if vertical(s) {
+        stand(&mut p, sizes, content);
+    }
+    p
+}
+
+/// A side dock: the places along it turned to go down, every part in the middle across it; it is as wide as its
+/// widest part (the clock).
+fn stand(p: &mut Places, sizes: &Sizes, content: Content<'_>) {
+    let mut thick = sizes.slot;
+    if p.clock.is_some() {
+        thick = thick.max(content.clock);
+    }
+    if p.status.is_some() {
+        thick = thick.max(content.status_thick);
+    }
+    if p.lang.is_some() {
+        thick = thick.max(content.lang);
+    }
+    let shift = (thick - sizes.slot) / 2.0;
+    let turn = |r: Rect| {
+        let f = flip(r);
+        Rect {
+            x: f.x + shift,
+            ..f
+        }
+    };
+    // in the middle across, `w` wide, from `r` along
+    let middle = |r: Rect, w: f32, len: f32| Rect::new(3.0 + (thick - w) / 2.0, r.x, w, len);
+    p.start = p.start.map(turn);
+    for b in &mut p.buttons {
+        b.1 = turn(b.1);
+    }
+    p.start_line = p.start_line.map(turn);
+    for r in p.apps.iter_mut().chain(&mut p.tray) {
+        *r = turn(*r);
+    }
+    p.arrow = p.arrow.map(turn);
+    p.status = p.status.map(|r| middle(r, content.status_thick, r.w));
+    p.lang = p.lang.map(|r| middle(r, content.lang, r.w));
+    p.clock = p.clock.map(|r| middle(r, content.clock, r.w));
+    p.desktop = p.desktop.map(turn);
+    for part in &mut p.parts {
+        part.1 = turn(part.1);
+    }
+    p.vertical = true;
+    p.thickness = thick + 6.0;
+}
+
+/// The places along a dock at the bottom; for a side dock with the lengths of its parts one under another.
+fn along(s: &Settings, sizes: &Sizes, content: Content<'_>) -> Places {
+    let full = s.dock_full != 0 && content.screen > 0.0 && !vertical(s);
     let ids = order(&s.dock_order);
     let mut p = Places::default();
     if full {
@@ -262,8 +361,16 @@ fn lay(
         status,
         lang,
         clock,
-        screen: _,
+        ..
     } = content;
+    // one under another: the clock as long as an icon, the language as a tray icon
+    let side = vertical(s);
+    let clock = if side { sizes.slot } else { clock };
+    let lang = if side && lang > 0.0 {
+        sizes.tray_icon + 12.0
+    } else {
+        lang
+    };
     // between the parts of the row
     const GAP: f32 = 2.0;
     // before the notification area: a line with 28 on each side, the place stays without the line
@@ -401,7 +508,7 @@ mod tests {
             status: 50.0,
             lang: 30.0,
             clock: 60.0,
-            screen: 0.0,
+            ..Default::default()
         };
         let p = places(&s, &z, content);
         let mut all = vec![p.start.unwrap()];
@@ -487,5 +594,38 @@ mod tests {
         assert!((p.width - 3.0 - 600.0).abs() <= 0.5);
         // the free room comes after the apps
         assert!(p.tray[0].x - (p.apps[1].x + p.apps[1].w) > 200.0);
+    }
+
+    #[test]
+    fn side_dock_one_under_another() {
+        let s = Settings {
+            dock_position: 1,
+            dock_full: 1,
+            ..Default::default()
+        };
+        let z = Sizes::new(&s);
+        let content = Content {
+            apps: &[z.slot; 2],
+            tray: 2,
+            status: 80.0,
+            status_thick: 40.0,
+            clock: 70.0,
+            screen: 1000.0,
+            ..Default::default()
+        };
+        let p = places(&s, &z, content);
+        assert!(p.vertical);
+        // as wide as the clock, not over the whole screen
+        assert_eq!(p.thickness, 70.0 + 6.0);
+        assert!(p.width < 1000.0);
+        let (a, b) = (p.apps[0], p.apps[1]);
+        assert_eq!(a.x, b.x);
+        assert_eq!(b.y - a.y, z.slot + z.spacing);
+        assert_eq!(a.x + a.w / 2.0, 3.0 + 35.0);
+        let (st, clock) = (p.status.unwrap(), p.clock.unwrap());
+        assert_eq!((st.w, st.h), (40.0, 80.0));
+        assert!(st.y > p.tray[1].y && clock.y > st.y);
+        assert_eq!(clock.x, 3.0);
+        assert!(p.tray[0].y < p.tray[1].y);
     }
 }

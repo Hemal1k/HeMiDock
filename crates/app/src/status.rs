@@ -149,10 +149,64 @@ impl Signs {
         all
     }
 
+    /// How tall a sign is when they stand one under another.
+    fn height_of(&self, sign: &Sign, w: f32) -> f32 {
+        match sign {
+            Sign::Battery(_) => ((self.size + 1.0) * 0.72).round(),
+            Sign::Number(_) => 14.0,
+            _ => w,
+        }
+    }
+
+    /// One under another (a side dock): where each one begins down, its height and its width.
+    fn column(&self, gfx: &Gfx) -> Vec<(f32, f32, f32)> {
+        let mut y = PAD;
+        let mut all = vec![];
+        for (i, sign) in self.all.iter().enumerate() {
+            if i > 0 {
+                y += if matches!(sign, Sign::Number(_)) {
+                    NEAR
+                } else {
+                    GAP
+                };
+            }
+            let w = self.width_of(sign, gfx);
+            let h = self.height_of(sign, w);
+            all.push((y, h, w));
+            y += h;
+        }
+        all
+    }
+
+    /// One under another: their height, 0 = nothing to show.
+    pub fn height(&self, gfx: &Gfx) -> f32 {
+        let end = self.column(gfx).last().map(|(y, h, _)| y + h);
+        end.map_or(0.0, |end| end + PAD)
+    }
+
+    /// One under another: the width of the widest one with room on its sides.
+    pub fn thick(&self, gfx: &Gfx) -> f32 {
+        let widest = self.column(gfx).iter().map(|c| c.2).fold(0.0, f32::max);
+        widest + 2.0 * PAD
+    }
+
+    /// Side by side, or one under another in a rect taller than wide.
     pub fn paint(&self, p: &Painter, gfx: &Gfx, r: Rect, c: &Palette) {
-        let middle = r.y + r.h / 2.0;
-        for (sign, (x, w)) in self.all.iter().zip(self.places(gfx)) {
-            let x = r.x + x;
+        let standing = r.h > r.w;
+        let spots: Vec<(f32, f32, f32)> = if standing {
+            let column = self.column(gfx);
+            column
+                .into_iter()
+                .map(|(y, h, w)| (r.x + (r.w - w) / 2.0, r.y + y + h / 2.0, w))
+                .collect()
+        } else {
+            let places = self.places(gfx);
+            places
+                .into_iter()
+                .map(|(x, w)| (r.x + x, r.y + r.h / 2.0, w))
+                .collect()
+        };
+        for (sign, (x, middle, w)) in self.all.iter().zip(spots) {
             let square = Rect::new(x, middle - w / 2.0, w, w);
             match sign {
                 Sign::Glyph { glyph, tone, .. } => {
@@ -164,7 +218,8 @@ impl Signs {
                     p.glyph(*glyph, square, w, color);
                 }
                 Sign::Number(text) => {
-                    p.text(text, Rect::new(x, r.y, w + 1.0, r.h), NUMBER, c.text);
+                    let line = Rect::new(x, middle - 10.0, w + 1.0, 20.0);
+                    p.text(text, line, NUMBER, c.text);
                 }
                 Sign::Both(wifi) => {
                     let s = self.size;

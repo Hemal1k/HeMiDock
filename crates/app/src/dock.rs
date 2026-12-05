@@ -149,10 +149,17 @@ impl Look {
         gfx: &Gfx,
         tray: usize,
         arrow: bool,
-        status: f32,
+        signs: &Signs,
         lang: f32,
         screen: f32,
     ) -> Places {
+        // one under another at a side edge
+        let side = crate::layout::vertical(&self.settings);
+        let (status, status_thick) = if side {
+            (signs.height(gfx), signs.thick(gfx))
+        } else {
+            (signs.width(gfx), 0.0)
+        };
         let time = self.time.borrow();
         let [a, b] = self.clock_styles();
         let clock =
@@ -172,6 +179,7 @@ impl Look {
             lang,
             clock,
             screen,
+            status_thick,
         };
         places(&self.settings, &self.sizes, content)
     }
@@ -185,14 +193,19 @@ impl Look {
         crate::own_picture::start_icon(p, s.start_icon_look, own, slot, size, mono);
     }
 
-    /// An icon, or a gap between icons, in a place of this width.
-    fn app(&self, p: &Painter, i: usize, width: f32, c: &Palette) {
+    /// An icon, or a gap between icons, in a place of this size.
+    fn app(&self, p: &Painter, i: usize, width: f32, height: f32, c: &Palette) {
         let (slot, size) = (self.sizes.slot, self.sizes.icon);
-        let place = Rect::new(0.0, 0.0, width, slot);
+        let place = Rect::new(0.0, 0.0, width, height);
         let e = &self.entries[i];
         if e.kind == Kind::Line {
-            let h = slot * 0.6;
-            let r = Rect::new((width - 1.0) / 2.0, (slot - h) / 2.0, 1.0, h);
+            let long = slot * 0.6;
+            // across the dock: lying in a side dock
+            let r = if height < width {
+                Rect::new((width - long) / 2.0, (height - 1.0) / 2.0, long, 1.0)
+            } else {
+                Rect::new((width - 1.0) / 2.0, (height - long) / 2.0, 1.0, long)
+            };
             p.fill(r, 0.0, c.divider);
         }
         if e.kind != Kind::App {
@@ -231,20 +244,24 @@ impl Look {
     ) {
         for (r, e) in places.apps.iter().zip(&self.entries) {
             let mark = |w: f32, color| {
-                // at the edge of the screen: under the icon, over it at the top
-                let y = if self.settings.dock_position == 3 {
-                    r.y + 1.0
-                } else {
-                    r.y + r.h - 4.0
+                // at the edge of the screen: under the icon, over it at the top, beside it at a side
+                let place = match self.settings.dock_position {
+                    1 => Rect::new(r.x + 1.0, r.y + (r.h - w) / 2.0, 3.0, w),
+                    2 => Rect::new(r.x + r.w - 4.0, r.y + (r.h - w) / 2.0, 3.0, w),
+                    3 => Rect::new(r.x + (r.w - w) / 2.0, r.y + 1.0, w, 3.0),
+                    _ => Rect::new(r.x + (r.w - w) / 2.0, r.y + r.h - 4.0, w, 3.0),
                 };
-                let place = Rect::new(r.x + (r.w - w) / 2.0, y, w, 3.0);
                 p.fill(place, 1.5, color);
                 place
             };
             let runs = !e.windows.is_empty() || starting.contains_key(e.key());
             if let Some(progress) = e.progress() {
                 let mut done = mark(self.sizes.icon, c.text3);
-                done.w *= progress;
+                if done.h > done.w {
+                    done.h *= progress;
+                } else {
+                    done.w *= progress;
+                }
                 p.fill(done, 1.5, c.accent);
             } else if !self.settings.show_running_indicator || !runs {
             } else if e.flashing() {
@@ -288,7 +305,11 @@ impl Look {
 
     /// The strip of Show desktop: a line of 2 × 18 in its middle.
     fn desktop(&self, p: &Painter, r: Rect, c: &Palette) {
-        let line = Rect::new(r.x + (r.w - 2.0) / 2.0, r.y + (r.h - 18.0) / 2.0, 2.0, 18.0);
+        let line = if r.w > r.h {
+            Rect::new(r.x + (r.w - 18.0) / 2.0, r.y + (r.h - 2.0) / 2.0, 18.0, 2.0)
+        } else {
+            Rect::new(r.x + (r.w - 2.0) / 2.0, r.y + (r.h - 18.0) / 2.0, 2.0, 18.0)
+        };
         p.fill(line, 0.0, c.divider);
     }
 
@@ -338,7 +359,7 @@ impl Look {
         }
         self.attention(p, places);
         for (i, r) in places.apps.iter().enumerate() {
-            p.at(r.x, r.y, |p| self.app(p, i, r.w, c));
+            p.at(r.x, r.y, |p| self.app(p, i, r.w, r.h, c));
         }
         self.marks(p, places, &HashMap::new(), c);
         if let Some(r) = places.status {
@@ -716,7 +737,7 @@ impl Dock {
         };
         let (ui, look) = (self.window.ui(), self.look());
         let (layer, r) = (&l.apps[i], l.places.apps[i]);
-        layer.draw(ui, |p| look.app(p, i, r.w, &ui.palette()))
+        layer.draw(ui, |p| look.app(p, i, r.w, r.h, &ui.palette()))
     }
 
     /// A setting changed here (a shortcut): the dock takes it at once; written only into the test copy.
@@ -1041,10 +1062,11 @@ impl Dock {
         let (ui, items, hot) = (self.window.ui(), self.items(), self.hot.get());
         let (colors, size) = (ui.palette(), self.look().sizes.tray_icon);
         // the arrow points to where the hidden icons open: down from a dock at the top
-        let arrow = if self.look().settings.dock_position == 3 {
-            '\u{E70D}'
-        } else {
-            '\u{E70E}'
+        let arrow = match self.look().settings.dock_position {
+            1 => '\u{E76C}',
+            2 => '\u{E76B}',
+            3 => '\u{E70D}',
+            _ => '\u{E70E}',
         };
         l.tray.draw(ui, |p| {
             for (i, (r, item)) in l.places.tray.iter().zip(&items.pinned).enumerate() {
@@ -1083,13 +1105,15 @@ impl Dock {
             ui.gfx(),
             items.pinned.len(),
             !items.hidden.is_empty(),
-            self.signs.borrow().width(ui.gfx()),
+            &self.signs.borrow(),
             self.language_width(),
             (screen.right - screen.left) as f32 / scale,
         );
         let px = |points: f32| (points * scale).round() as i32;
-        let (w, h) = (px(places.width), px(look.sizes.height()));
-        let full = look.settings.dock_full != 0;
+        let (pw, ph) = places.size();
+        let (w, h) = (px(pw), px(ph));
+        let side = places.vertical;
+        let full = look.settings.dock_full != 0 && !side;
         let gap = if full {
             0
         } else {
@@ -1103,15 +1127,16 @@ impl Dock {
             _ => 2,
         };
         self.window.set_frame(round, look.settings.dock_outline);
-        // at the bottom or at the top (the side edges are not in HeMiDockRs yet)
-        let top = look.settings.dock_position == 3;
-        let edge = if top { Edge::Top } else { Edge::Bottom };
+        let position = look.settings.dock_position;
+        let top = position == 3;
+        let edge = Edge::from_setting(position);
         let auto_hide = look.settings.auto_hide;
         let area = if auto_hide {
             self.bar.release();
             screen
         } else {
-            self.bar.reserve(h + gap, edge, screen)
+            self.bar
+                .reserve(if side { w } else { h } + gap, edge, screen)
         };
         if auto_hide {
             self.window.timer(AUTO_HIDE, AUTO_HIDE_MS);
@@ -1120,7 +1145,16 @@ impl Dock {
             self.away_hidden.set(false);
         }
         // full width: from edge to edge of the monitor, at its very edge (the area of an AppBar can be a few pixels smaller)
+        // a side dock: in the middle of its edge, at most as long as the screen
+        let h = if side {
+            h.min(area.bottom - area.top)
+        } else {
+            h
+        };
+        let middle = area.top + (area.bottom - area.top - h) / 2;
         let (left, y) = match (full, top) {
+            _ if position == 1 => (area.left + gap, middle),
+            _ if position == 2 => (area.right - gap - w, middle),
             (true, false) => (screen.left, screen.bottom - h),
             (true, true) => (screen.left, screen.top),
             (false, false) => (
@@ -1145,7 +1179,7 @@ impl Dock {
         };
         let highlight = add(slot)?;
         highlight.draw(ui, |p| p.fill(slot, 6.0, ui.palette().hover))?;
-        let whole = Rect::new(0.0, 0.0, places.width, look.sizes.height());
+        let whole = Rect::new(0.0, 0.0, pw, ph);
         let attention = add(whole)?;
         if ui.speed() > 0.0 {
             motion::pulse(&attention.visual()?)?;
@@ -1173,7 +1207,7 @@ impl Dock {
         }
         let apps: Vec<Layer> = places.apps.iter().map(|r| add(*r)).collect::<Result<_>>()?;
         for (i, (l, r)) in apps.iter().zip(&places.apps).enumerate() {
-            l.draw(ui, |p| look.app(p, i, r.w, &ui.palette()))?;
+            l.draw(ui, |p| look.app(p, i, r.w, r.h, &ui.palette()))?;
         }
         let marks = add(whole)?;
         if ui.speed() > 0.0 {
@@ -1181,14 +1215,14 @@ impl Dock {
                 motion::soften_scale(&l.visual()?, 100.0 * ui.speed())?;
             }
         }
-        let line = add(Rect::new(0.0, 0.0, 2.0, look.sizes.slot))?;
-        line.draw(ui, |p| {
-            p.fill(
-                Rect::new(0.0, 0.0, 2.0, look.sizes.slot),
-                1.0,
-                ui.palette().accent,
-            )
-        })?;
+        // where a moved pin or part goes: across the dock
+        let mark = if side {
+            Rect::new(0.0, 0.0, look.sizes.slot, 2.0)
+        } else {
+            Rect::new(0.0, 0.0, 2.0, look.sizes.slot)
+        };
+        let line = add(mark)?;
+        line.draw(ui, |p| p.fill(mark, 1.0, ui.palette().accent))?;
         line.visual()?.SetOpacity(0.0)?;
         let tray = add(whole)?;
         let status = places.status.map(add).transpose()?;
@@ -1305,8 +1339,8 @@ impl Dock {
         // the magnification starts over an icon and stays until the mouse leaves the dock
         let wave = at.is_some() && (icon.is_some() || self.magnifying.get());
         self.magnifying.set(wave);
-        let x = at.filter(|_| wave).map(|(x, _)| x);
-        let zoom = |r: &Rect| x.map_or(1.0, |x| look.sizes.magnified(x - r.x - r.w / 2.0));
+        let x = at.filter(|_| wave).map(|(x, y)| self.along(x, y));
+        let zoom = |r: &Rect| x.map_or(1.0, |x| look.sizes.magnified(x - l.places.middle(*r)));
         for (r, app) in l.places.apps.iter().zip(&l.apps) {
             app.set_scale(zoom(r))?;
         }
@@ -1347,7 +1381,11 @@ impl Dock {
         {
             icon.mouse(MouseEvent::Enter, cursor());
             let mut at = self.above(0.0);
-            at.x = (place.left + place.right) / 2;
+            if crate::layout::vertical(&self.look().settings) {
+                at.y = (place.top + place.bottom) / 2;
+            } else {
+                at.x = (place.left + place.right) / 2;
+            }
             self.tip.show(&icon.title, at);
         }
         if new == Some(Part::Extra(Extra::Bin))
@@ -1359,19 +1397,19 @@ impl Dock {
                 n if n > 0 => format!("{} ({n})", t("Recycle Bin")),
                 _ => t("Recycle Bin").to_string(),
             };
-            self.tip.show(&text, self.above(r.x + r.w / 2.0));
+            self.tip.show(&text, self.above(self.mid(r)));
         }
         if new == Some(Part::Lang)
             && let Some(r) = self.layers().and_then(|l| l.places.lang)
             && let Some(lang) = &*self.language.borrow()
         {
-            self.tip.show(&lang.name, self.above(r.x + r.w / 2.0));
+            self.tip.show(&lang.name, self.above(self.mid(r)));
         }
         if new == Some(Part::Status)
             && let Some(r) = self.layers().and_then(|l| l.places.status)
         {
             let text = status::explain(&self.watch.last());
-            self.tip.show(&text, self.above(r.x + r.w / 2.0));
+            self.tip.show(&text, self.above(self.mid(r)));
         }
         if let Some(Part::App(i)) = new
             && let Some(l) = self.layers()
@@ -1386,7 +1424,7 @@ impl Dock {
                     0 | 1 => e.name.clone(),
                     n => format!("{} ({n})", e.name),
                 };
-                self.tip.show(&text, self.above(r.x + r.w / 2.0));
+                self.tip.show(&text, self.above(self.mid(r)));
             }
         }
     }
@@ -1398,7 +1436,7 @@ impl Dock {
         self.tip.hide();
         self.window.stop_timer(HIDE);
         let r = l.places.apps[i];
-        let at = self.above(r.x + r.w / 2.0);
+        let at = self.above(self.mid(r));
         self.preview
             .show(&look.entries[i], look.icons[i].clone(), at)
     }
@@ -1449,18 +1487,33 @@ impl Dock {
                 self.start_app(i, true)
             }
             (Button::Left, Some(p)) => self.click(p),
-            (Button::Right, _) => self.open_menu(part, x),
+            (Button::Right, _) => self.open_menu(part, self.along(x, y)),
             (Button::Middle, Some(Part::App(i))) => self.start_app(i, true),
             _ => Ok(()),
         }
     }
 
     /// The point of the screen above the dock, over `x` in it.
-    /// The point a popup of the dock opens from, over `x` of the dock on its inner side; the popups learn that side.
+    /// Along the dock: down a side dock, else across the screen.
+    fn along(&self, x: f32, y: f32) -> f32 {
+        if crate::layout::vertical(&self.look().settings) {
+            y
+        } else {
+            x
+        }
+    }
+
+    /// The middle of the part at `r` along the dock.
+    fn mid(&self, r: Rect) -> f32 {
+        self.layers()
+            .map_or(r.x + r.w / 2.0, |l| l.places.middle(r))
+    }
+
+    /// The point a popup of the dock opens from, at `x` along the dock on its inner side; the popups learn that side.
     fn above(&self, x: f32) -> POINT {
         let (b, scale) = (self.window.bounds(), self.window.scale());
-        let top = self.look().settings.dock_position == 3;
-        let side = if top { Side::Below } else { Side::Above };
+        let position = self.look().settings.dock_position;
+        let side = Side::of_edge(position);
         self.menu.set_side(side);
         self.tip.set_side(side);
         self.preview.set_side(side);
@@ -1471,9 +1524,24 @@ impl Dock {
             t.overflow.set_side(side);
         }
         let away = (8.0 * scale) as i32;
-        POINT {
-            x: b.left + (x * scale) as i32,
-            y: if top { b.bottom + away } else { b.top - away },
+        let along = (x * scale) as i32;
+        match side {
+            Side::Above => POINT {
+                x: b.left + along,
+                y: b.top - away,
+            },
+            Side::Below => POINT {
+                x: b.left + along,
+                y: b.bottom + away,
+            },
+            Side::Right => POINT {
+                x: b.right + away,
+                y: b.top + along,
+            },
+            Side::Left => POINT {
+                x: b.left - away,
+                y: b.top + along,
+            },
         }
     }
 
@@ -1487,12 +1555,12 @@ impl Dock {
         match part {
             Part::Arrow => self.tray().map_or(Ok(()), |t| {
                 let size = self.look().sizes.tray_icon;
-                let at = self.above(r.x + r.w / 2.0);
+                let at = self.above(self.mid(r));
                 t.overflow.toggle(self.items().hidden.clone(), size, at)
             }),
             Part::Clock => {
                 self.calendar
-                    .toggle(self.above(r.x + r.w / 2.0), &self.look().settings)?;
+                    .toggle(self.above(self.mid(r)), &self.look().settings)?;
                 if self.calendar.shown() {
                     self.mark_seen()?;
                 }
@@ -1500,10 +1568,10 @@ impl Dock {
             }
             Part::Status => self
                 .control
-                .toggle(self.above(r.x + r.w / 2.0), &self.look().settings),
+                .toggle(self.above(self.mid(r)), &self.look().settings),
             Part::Lang => self
                 .menu
-                .open(self.language_menu(), self.above(r.x + r.w / 2.0)),
+                .open(self.language_menu(), self.above(self.mid(r))),
             Part::Extra(Extra::Search) => {
                 self.start.toggle(self.start_point(), &self.look().settings)
             }
@@ -1528,8 +1596,7 @@ impl Dock {
             }
             Part::Start => {
                 let look = self.look();
-                self.start
-                    .toggle(self.above(r.x + r.w / 2.0), &look.settings)
+                self.start.toggle(self.above(self.mid(r)), &look.settings)
             }
             Part::App(i) => {
                 let look = self.look();
@@ -1542,7 +1609,7 @@ impl Dock {
                     _ if look.settings.show_previews => self.show_preview(i),
                     all => {
                         let items = all.iter().map(|w| window_item(&look.entries[i], w));
-                        self.menu.open(items.collect(), self.above(r.x + r.w / 2.0))
+                        self.menu.open(items.collect(), self.above(self.mid(r)))
                     }
                 }
             }
@@ -1873,7 +1940,7 @@ impl Dock {
     /// Over the Start button, or at the start of the dock without it.
     fn start_point(&self) -> POINT {
         let r = self.layers().and_then(|l| l.places.start);
-        self.above(r.map_or(0.0, |r| r.x + r.w / 2.0))
+        self.above(r.map_or(0.0, |r| self.mid(r)))
     }
 
     fn pressed_key(&self, key: Key) -> Result<()> {
@@ -1886,7 +1953,7 @@ impl Dock {
             Key::Recorded(code) => self.settings_window.recorded(code),
             Key::Control => {
                 let r = self.layers().and_then(|l| l.places.status);
-                let at = self.above(r.map_or(0.0, |r| r.x + r.w / 2.0));
+                let at = self.above(r.map_or(0.0, |r| self.mid(r)));
                 self.control.toggle(at, &self.look().settings)
             }
             Key::App(n) => {
@@ -1929,7 +1996,7 @@ impl Dock {
             "control" => self.pressed_key(Key::Control),
             "calendar" => {
                 let r = self.layers().and_then(|l| l.places.clock);
-                let at = self.above(r.map_or(0.0, |r| r.x + r.w / 2.0));
+                let at = self.above(r.map_or(0.0, |r| self.mid(r)));
                 self.calendar.toggle(at, &self.look().settings)?;
                 if self.calendar.shown() {
                     self.mark_seen()?;
@@ -2143,18 +2210,39 @@ impl Dock {
             self.window.stop_timer(PREVIEW);
             self.point(None)?;
         }
+        let (p, side) = (&l.places, l.places.vertical);
+        let put = |along: f32, across: f32| {
+            if side {
+                l.line.place(across, along)
+            } else {
+                l.line.place(along, across)
+            }
+        };
         if let Some(part) = d.part {
-            let (_, at) = crate::layout::part_place(&l.places.parts, part, x);
-            l.line.place(at - 1.0, 3.0)?;
+            let parts: Vec<(&'static str, Rect)> = p
+                .parts
+                .iter()
+                .map(|(id, r)| (*id, p.lying(&[*r])[0]))
+                .collect();
+            let (_, at) = crate::layout::part_place(&parts, part, x);
+            let across = p.lying(&[p.parts[0].1])[0].y;
+            put(at - 1.0, across)?;
             l.line.visual()?.SetOpacity(1.0)?;
             return Ok(true);
         }
-        let (look, r) = (self.look(), l.places.apps[d.entry]);
-        let ends = (0.0, l.places.width - r.w);
-        l.apps[d.entry].place((x - r.w / 2.0).clamp(ends.0, ends.1), r.y)?;
-        let place = apps::drop_place(&look.entries, &l.places.apps, d.pin, x);
+        let look = self.look();
+        let lying = p.lying(&p.apps);
+        let r = lying[d.entry];
+        let ends = (0.0, p.width - r.w);
+        let along = (x - r.w / 2.0).clamp(ends.0, ends.1);
+        if side {
+            l.apps[d.entry].place(r.y, along)?;
+        } else {
+            l.apps[d.entry].place(along, r.y)?;
+        }
+        let place = apps::drop_place(&look.entries, &lying, d.pin, x);
         if let Some((_, at)) = place {
-            l.line.place(at - 1.0, r.y)?;
+            put(at - 1.0, r.y)?;
         }
         l.line
             .visual()?
@@ -2173,9 +2261,15 @@ impl Dock {
         }
         self.pressed.set(None);
         if let Some(part) = d.part {
-            let parts = self
+            let parts: Vec<(&'static str, Rect)> = self
                 .layers()
-                .map(|l| l.places.parts.clone())
+                .map(|l| {
+                    let p = &l.places;
+                    p.parts
+                        .iter()
+                        .map(|(id, r)| (*id, p.lying(&[*r])[0]))
+                        .collect()
+                })
                 .unwrap_or_default();
             let (before, _) = crate::layout::part_place(&parts, part, x);
             // the order is stored for all docks
@@ -2185,9 +2279,10 @@ impl Dock {
             return Ok(true);
         }
         let (look, l) = (self.look(), self.layers());
-        let place = l
-            .as_ref()
-            .and_then(|l| apps::drop_place(&look.entries, &l.places.apps, d.pin, x));
+        let place = l.as_ref().and_then(|l| {
+            let lying = l.places.lying(&l.places.apps);
+            apps::drop_place(&look.entries, &lying, d.pin, x)
+        });
         match place {
             Some((to, _)) if to != d.pin => self.change_pins(|pins| {
                 let pin = pins.remove(d.pin);
@@ -2271,12 +2366,12 @@ impl Dock {
         }
         let (screen, _) = monitor_bounds(self.monitor);
         let b = self.window.bounds();
-        let at_edge = if self.look().settings.dock_position == 3 {
-            c.y <= screen.top + 1
-        } else {
-            c.y >= screen.bottom - 2
+        let at_edge = match self.look().settings.dock_position {
+            1 => c.x <= screen.left + 1 && c.y >= b.top && c.y < b.bottom,
+            2 => c.x >= screen.right - 2 && c.y >= b.top && c.y < b.bottom,
+            3 => c.y <= screen.top + 1 && c.x >= b.left && c.x < b.right,
+            _ => c.y >= screen.bottom - 2 && c.x >= b.left && c.x < b.right,
         };
-        let at_edge = at_edge && c.x >= b.left && c.x < b.right;
         let stays = self.busy() || s.auto_hide_dodge && !self.covered();
         if self.away_hidden.get() {
             if at_edge || stays {
@@ -2303,7 +2398,7 @@ impl Dock {
     fn handle(&self, e: Event) -> Result<()> {
         match e {
             Event::Move(x, y) => {
-                if self.drag_to(x)? && self.drag.get().is_some_and(|d| d.moving) {
+                if self.drag_to(self.along(x, y))? && self.drag.get().is_some_and(|d| d.moving) {
                     return Ok(());
                 }
                 self.point(Some((x, y)))
@@ -2322,7 +2417,7 @@ impl Dock {
                     self.drag.set(Some(Drag {
                         entry: i,
                         pin,
-                        from: x,
+                        from: self.along(x, y),
                         moving: false,
                         part: None,
                     }));
@@ -2331,7 +2426,7 @@ impl Dock {
                     self.drag.set(Some(Drag {
                         entry: 0,
                         pin: 0,
-                        from: x,
+                        from: self.along(x, y),
                         moving: false,
                         part: Some(part),
                     }));
@@ -2344,7 +2439,7 @@ impl Dock {
                 }
                 Ok(())
             }
-            Event::Up(Button::Left, x, _) if self.drop(x)? => Ok(()),
+            Event::Up(Button::Left, x, y) if self.drop(self.along(x, y))? => Ok(()),
             Event::Up(b, x, y) => self.release(b, x, y),
             Event::Timer(PREVIEW) => {
                 self.window.stop_timer(PREVIEW);
@@ -2438,7 +2533,7 @@ impl Dock {
                     gfx,
                     tray,
                     arrow,
-                    self.signs.borrow().width(gfx),
+                    &self.signs.borrow(),
                     self.language_width(),
                     (screen.right - screen.left) as f32 / scale,
                 );
