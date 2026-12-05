@@ -300,6 +300,10 @@ mod tests {
             everything.quick_hidden = "keyboard|sticky|filter|brightness|media|sound".into();
             let combined = control.picture(&everything, status.clone(), &colors, back)?;
             combined.save_png(&folder.join(format!("control-combined-{name}.png")))?;
+            control.set_editing(true);
+            let edit = control.picture(settings, status.clone(), &colors, back)?;
+            control.set_editing(false);
+            edit.save_png(&folder.join(format!("control-edit-{name}.png")))?;
             let picture = control.picture(settings, status, &colors, back)?;
             picture.save_png(&folder.join(format!("control-{name}.png")))?;
             let page = control.page_picture(&colors, back)?;

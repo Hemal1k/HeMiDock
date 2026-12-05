@@ -504,6 +504,14 @@ impl Dock {
                 eprintln!("{e}");
             }
         });
+        let changes = weak.clone();
+        dock.control.set_on_change(move |change| {
+            if let Some(d) = changes.upgrade()
+                && let Err(e) = d.change_settings(change)
+            {
+                eprintln!("{e}");
+            }
+        });
         dock.window.set_handler(weak);
         dock.apply_look();
         dock.apply_zones();

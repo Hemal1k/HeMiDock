@@ -140,15 +140,68 @@ fn on_bar(s: &Settings, id: &str) -> bool {
 }
 
 /// What is shown, in its order: the parts and the quick buttons.
+#[cfg(test)]
 fn shown(s: &Settings, now: &Status) -> (Vec<&'static str>, Vec<&'static str>) {
+    shown_or_all(s, now, false)
+}
+
+/// While editing the hidden ones too.
+fn shown_or_all(
+    s: &Settings,
+    now: &Status,
+    editing: bool,
+) -> (Vec<&'static str>, Vec<&'static str>) {
     let off = hidden(s, now.bluetooth_radio.is_some(), now.mobile_radio.is_some());
-    let visible = |id: &&str| !off.iter().any(|h| h == id) && !on_bar(s, id);
+    let visible = |id: &&str| (editing || !off.iter().any(|h| h == id)) && !on_bar(s, id);
     let sections = order(&s.quick_sections, &SECTIONS);
     let tiles = order(&s.quick_tiles, &TILES);
     (
         sections.into_iter().filter(visible).collect(),
         tiles.into_iter().filter(visible).collect(),
     )
+}
+
+/// Shows or hides a quick button or a part; the hidden ones and the order of the buttons are stored (a new installation
+/// gets its four buttons first).
+fn set_shown(s: &mut Settings, id: &str, show: bool, bluetooth: bool, mobile: bool) {
+    if s.quick_hidden == "*" && s.quick_tiles.is_empty() {
+        let off = hidden(s, bluetooth, mobile);
+        let on: Vec<&str> = TILES
+            .iter()
+            .copied()
+            .filter(|t| !off.iter().any(|h| h == t))
+            .collect();
+        let rest = TILES.iter().copied().filter(|t| !on.contains(t));
+        s.quick_tiles = on.iter().copied().chain(rest).collect::<Vec<_>>().join("|");
+    }
+    let mut off = hidden(s, bluetooth, mobile);
+    off.retain(|h| h != id);
+    if !show {
+        off.push(id.into());
+    }
+    s.quick_hidden = off.join("|");
+    s.quick_tiles = order(&s.quick_tiles, &TILES).join("|");
+}
+
+/// A quick button or a part dropped on another of its kind takes its place.
+fn move_to(s: &mut Settings, moved: &str, target: &str) {
+    let tile = TILES.contains(&moved);
+    if moved == target || tile != TILES.contains(&target) {
+        return;
+    }
+    let (stored, all): (&mut String, &[&'static str]) = if tile {
+        (&mut s.quick_tiles, &TILES)
+    } else {
+        (&mut s.quick_sections, &SECTIONS)
+    };
+    let mut list = order(stored, all);
+    let Some(at) = list.iter().position(|x| *x == moved) else {
+        return;
+    };
+    let moved = list.remove(at);
+    let to = list.iter().position(|x| *x == target).unwrap_or(list.len());
+    list.insert(to, moved);
+    *stored = list.join("|");
 }
 
 /// The card of a part (CardBackgroundFillColorDefault and its stroke).
@@ -234,6 +287,8 @@ struct State {
     light: Option<u8>,
     /// Automatic brightness, with a light sensor.
     auto_light: Option<bool>,
+    /// The pencil: quick buttons and parts are shown, hidden and moved.
+    editing: bool,
     /// What plays, with its picture and the name and icon of its app.
     media: Option<Playing>,
     /// The power mode, when this PC has the modes.
@@ -317,6 +372,8 @@ fn media_app(id: &str) -> (String, Option<String>) {
 }
 
 type Save = Box<dyn Fn(String)>;
+/// Changes the settings where they are kept.
+type Change = Box<dyn Fn(&dyn Fn(&mut Settings))>;
 /// The brightness and the automatic brightness, as read.
 type LightNow = (Option<u8>, Option<bool>);
 
@@ -444,6 +501,9 @@ enum Spot {
     Seek,
     Player(usize),
     AutoLight,
+    Edit,
+    EditBadge(&'static str),
+    EditItem(&'static str),
     Power(PowerMode),
     Device,
     /// On a page: back to the main page, a device (outputs first, then inputs).
@@ -474,6 +534,12 @@ struct Frame {
     battery: Option<Rect>,
     /// The power mode and the battery in one card, when both are shown.
     combined: Option<Rect>,
+    /// While editing: every quick button and part with its place and whether it is shown; the card of the media when
+    /// nothing plays.
+    edits: Vec<(&'static str, Rect, bool)>,
+    empty_media: Option<Rect>,
+    /// The pencil, or "Done" while editing.
+    edit: Rect,
     settings: Rect,
 }
 
@@ -673,6 +739,11 @@ fn sound_parts(card: Rect) -> SoundParts {
 }
 
 /// The slider of the brightness card and its value.
+/// The round − or + at the top right corner of a quick button or part while editing.
+fn edit_badge(r: Rect) -> Rect {
+    Rect::new(r.x + r.w - 15.0, r.y - 7.0, 22.0, 22.0)
+}
+
 /// The switch of the automatic brightness, in the head of the card.
 fn auto_switch(card: Rect) -> Rect {
     Rect::new(card.x + card.w - 12.0 - 40.0, card.y + 12.0, 40.0, 20.0)
@@ -850,17 +921,22 @@ fn frame(s: &Settings, st: &State) -> Frame {
         y += h + GAP;
         r
     };
-    let rows = privacy_rows(now).len();
+    let editing = st.editing;
+    let rows = if editing { 0 } else { privacy_rows(now).len() };
     let privacy =
         (rows > 0).then(|| next(18.0 + rows as f32 * PRIVACY_ROW + (rows - 1) as f32 * 4.0));
-    let (sections, ids) = shown(s, now);
+    let (sections, ids) = shown_or_all(s, now, editing);
+    let off = hidden(s, now.bluetooth_radio.is_some(), now.mobile_radio.is_some());
+    let is_shown = |id: &str| !off.iter().any(|h| h == id);
+    let (mut edits, mut empty_media) = (vec![], None);
     let all: Vec<_> = ids
         .into_iter()
         .filter_map(|id| tile(id, st, s).map(|tile| (id, tile)))
         .collect();
     let (mut tiles, mut sound, mut light, mut battery) = (vec![], None, None, None);
     let (mut media, mut power, mut combined) = (None, None, None);
-    let both = sections.contains(&"power")
+    let both = !editing
+        && sections.contains(&"power")
         && sections.contains(&"battery")
         && st.power.is_some()
         && now.battery.is_some();
@@ -880,6 +956,9 @@ fn frame(s: &Settings, st: &State) -> Frame {
                         TILE,
                     );
                     tiles.push((*id, tile.clone(), at));
+                    if editing {
+                        edits.push((*id, at, is_shown(id)));
+                    }
                 }
             }
             "power" | "battery" if both => {
@@ -898,11 +977,25 @@ fn frame(s: &Settings, st: &State) -> Frame {
             "media" if st.media.is_some() => {
                 media = st.media.as_ref().map(|m| next(m.height()));
             }
+            // nothing plays: an empty part to move or hide
+            "media" if editing => empty_media = Some(next(48.0)),
             "power" if st.power.is_some() && !on_bar(s, "power") => power = Some(next(POWER)),
             _ => {}
         }
+        let placed = match section {
+            "sound" => sound,
+            "battery" => battery,
+            "brightness" => light,
+            "media" => media.or(empty_media),
+            "power" => power,
+            _ => None,
+        };
+        if let (true, Some(r)) = (editing, placed) {
+            edits.push((section, r, is_shown(section)));
+        }
     }
     let settings = Rect::new(PAD + inner_w - 170.0, y, 170.0, FOOTER);
+    let edit = Rect::new(PAD, y, if editing { 96.0 } else { 36.0 }, FOOTER);
     Frame {
         height: y + FOOTER + PAD,
         privacy,
@@ -913,6 +1006,9 @@ fn frame(s: &Settings, st: &State) -> Frame {
         power,
         battery,
         combined,
+        edits,
+        empty_media,
+        edit,
         settings,
     }
 }
@@ -937,6 +1033,11 @@ pub struct Control {
     /// The bottom middle of the window on the screen.
     at: Cell<POINT>,
     hot: Cell<Option<Spot>>,
+    editing: Cell<bool>,
+    /// The quick button or part being dragged while editing.
+    edit_drag: Cell<Option<&'static str>>,
+    /// Writes a change of the settings (the dock owns them).
+    on_change: RefCell<Option<Change>>,
     /// Taller than the monitor: how far it is scrolled, and how much of it is seen.
     scroll: Cell<f32>,
     visible: Cell<f32>,
@@ -1001,6 +1102,9 @@ impl Control {
             back: RefCell::default(),
             at: Cell::default(),
             hot: Cell::default(),
+            editing: Cell::default(),
+            edit_drag: Cell::default(),
+            on_change: RefCell::default(),
             scroll: Cell::default(),
             visible: Cell::default(),
             dragged: Cell::default(),
@@ -1047,6 +1151,7 @@ impl Control {
             auto_light,
             media,
             power,
+            editing: self.editing.get(),
         };
     }
 
@@ -1719,6 +1824,7 @@ impl Control {
             status,
             light: Some(70),
             auto_light: Some(false),
+            editing: self.editing.get(),
             power: Some(PowerMode::Balanced),
             media: Some(Playing {
                 media: system::media::Media {
@@ -1755,6 +1861,12 @@ impl Control {
         let f = self.frame();
         let gfx = self.window.ui().gfx();
         gfx.off_screen(WIDTH, f.height, 1.5, back, |p| self.paint(p, &f, c))
+    }
+
+    /// The pictures show the editing with the pencil, or not.
+    #[cfg(test)]
+    pub fn set_editing(&self, on: bool) {
+        self.editing.set(on);
     }
 
     /// A picture of the page of the Wi-Fi with sample networks, one unfolded with a wrong key.
@@ -2196,6 +2308,38 @@ impl Control {
                 c.text2,
             );
         }
+        if let Some(r) = f.empty_media {
+            card(r);
+            let title = Rect::new(r.x + 12.0, r.y, r.w - 24.0, r.h);
+            p.text(t("Media playback"), title, TITLE, c.text);
+        }
+        if st.editing {
+            self.paint_edits(p, f, c);
+        }
+        let edit = f.edit;
+        if st.editing {
+            p.fill(edit, 4.0, c.accent);
+            lit(Spot::Edit, edit);
+            let ink = on_accent(c);
+            p.glyph(
+                '\u{E73E}',
+                Rect::new(edit.x + 8.0, edit.y, 20.0, edit.h),
+                14.0,
+                ink,
+            );
+            let done = Rect::new(edit.x + 32.0, edit.y, edit.w - 36.0, edit.h);
+            p.text(t("Done"), done, SMALL, ink);
+            let hint = Rect::new(
+                edit.x + edit.w + 10.0,
+                edit.y,
+                WIDTH - PAD - edit.x - edit.w - 10.0,
+                edit.h,
+            );
+            p.text(t("Drag to move, − hides, + adds"), hint, SMALL, c.text2);
+            return;
+        }
+        lit(Spot::Edit, edit);
+        p.glyph('\u{E70F}', edit, 14.0, c.text);
         let link = f.settings;
         lit(Spot::Settings, link);
         p.text(
@@ -2210,6 +2354,46 @@ impl Control {
             14.0,
             c.text,
         );
+    }
+
+    /// While editing: the hidden ones dimmed, a round − or + on each, the place a dragged one goes outlined.
+    fn paint_edits(&self, p: &Painter, f: &Frame, c: &Palette) {
+        let hot = self.hot.get();
+        let dragged = self.edit_drag.get();
+        for (id, r, shown) in &f.edits {
+            if !shown {
+                p.fill(*r, 8.0, c.solid.with_alpha(150));
+            }
+            let target =
+                dragged.is_some_and(|d| d != *id && TILES.contains(&d) == TILES.contains(id));
+            if target && hot == Some(Spot::EditItem(id)) {
+                p.outline(r.inset(-1.0), 8.0, c.accent);
+            }
+            let badge = edit_badge(*r);
+            let fill = if *shown { Color(0xFFC4_2B1C) } else { c.accent };
+            p.fill(badge, 11.0, fill);
+            if hot == Some(Spot::EditBadge(id)) {
+                p.fill(badge, 11.0, c.hover);
+            }
+            let glyph = if *shown { '\u{E738}' } else { '\u{E710}' };
+            p.glyph(glyph, badge, 10.0, Color(0xFFFF_FFFF));
+        }
+    }
+
+    /// Where the changes of the settings go.
+    pub fn set_on_change(&self, change: impl Fn(&dyn Fn(&mut Settings)) + 'static) {
+        *self.on_change.borrow_mut() = Some(Box::new(change));
+    }
+
+    /// Changes the settings here and where they are kept, then shows them.
+    fn change(&self, change: impl Fn(&mut Settings)) {
+        change(&mut self.settings.borrow_mut());
+        if let Some(keep) = &*self.on_change.borrow() {
+            keep(&change);
+        }
+        if let Err(err) = self.place() {
+            eprintln!("control center: {err}");
+        }
     }
 
     fn under(&self, x: f32, y: f32) -> Option<Spot> {
@@ -2230,6 +2414,16 @@ impl Control {
         }
         let f = self.frame();
         let inside = |r: &Rect| r.contains(x, y);
+        if inside(&f.edit) {
+            return Some(Spot::Edit);
+        }
+        if self.editing.get() {
+            if let Some((id, _, _)) = f.edits.iter().find(|(_, r, _)| inside(&edit_badge(*r))) {
+                return Some(Spot::EditBadge(id));
+            }
+            let item = f.edits.iter().find(|(_, r, _)| inside(r));
+            return item.map(|(id, _, _)| Spot::EditItem(id));
+        }
         if f.privacy.as_ref().is_some_and(inside) {
             return Some(Spot::Privacy);
         }
@@ -2418,7 +2612,21 @@ impl Control {
                 *self.chosen.borrow_mut() = app;
                 self.read_media();
             }
-            Spot::Seek => {}
+            Spot::Seek | Spot::EditItem(_) => {}
+            Spot::Edit => {
+                self.editing.set(!self.editing.get());
+                self.state.borrow_mut().editing = self.editing.get();
+                self.hot.set(None);
+                if let Err(err) = self.place() {
+                    eprintln!("control center: {err}");
+                }
+            }
+            Spot::EditBadge(id) => {
+                let (bt, mobile) = (now.bluetooth_radio.is_some(), now.mobile_radio.is_some());
+                let s = self.settings.borrow().clone();
+                let show = hidden(&s, bt, mobile).iter().any(|h| h == id);
+                self.change(|s| set_shown(s, id, show, bt, mobile));
+            }
             Spot::AutoLight => {
                 let mut st = self.state.borrow_mut();
                 let Some(on) = st.auto_light else { return };
@@ -2595,6 +2803,11 @@ fn paint_slider(p: &Painter, r: Rect, level: f32, c: &Palette) {
 impl Handler for Control {
     fn event(&self, e: Event) {
         match e {
+            Event::Key(VK_ESCAPE, _) if self.editing.get() => {
+                self.editing.set(false);
+                self.state.borrow_mut().editing = false;
+                return self.place().unwrap_or_default();
+            }
             Event::Key(VK_ESCAPE, _) if self.list.borrow().is_some() => {
                 return self.show_list(None);
             }
@@ -2658,11 +2871,23 @@ impl Handler for Control {
                             | Spot::List(list::Spot::Slider)
                     )
                 };
+                if let Some(Spot::EditItem(id)) = spot {
+                    self.edit_drag.set(Some(id));
+                    self.window.capture();
+                    return;
+                }
                 let Some(spot) = spot.filter(sliders) else {
                     return;
                 };
                 self.window.capture();
                 self.slide(spot, x);
+            }
+            Event::Up(Button::Left, x, y) if self.edit_drag.get().is_some() => {
+                let moved = self.edit_drag.take();
+                self.window.release_capture();
+                if let (Some(moved), Some(Spot::EditItem(target))) = (moved, self.under(x, y)) {
+                    return self.change(|s| move_to(s, moved, target));
+                }
             }
             Event::Up(Button::Left, x, y) => {
                 if let Some((spot, level)) = self.dragged.take() {
@@ -2778,6 +3003,28 @@ impl Handler for Control {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editing_hides_shows_and_moves() {
+        let mut s = Settings {
+            quick_hidden: "*".into(),
+            ..Settings::default()
+        };
+        set_shown(&mut s, "vpn", true, false, false);
+        let (_, tiles) = shown(&s, &Status::default());
+        // the four of a new installation first, then the one added
+        assert_eq!(tiles, ["net", "dnd", "night", "awake", "vpn"]);
+        set_shown(&mut s, "night", false, false, false);
+        assert!(!shown(&s, &Status::default()).1.contains(&"night"));
+        move_to(&mut s, "vpn", "net");
+        assert_eq!(shown(&s, &Status::default()).1[..2], ["vpn", "net"]);
+        // a quick button does not go among the parts
+        let before = s.quick_sections.clone();
+        move_to(&mut s, "cast", "sound");
+        assert_eq!(s.quick_sections, before);
+        move_to(&mut s, "battery", "tiles");
+        assert_eq!(order(&s.quick_sections, &SECTIONS)[0], "battery");
+    }
 
     #[test]
     fn a_new_installation_shows_four_buttons() {
