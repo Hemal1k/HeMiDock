@@ -355,6 +355,37 @@ mod tests {
             let draw = |p: &ui::Painter| look.paint(p, &places, hot, &signs, gfx, &colors);
             let dock = gfx.off_screen(w, h, 1.0, back, draw)?;
             dock.save_png(&folder.join(format!("dock-side-{name}.png")))?;
+            let bar = config::Settings {
+                top_bar: true,
+                top_bar_app_name: true,
+                top_bar_system_menu: true,
+                show_search_buttons: true,
+                show_task_view_button: true,
+                show_caps_lock: true,
+                top_bar_widgets: "night|awake".into(),
+                ..settings.clone()
+            };
+            let view = dock::top_bar::View {
+                settings: bar,
+                tray_icon: 16.0,
+                items: std::rc::Rc::new(tray::Items {
+                    pinned: vec![],
+                    hidden: vec![],
+                }),
+                signs: signs.clone(),
+                language: Some(status::Language {
+                    short: "CES".into(),
+                    name: "Čeština".into(),
+                }),
+                badge: Some(3),
+                badge_width: 30.0,
+                quiet: true,
+                app: "Visual Studio Code".into(),
+                keys: "CAPS".into(),
+            };
+            let hot = Some(dock::top_bar::Hit::Clock);
+            let shot = dock::top_bar::picture(&view, 1400.0, hot, gfx, &colors, back)?;
+            shot.save_png(&folder.join(format!("top-bar-{name}.png")))?;
             let one = entries.iter().find(|e| e.flashing()).unwrap();
             let mut many = one.clone();
             many.windows.extend(one.windows.clone());

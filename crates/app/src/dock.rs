@@ -26,10 +26,11 @@ use std::time::{Duration, Instant};
 use system::Watch;
 use ui::anchor::Side;
 use ui::*;
+use windows::Win32::Foundation::HWND;
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, VK_D, VK_LWIN, VK_R, VK_SHIFT, VK_TAB,
+    GetKeyState, VIRTUAL_KEY, VK_D, VK_LWIN, VK_R, VK_SHIFT, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetForegroundWindow, GetWindowRect, IsIconic,
@@ -37,6 +38,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::Result;
 
 /// When the notifications were looked at last, as the original keeps it: .NET ticks (100 ns since the year 1).
+pub(crate) mod top_bar;
+
 const SEEN_FILE: &str = "notifications-seen.txt";
 /// From the year 1 to 1601 in 100 ns.
 const DOTNET_1601: i64 = 504_911_232_000_000_000;
@@ -474,6 +477,8 @@ pub struct Dock {
     save: Option<PathBuf>,
     /// Where the files are read from.
     folder: PathBuf,
+    /// The top bar, while it is on.
+    top_bar: RefCell<Option<Rc<top_bar::TopBar>>>,
     /// Windows of a workspace being opened that have not come yet, how long they have been awaited, and the windows
     /// placed already.
     pending: RefCell<(Vec<config::workspaces::Place>, u32, Vec<isize>)>,
@@ -573,6 +578,7 @@ impl Dock {
             pins: RefCell::new(pins),
             save,
             folder: folder.to_path_buf(),
+            top_bar: RefCell::default(),
             pending: RefCell::default(),
             starting: RefCell::default(),
             pressed: Cell::default(),
@@ -1039,6 +1045,7 @@ impl Dock {
     }
 
     fn draw_language(&self) -> Result<()> {
+        self.redraw_bar();
         let Some(l) = self.layers() else {
             return Ok(());
         };
@@ -1084,6 +1091,7 @@ impl Dock {
     }
 
     fn draw_status(&self) -> Result<()> {
+        self.redraw_bar();
         let Some(l) = self.layers() else {
             return Ok(());
         };
@@ -1112,6 +1120,7 @@ impl Dock {
     }
 
     fn draw_tray(&self) -> Result<()> {
+        self.redraw_bar();
         let Some(l) = self.layers() else {
             return Ok(());
         };
@@ -1154,6 +1163,41 @@ impl Dock {
 
     /// Makes the window as long as its content and draws all of it.
     fn build(&self) -> Result<()> {
+        self.build_dock()?;
+        self.sync_top_bar()
+    }
+
+    /// The top bar comes or goes with its setting, and is placed and drawn again.
+    fn sync_top_bar(&self) -> Result<()> {
+        let on = crate::settings::pages::top_bar_on(&self.look().settings);
+        let bar = self.top_bar.borrow().clone();
+        match (on, bar) {
+            (true, Some(bar)) => bar.place(),
+            (true, None) => {
+                let me = self.me.get().cloned().unwrap_or_default();
+                let bar = top_bar::TopBar::new(self.window.ui(), me)?;
+                *self.top_bar.borrow_mut() = Some(bar);
+                Ok(())
+            }
+            (false, Some(_)) => {
+                self.top_bar.borrow_mut().take();
+                Ok(())
+            }
+            (false, None) => Ok(()),
+        }
+    }
+
+    /// What the top bar shows changed.
+    fn redraw_bar(&self) {
+        let bar = self.top_bar.borrow().clone();
+        if let Some(bar) = bar
+            && let Err(e) = bar.redraw()
+        {
+            eprintln!("top bar: {e}");
+        }
+    }
+
+    fn build_dock(&self) -> Result<()> {
         let (screen, scale) = monitor_bounds(self.monitor());
         let (look, ui) = (self.look(), self.window.ui());
         let items = self.items();
@@ -1340,6 +1384,7 @@ impl Dock {
     }
 
     fn draw_clock(&self) -> Result<()> {
+        self.redraw_bar();
         let Some(layers) = self.layers() else {
             return Ok(());
         };

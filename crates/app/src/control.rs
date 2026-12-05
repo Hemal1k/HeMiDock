@@ -135,7 +135,7 @@ fn hidden(s: &Settings, bluetooth: bool, mobile: bool) -> Vec<String> {
     hidden
 }
 
-fn on_bar(s: &Settings, id: &str) -> bool {
+pub(crate) fn on_bar(s: &Settings, id: &str) -> bool {
     s.top_bar && MOVABLE.contains(&id) && split(&s.top_bar_widgets).contains(&id)
 }
 
@@ -1343,6 +1343,20 @@ impl Control {
         st.light = light;
         st.auto_light = auto;
         changed
+    }
+
+    /// A widget of the top bar: the control center opens at its own page (Monitors, Scheduled shutdown, Cast).
+    pub fn toggle_with(&self, at: POINT, settings: &Settings, id: &str) -> Result<()> {
+        self.toggle(at, settings)?;
+        if self.window.visible() {
+            match id {
+                "display" => self.show_list(Some(list::Kind::Monitors)),
+                "awake" => self.show_list(Some(list::Kind::Awake)),
+                "cast" => self.show_list(Some(list::Kind::Cast)),
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     /// Above the point of the screen (pixels).

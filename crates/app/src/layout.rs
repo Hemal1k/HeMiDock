@@ -395,7 +395,16 @@ fn lay(
     for &id in ids {
         let from = x + gap;
         let width = match id {
-            "start" if s.show_start_button => {
+            // the top bar has the right side of the dock
+            id if RIGHT_PARTS.contains(&id) && s.top_bar && s.dock_position != 3 => continue,
+            // the system menu of the top bar opens Start
+            "start"
+                if s.show_start_button
+                    && !(s.top_bar
+                        && s.dock_position != 3
+                        && s.top_bar_system_menu
+                        && s.top_bar_system_start) =>
+            {
                 p.start = Some(slot(from));
                 sizes.slot
             }
@@ -520,6 +529,20 @@ mod tests {
         assert!(all[9].x + all[9].w < p.width);
         assert_eq!(p.apps[1].x - p.apps[0].x, z.slot + z.spacing);
         assert_eq!(places(&s, &z, Content::default()).apps, vec![]);
+        // the top bar has the right side; its system menu may open Start
+        let bar = Settings {
+            top_bar: true,
+            top_bar_system_start: true,
+            ..s.clone()
+        };
+        let p = places(&bar, &z, content);
+        assert!(p.status.is_none() && p.clock.is_none() && p.tray.is_empty() && p.arrow.is_none());
+        assert!(p.start.is_none() && p.apps.len() == 3);
+        let bottom = Settings {
+            dock_position: 3,
+            ..bar
+        };
+        assert!(places(&bottom, &z, content).clock.is_some());
     }
 
     #[test]
