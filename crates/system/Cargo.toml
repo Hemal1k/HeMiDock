@@ -10,6 +10,10 @@ windows-core.workspace = true
 [dependencies.windows]
 workspace = true
 features = [
+    "ApplicationModel",
+    "UI_Notifications",
+    "UI_Notifications_Management",
+    "Win32_System_Time",
     "Devices_Radios",
     "Foundation_Collections",
     "Win32_Devices_FunctionDiscovery",

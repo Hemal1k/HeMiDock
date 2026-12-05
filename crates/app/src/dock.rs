@@ -393,7 +393,7 @@ impl Dock {
             me: OnceCell::new(),
             preview: Preview::new(ui)?,
             control: Control::new(ui, watch.clone())?,
-            calendar: Calendar::new(ui)?,
+            calendar: Calendar::new(ui, folder, save.as_deref())?,
             watch,
             signs: RefCell::default(),
             language: RefCell::default(),

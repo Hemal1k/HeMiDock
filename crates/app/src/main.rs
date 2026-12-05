@@ -274,7 +274,7 @@ mod tests {
             status.network.name = "Wi-Fi: Domov".into();
             let picture = control.picture(settings, status, &colors, back)?;
             picture.save_png(&folder.join(format!("control-{name}.png")))?;
-            let calendar = calendar::Calendar::new(ui)?;
+            let calendar = calendar::Calendar::new(ui, &config::test_folder(), None)?;
             let today = logic::date::Date::new(2026, 12, 5).days();
             let mut view = calendar::View::new(today, 0);
             view.selected = Some(today + 10);

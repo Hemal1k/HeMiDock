@@ -4,8 +4,13 @@
 
 use config::Settings;
 use logic::date::{Date, weekday};
+use logic::text::t;
 use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::rc::{Rc, Weak};
+use std::sync::{Arc, Mutex, PoisonError};
+use system::notifications::{self, Note};
 use ui::*;
 use windows::Win32::Foundation::{POINT, RECT, SYSTEMTIME};
 use windows::Win32::Globalization::*;
@@ -28,6 +33,51 @@ const TODAY: Style = Style::new(Font::Semibold, 14.0, Align::Middle);
 const WEEK: Style = Style::new(Font::Text, 11.0, Align::Middle);
 const PICK: Style = Style::new(Font::Text, 12.5, Align::Middle);
 const PICK_NOW: Style = Style::new(Font::Semibold, 12.5, Align::Middle);
+const NOTE_APP: Style = Style::new(Font::Text, 12.0, Align::Start);
+const NOTE_TIME: Style = Style::new(Font::Text, 11.0, Align::End);
+const NOTE_TITLE: Style = Style::new(Font::Semibold, 13.0, Align::Start);
+const NOTE_TEXT: Style = Style::new(Font::Text, 12.0, Align::Start);
+const EMPTY: Style = Style::new(Font::Text, 12.0, Align::Middle);
+const CLEAR: Style = Style::new(Font::Text, 12.0, Align::Middle);
+
+/// The head of the notifications, the place of "No new notifications", the most the list takes.
+const NOTES_HEAD: f32 = 32.0;
+const NOTES_EMPTY: f32 = 65.0;
+const NOTES_MOST: f32 = 300.0;
+const NOTE_GAP: f32 = 6.0;
+/// The lines of a notification under its title.
+const NOTE_LINES: usize = 3;
+
+fn note_height(n: &Note) -> f32 {
+    let lines = n.text.len().min(NOTE_LINES) as f32;
+    let text = if lines > 0.0 { 2.0 + 16.0 * lines } else { 0.0 };
+    6.0 + 24.0 + 2.0 + 18.0 + text + 8.0
+}
+
+/// Notifications dismissed here, kept in the settings folder: Windows does not always let an app without a package
+/// remove them, so these are not shown again and "Clear all" really clears.
+fn read_dismissed(file: &PathBuf) -> HashSet<u32> {
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap_or_default()
+}
+
+/// The newest 500 are kept (the ids grow); none: no file.
+fn write_dismissed(file: &Option<PathBuf>, ids: &HashSet<u32>) {
+    let Some(file) = file else { return };
+    if ids.is_empty() {
+        let _ = std::fs::remove_file(file);
+        return;
+    }
+    let mut all: Vec<u32> = ids.iter().copied().collect();
+    all.sort_unstable();
+    let kept = &all[all.len().saturating_sub(500)..];
+    if let Ok(text) = serde_json::to_string(kept) {
+        let _ = std::fs::write(file, text);
+    }
+}
+
+/// What came from the thread that asks Windows: None = not allowed.
+type Loaded = Arc<Mutex<Option<Option<Vec<Note>>>>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Pick {
@@ -224,6 +274,9 @@ fn on_accent(c: &Palette) -> Color {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Spot {
+    ClearAll,
+    Quiet,
+    Dismiss(u32),
     Today,
     Fold,
     Month,
@@ -234,7 +287,18 @@ enum Spot {
     Pick(i64),
 }
 
+/// The card of the notifications above the calendar.
+struct Notes {
+    card: Rect,
+    clear: Option<Rect>,
+    quiet: Rect,
+    /// Where the notifications are, the whole of them scrolls in it.
+    list: Rect,
+    total: f32,
+}
+
 struct Frame {
+    notes: Notes,
     width: f32,
     height: f32,
     card: Rect,
@@ -254,8 +318,16 @@ struct Body {
     weeks: bool,
 }
 
-fn frame(width: f32, folded: bool, weeks: bool, labels: (f32, f32), pick: Pick) -> Frame {
-    let card = Rect::new(PAD, PAD, width - 2.0 * PAD, 0.0);
+fn frame(
+    notes: Notes,
+    width: f32,
+    folded: bool,
+    weeks: bool,
+    labels: (f32, f32),
+    pick: Pick,
+) -> Frame {
+    let top = notes.card.y + notes.card.h + 10.0;
+    let card = Rect::new(PAD, top, width - 2.0 * PAD, 0.0);
     let today = Rect::new(card.x + 12.0, card.y + 3.0, card.w - 60.0, STRIP - 6.0);
     let fold = Rect::new(
         card.x + card.w - 6.0 - 30.0,
@@ -292,6 +364,7 @@ fn frame(width: f32, folded: bool, weeks: bool, labels: (f32, f32), pick: Pick) 
     });
     let card = Rect::new(card.x, card.y, card.w, height);
     Frame {
+        notes,
         width,
         height: card.y + card.h + PAD,
         card,
@@ -342,10 +415,29 @@ pub struct Calendar {
     at: Cell<POINT>,
     hot: Cell<Option<Spot>>,
     names: RefCell<Vec<String>>,
+    notes: RefCell<Vec<Note>>,
+    /// Windows allows reading them.
+    allowed: Cell<bool>,
+    loaded: Loaded,
+    dismissed: RefCell<HashSet<u32>>,
+    dismissed_file: Option<PathBuf>,
+    /// The card of the notifications keeps its height while open: the calendar does not jump when one goes.
+    keep: Cell<f32>,
+    scroll: Cell<f32>,
+    mouse: Cell<(f32, f32)>,
+    icons: RefCell<HashMap<String, Option<Rc<Pixels>>>>,
 }
 
 impl Calendar {
-    pub fn new(ui: &Rc<Ui>) -> Result<Rc<Calendar>> {
+    /// `folder` holds `dismissed-notifications.json`; it is written only into `save` (the test copy).
+    pub fn new(
+        ui: &Rc<Ui>,
+        folder: &std::path::Path,
+        save: Option<&std::path::Path>,
+    ) -> Result<Rc<Calendar>> {
+        const FILE: &str = "dismissed-notifications.json";
+        let dismissed = read_dismissed(&folder.join(FILE));
+        let dismissed_file = save.map(|s| s.join(FILE));
         let calendar = Rc::new(Calendar {
             me: RefCell::default(),
             window: Window::new(ui, "Calendar", WindowKind::Popup)?,
@@ -356,6 +448,15 @@ impl Calendar {
             at: Cell::default(),
             hot: Cell::default(),
             names: RefCell::default(),
+            notes: RefCell::default(),
+            allowed: Cell::default(),
+            loaded: Arc::default(),
+            dismissed: RefCell::new(dismissed),
+            dismissed_file,
+            keep: Cell::default(),
+            scroll: Cell::default(),
+            mouse: Cell::default(),
+            icons: RefCell::default(),
         });
         *calendar.me.borrow_mut() = Rc::downgrade(&calendar);
         let weak: Weak<Calendar> = Rc::downgrade(&calendar);
@@ -374,6 +475,9 @@ impl Calendar {
         self.view.set(View::new(today(), first_day(settings)));
         self.at.set(at);
         self.hot.set(None);
+        self.keep.set(0.0);
+        self.scroll.set(0.0);
+        self.load_notes();
         self.place()?;
         let ui = self.window.ui();
         let from = Vector2 {
@@ -385,6 +489,203 @@ impl Calendar {
         self.window.show();
         self.window.activate();
         Ok(())
+    }
+
+    /// Asks Windows on a thread of its own; the window learns it by its waker.
+    fn load_notes(&self) {
+        let (into, waker) = (self.loaded.clone(), self.window.waker());
+        std::thread::spawn(move || {
+            let notes = notifications::load();
+            *into.lock().unwrap_or_else(PoisonError::into_inner) = Some(notes);
+            waker.wake();
+        });
+    }
+
+    /// The notifications came: without the ones dismissed here; ids that Windows no longer has are forgotten.
+    fn take_notes(&self) -> bool {
+        let came = self
+            .loaded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let Some(notes) = came else { return false };
+        self.allowed.set(notes.is_some());
+        let mut notes = notes.unwrap_or_default();
+        let mut dismissed = self.dismissed.borrow_mut();
+        let before = dismissed.len();
+        dismissed.retain(|id| notes.iter().any(|n| n.id == *id));
+        if dismissed.len() != before {
+            write_dismissed(&self.dismissed_file, &dismissed);
+        }
+        notes.retain(|n| !dismissed.contains(&n.id));
+        notes.truncate(30);
+        *self.notes.borrow_mut() = notes;
+        true
+    }
+
+    fn dismiss(&self, ids: &[u32]) -> Result<()> {
+        self.keep.set(self.frame().notes.card.h);
+        let mut dismissed = self.dismissed.borrow_mut();
+        for &id in ids {
+            dismissed.insert(id);
+            notifications::remove(id);
+        }
+        write_dismissed(&self.dismissed_file, &dismissed);
+        drop(dismissed);
+        self.notes.borrow_mut().retain(|n| !ids.contains(&n.id));
+        self.scroll.set(0.0);
+        self.place()
+    }
+
+    fn notes_frame(&self, width: f32) -> Notes {
+        let s = self.settings.borrow();
+        let notes = self.notes.borrow();
+        let gfx = self.window.ui().gfx();
+        let card_w = width - 2.0 * PAD;
+        let total: f32 = notes.iter().map(|n| note_height(n) + NOTE_GAP).sum();
+        let body = if notes.is_empty() {
+            NOTES_EMPTY
+        } else {
+            total.min(NOTES_MOST)
+        };
+        let mut h = 6.0 + NOTES_HEAD + 8.0 + body + 8.0;
+        // a height set with the mouse, never lower than the first notification needs
+        let set = s.calendar_notif_height as f32;
+        if set > 0.0 {
+            let first = notes.first().map_or(NOTES_EMPTY, note_height);
+            h = set.max(6.0 + NOTES_HEAD + 8.0 + first + 8.0);
+        }
+        let h = h.max(self.keep.get());
+        let card = Rect::new(PAD, PAD, card_w, h);
+        let head_y = card.y + 6.0;
+        let quiet = Rect::new(card.x + card.w - 6.0 - 34.0, head_y + 1.0, 34.0, 30.0);
+        let clear = (!notes.is_empty()).then(|| {
+            let w = gfx.measure(t("Clear all"), CLEAR) + 16.0;
+            Rect::new(quiet.x - 4.0 - w, quiet.y, w, quiet.h)
+        });
+        let list_y = head_y + NOTES_HEAD + 8.0;
+        let list = Rect::new(
+            card.x + 12.0,
+            list_y,
+            card.w - 18.0,
+            card.y + h - 8.0 - list_y,
+        );
+        Notes {
+            card,
+            clear,
+            quiet,
+            list,
+            total,
+        }
+    }
+
+    fn icon(&self, aumid: &str, px: u32) -> Option<Rc<Pixels>> {
+        if aumid.is_empty() {
+            return None;
+        }
+        let mut icons = self.icons.borrow_mut();
+        let key = format!("shell:AppsFolder\\{aumid}");
+        let found = icons
+            .entry(key.clone())
+            .or_insert_with(|| shell_icon(&key, px).ok().map(Rc::new));
+        found.clone()
+    }
+
+    /// The places of the notifications as they are scrolled.
+    fn note_places(&self, n: &Notes) -> Vec<(u32, Rect)> {
+        let mut y = n.list.y - self.scroll.get();
+        let notes = self.notes.borrow();
+        notes
+            .iter()
+            .map(|note| {
+                let h = note_height(note);
+                let r = Rect::new(n.list.x, y, n.list.w, h);
+                y += h + NOTE_GAP;
+                (note.id, r)
+            })
+            .collect()
+    }
+
+    fn paint_notes(&self, p: &Painter, n: &Notes, c: &Palette) {
+        let hot = self.hot.get();
+        let lit = |spot: Spot, r: Rect| {
+            if hot == Some(spot) {
+                p.fill(r, 4.0, c.hover);
+            }
+        };
+        p.fill(n.card, 10.0, card_fill(c));
+        p.outline(n.card, 10.0, card_stroke(c));
+        let head = Rect::new(n.card.x + 12.0, n.quiet.y, 200.0, n.quiet.h);
+        p.text(t("Notifications"), head, HEADER, c.text);
+        if let Some(r) = n.clear {
+            lit(Spot::ClearAll, r);
+            p.text(t("Clear all"), r, CLEAR, c.text);
+        }
+        lit(Spot::Quiet, n.quiet);
+        let quiet = system::quiet::is_on();
+        let bell = Rect::new(n.quiet.x + 8.0, n.quiet.y + 6.0, 18.0, 18.0);
+        p.glyph('\u{EA8F}', bell, 15.0, c.text);
+        if quiet {
+            // the bell crossed out
+            for i in 0..14 {
+                let d = 2.0 + i as f32;
+                p.fill(
+                    Rect::new(bell.x + d - 0.9, bell.y + d - 0.9, 1.8, 1.8),
+                    0.9,
+                    c.text,
+                );
+            }
+        }
+        let notes = self.notes.borrow();
+        if notes.is_empty() {
+            let text = if quiet {
+                t("Do not disturb is on")
+            } else {
+                t("No new notifications")
+            };
+            p.text(text, n.list, EMPTY, c.text2);
+            return;
+        }
+        let px = (22.0 * self.window.scale()).round() as u32;
+        p.clip(Rect::new(n.card.x, n.list.y, n.card.w, n.list.h), |p| {
+            for (note, (id, r)) in notes.iter().zip(self.note_places(n)) {
+                if r.y > n.list.y + n.list.h || r.y + r.h < n.list.y {
+                    continue;
+                }
+                p.fill(r, 8.0, band(c));
+                let x = r.x + 10.0;
+                let head = Rect::new(x, r.y + 6.0, r.w - 14.0, 24.0);
+                let logo = Rect::new(head.x, head.y + 1.0, 22.0, 22.0);
+                let app_x = match self.icon(&note.aumid, px) {
+                    Some(pixels) => {
+                        p.picture(&pixels, logo);
+                        logo.x + 30.0
+                    }
+                    None => head.x,
+                };
+                let close = Rect::new(head.x + head.w - 24.0, head.y, 24.0, 24.0);
+                lit(Spot::Dismiss(id), close);
+                p.glyph('\u{E711}', close, 10.0, c.text);
+                let time = notifications::time_text(note.time);
+                let time_w = p.gfx.measure(&time, NOTE_TIME);
+                let time_r = Rect::new(close.x - 6.0 - time_w, head.y, time_w, head.h);
+                p.text(&time, time_r, NOTE_TIME, c.text3);
+                let app = Rect::new(app_x, head.y, time_r.x - 6.0 - app_x, head.h);
+                p.text(&note.app, app, NOTE_APP, c.text2);
+                let mut y = head.y + head.h + 2.0;
+                p.text(
+                    &note.title,
+                    Rect::new(x, y, r.w - 14.0, 18.0),
+                    NOTE_TITLE,
+                    c.text,
+                );
+                y += 20.0;
+                for line in note.text.iter().take(NOTE_LINES) {
+                    p.text(line, Rect::new(x, y, r.w - 14.0, 16.0), NOTE_TEXT, c.text2);
+                    y += 16.0;
+                }
+            }
+        });
     }
 
     /// The labels of the month and the year: the year alone, or the twelve years, while picking.
@@ -408,6 +709,7 @@ impl Calendar {
         let width = s.calendar_width.clamp(340.0, 760.0) as f32;
         let pick = self.view.get().pick;
         frame(
+            self.notes_frame(width),
             width,
             self.folded.get(),
             s.calendar_week_numbers,
@@ -465,6 +767,25 @@ impl Calendar {
         *self.names.borrow_mut() = day_names();
         self.view.set(view);
         self.hot.set(Some(Spot::Day(view.today + 3)));
+        let time = (1_796_472_000 + 11_644_473_600) * 10_000_000;
+        *self.notes.borrow_mut() = vec![
+            Note {
+                id: 1,
+                app: "Outlook".into(),
+                aumid: String::new(),
+                title: "Porada týmu".into(),
+                text: vec!["Dnes 14:00 – 15:00, zasedačka 2".into()],
+                time,
+            },
+            Note {
+                id: 2,
+                app: "Windows Update".into(),
+                aumid: String::new(),
+                title: "Restart je potřeba".into(),
+                text: vec![],
+                time,
+            },
+        ];
         let f = self.frame();
         let gfx = self.window.ui().gfx();
         gfx.off_screen(f.width, f.height, 1.5, back, |p| self.paint(p, &f, c))
@@ -478,6 +799,7 @@ impl Calendar {
                 p.fill(r, radius, c.hover);
             }
         };
+        self.paint_notes(p, &f.notes, c);
         p.fill(f.card, 10.0, card_fill(c));
         p.outline(f.card, 10.0, card_stroke(c));
         let text = today_text(v.today);
@@ -606,6 +928,21 @@ impl Calendar {
     fn under(&self, x: f32, y: f32) -> Option<Spot> {
         let f = self.frame();
         let v = self.view.get();
+        let n = &f.notes;
+        if n.clear.is_some_and(|r| r.contains(x, y)) {
+            return Some(Spot::ClearAll);
+        }
+        if n.quiet.contains(x, y) {
+            return Some(Spot::Quiet);
+        }
+        if n.list.contains(x, y) {
+            let places = self.note_places(n);
+            let close = |r: &Rect| Rect::new(r.x + r.w - 4.0 - 24.0, r.y + 6.0, 24.0, 24.0);
+            return places
+                .iter()
+                .find(|(_, r)| close(r).contains(x, y))
+                .map(|(id, _)| Spot::Dismiss(*id));
+        }
         if f.today.contains(x, y) {
             return Some(Spot::Today);
         }
@@ -644,6 +981,16 @@ impl Calendar {
     fn click(&self, spot: Spot) -> Result<()> {
         let mut v = self.view.get();
         match spot {
+            Spot::ClearAll => {
+                let ids: Vec<u32> = self.notes.borrow().iter().map(|n| n.id).collect();
+                notifications::clear();
+                return self.dismiss(&ids);
+            }
+            Spot::Quiet => {
+                let _ = system::quiet::set(!system::quiet::is_on());
+                return self.redraw();
+            }
+            Spot::Dismiss(id) => return self.dismiss(&[id]),
             Spot::Today => v.back_to_today(),
             Spot::Fold => {
                 self.folded.set(!self.folded.get());
@@ -697,6 +1044,13 @@ fn paint_pick(p: &Painter, r: Rect, text: &str, now: bool, shown: bool, hot: boo
     p.text(text, r, style, ink);
 }
 
+impl Calendar {
+    fn over_notes(&self) -> bool {
+        let (x, y) = self.mouse.get();
+        self.frame().notes.card.contains(x, y)
+    }
+}
+
 impl Handler for Calendar {
     fn event(&self, e: Event) {
         let result = match e {
@@ -704,7 +1058,15 @@ impl Handler for Calendar {
                 self.window.hide();
                 Ok(())
             }
+            Event::Wake => {
+                if self.take_notes() && self.window.visible() {
+                    self.place()
+                } else {
+                    Ok(())
+                }
+            }
             Event::Move(x, y) => {
+                self.mouse.set((x, y));
                 let spot = self.under(x, y);
                 if self.hot.replace(spot) == spot {
                     return;
@@ -719,6 +1081,13 @@ impl Handler for Calendar {
                 Some(spot) => self.click(spot),
                 None => Ok(()),
             },
+            Event::Wheel(w) if self.over_notes() => {
+                let n = self.frame().notes;
+                let most = (n.total - n.list.h).max(0.0);
+                self.scroll
+                    .set((self.scroll.get() - w * 60.0).clamp(0.0, most));
+                self.redraw()
+            }
             Event::Wheel(w) if !self.folded.get() => {
                 let mut v = self.view.get();
                 v.roll(if w > 0.0 { -1 } else { 1 });

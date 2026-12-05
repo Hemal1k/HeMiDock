@@ -4,6 +4,7 @@ pub mod access;
 pub mod keyboard;
 pub mod locale;
 mod network;
+pub mod notifications;
 pub mod power;
 mod privacy;
 pub mod quiet;
