@@ -292,6 +292,8 @@ mod tests {
             page.save_png(&folder.join(format!("control-sound-{name}.png")))?;
             let wifi = control.wifi_picture(&colors, back)?;
             wifi.save_png(&folder.join(format!("control-wifi-{name}.png")))?;
+            let bt = control.bluetooth_picture(&colors, back)?;
+            bt.save_png(&folder.join(format!("control-bluetooth-{name}.png")))?;
             let calendar = calendar::Calendar::new(ui, &config::test_folder(), None)?;
             let today = logic::date::Date::new(2026, 12, 5).days();
             let mut view = calendar::View::new(today, 0);

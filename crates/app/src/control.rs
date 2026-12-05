@@ -1,6 +1,7 @@
 //! The control center: the quick buttons in the order and choice of the settings, the sound with the microphone and the
 //! battery, the apps using the microphone, camera or location on top, and the settings of Windows at the bottom.
 
+mod bluetooth;
 mod wifi;
 
 use config::Settings;
@@ -342,6 +343,7 @@ enum Spot {
     AppVolume(usize),
     MicVolume,
     Wifi(wifi::Spot),
+    Bluetooth(bluetooth::Spot),
     Microphone,
     SoundSettings,
     BatterySettings,
@@ -721,6 +723,7 @@ pub struct Control {
     /// The page shown instead of the main one.
     page: RefCell<Option<SoundPage>>,
     wifi: RefCell<Option<wifi::Page>>,
+    bluetooth: RefCell<Option<bluetooth::Page>>,
     devices_came: Arc<Mutex<Option<SoundPage>>>,
     awake: Cell<bool>,
     /// The last place of the mouse.
@@ -745,6 +748,7 @@ impl Control {
             power_came: Arc::default(),
             page: RefCell::default(),
             wifi: RefCell::default(),
+            bluetooth: RefCell::default(),
             devices_came: Arc::default(),
             awake: Cell::default(),
             mouse: Cell::default(),
@@ -872,6 +876,7 @@ impl Control {
         self.dragged.set(None);
         *self.page.borrow_mut() = None;
         *self.wifi.borrow_mut() = None;
+        *self.bluetooth.borrow_mut() = None;
         self.read();
         self.read_light();
         self.read_media();
@@ -900,6 +905,10 @@ impl Control {
         // the radio switched elsewhere (a key of the keyboard, Settings)
         let radio = self.state.borrow().status.wifi_radio;
         if let Some(page) = self.wifi.borrow_mut().as_mut() {
+            page.follow(radio);
+        }
+        let radio = self.state.borrow().status.bluetooth_radio;
+        if let Some(page) = self.bluetooth.borrow_mut().as_mut() {
             page.follow(radio);
         }
         // not while a slider moves: each step of it is a change
@@ -944,6 +953,9 @@ impl Control {
     }
 
     fn height(&self) -> f32 {
+        if let Some(page) = &*self.bluetooth.borrow() {
+            return page.height(self.window.ui().gfx());
+        }
         if let Some(page) = &*self.wifi.borrow() {
             return page.height(self.window.ui().gfx());
         }
@@ -990,6 +1002,35 @@ impl Control {
         self.hot.set(None);
         if let Err(err) = self.place() {
             eprintln!("control center: {err}");
+        }
+    }
+
+    fn show_bluetooth(&self, on: bool) {
+        let radio = self.state.borrow().status.bluetooth_radio;
+        *self.bluetooth.borrow_mut() = on.then(|| bluetooth::Page::new(self.window.waker(), radio));
+        self.hot.set(None);
+        if let Err(err) = self.place() {
+            eprintln!("control center: {err}");
+        }
+    }
+
+    fn bluetooth_click(&self, spot: bluetooth::Spot) {
+        if spot == bluetooth::Spot::Back {
+            return self.show_bluetooth(false);
+        }
+        let ask = match self.bluetooth.borrow_mut().as_mut() {
+            Some(page) => page.click(spot),
+            None => return,
+        };
+        match ask {
+            bluetooth::Ask::Nothing => {}
+            bluetooth::Ask::Settings => self.open("ms-settings:bluetooth"),
+            bluetooth::Ask::Radio(on) => {
+                self.watch.set_radio(Radio::Bluetooth, on);
+                if let Some(page) = self.bluetooth.borrow_mut().as_mut() {
+                    page.switched(on, true);
+                }
+            }
         }
     }
 
@@ -1221,6 +1262,13 @@ impl Control {
         };
         let ui = self.window.ui();
         let c = ui.palette();
+        if let Some(page) = &*self.bluetooth.borrow() {
+            let hot = match self.hot.get() {
+                Some(Spot::Bluetooth(s)) => Some(s),
+                _ => None,
+            };
+            return back.draw(ui, |p| page.paint(p, &c, hot));
+        }
         if let Some(page) = &*self.wifi.borrow() {
             let hot = match self.hot.get() {
                 Some(Spot::Wifi(s)) => Some(s),
@@ -1277,6 +1325,16 @@ impl Control {
         let gfx = self.window.ui().gfx();
         let h = page.height(gfx);
         let hot = Some(wifi::Spot::Row(1));
+        gfx.off_screen(WIDTH, h, 1.5, back, |p| page.paint(p, c, hot))
+    }
+
+    /// A picture of the page of Bluetooth with sample devices.
+    #[cfg(test)]
+    pub fn bluetooth_picture(&self, c: &Palette, back: Color) -> Result<Pixels> {
+        let page = bluetooth::Page::sample(self.window.waker());
+        let gfx = self.window.ui().gfx();
+        let h = page.height(gfx);
+        let hot = Some(bluetooth::Spot::Device(1));
         gfx.off_screen(WIDTH, h, 1.5, back, |p| page.paint(p, c, hot))
     }
 
@@ -1573,6 +1631,11 @@ impl Control {
     }
 
     fn under(&self, x: f32, y: f32) -> Option<Spot> {
+        if let Some(page) = &*self.bluetooth.borrow() {
+            return page
+                .under(self.window.ui().gfx(), x, y)
+                .map(Spot::Bluetooth);
+        }
         if let Some(page) = &*self.wifi.borrow() {
             return page.under(self.window.ui().gfx(), x, y).map(Spot::Wifi);
         }
@@ -1655,6 +1718,8 @@ impl Control {
             }
             Spot::Arrow("net") if now.wifi_radio.is_some() => self.show_wifi(true),
             Spot::Wifi(spot) => self.wifi_click(spot),
+            Spot::Arrow("bt") if now.bluetooth_radio.is_some() => self.show_bluetooth(true),
+            Spot::Bluetooth(spot) => self.bluetooth_click(spot),
             Spot::Arrow(id) => {
                 let s = self.settings.borrow().clone();
                 if let Some(page) = tile(id, &st, &s).and_then(|t| t.arrow) {
@@ -1825,6 +1890,9 @@ fn paint_slider(p: &Painter, r: Rect, level: f32, c: &Palette) {
 impl Handler for Control {
     fn event(&self, e: Event) {
         match e {
+            Event::Key(VK_ESCAPE, _) if self.bluetooth.borrow().is_some() => {
+                return self.show_bluetooth(false);
+            }
             Event::Key(VK_ESCAPE, _) if self.wifi.borrow().is_some() => {
                 return self.show_wifi(false);
             }
@@ -1920,7 +1988,12 @@ impl Handler for Control {
                     .borrow_mut()
                     .as_mut()
                     .is_some_and(wifi::Page::take);
-                if (light || media || power || devices || wifi) && self.window.visible() {
+                let bt = self
+                    .bluetooth
+                    .borrow_mut()
+                    .as_mut()
+                    .is_some_and(bluetooth::Page::take);
+                if (light || media || power || devices || wifi || bt) && self.window.visible() {
                     let _ = self.place();
                 }
                 return;
