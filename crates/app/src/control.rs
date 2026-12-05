@@ -31,6 +31,7 @@ const BATTERY: f32 = 84.0;
 const LIGHT: f32 = 78.0;
 const MEDIA: f32 = 122.0;
 const POWER: f32 = 104.0;
+const COMBINED: f32 = 100.0;
 const POWER_NAME: Style = Style::new(Font::Text, 11.5, Align::Middle);
 const MEDIA_TITLE: Style = Style::new(Font::Semibold, 14.0, Align::Start);
 const MEDIA_SUB: Style = Style::new(Font::Text, 12.5, Align::Start);
@@ -415,6 +416,8 @@ struct Frame {
     media: Option<Rect>,
     power: Option<Rect>,
     battery: Option<Rect>,
+    /// The power mode and the battery in one card, when both are shown.
+    combined: Option<Rect>,
     settings: Rect,
 }
 
@@ -666,6 +669,62 @@ fn power_buttons(card: Rect) -> [(PowerMode, Rect); 3] {
     ]
 }
 
+/// "Charging", "1 h 30 min remaining" …
+fn battery_state(b: &system::Battery) -> String {
+    match (b.plugged, b.percent >= 100, b.seconds_left) {
+        (true, true, _) => t("Fully charged").to_string(),
+        (true, false, _) => t("Charging").to_string(),
+        (false, _, Some(s)) if s > 0 => t("{0} h {1} min remaining")
+            .replace("{0}", &(s / 3600).to_string())
+            .replace("{1}", &(s / 60 % 60).to_string()),
+        _ => t("On battery").to_string(),
+    }
+}
+
+/// The button of the battery saver, with its name or only its sign; dim while it cannot be used (only on battery).
+fn paint_saver(p: &Painter, r: Rect, saver: Option<bool>, named: bool, hot: bool, c: &Palette) {
+    let saving = saver == Some(true);
+    let (fill, ink) = if saving {
+        (c.accent, on_accent(c))
+    } else {
+        (c.control, c.text)
+    };
+    p.fill(r, 4.0, fill);
+    if !saving {
+        p.outline(r, 4.0, c.control_stroke);
+    }
+    let ink = if saver.is_none() {
+        ink.with_alpha(100)
+    } else {
+        ink
+    };
+    if hot && saver.is_some() {
+        p.fill(r, 4.0, c.hover);
+    }
+    if !named {
+        return p.glyph('\u{EBB4}', r, 14.0, ink);
+    }
+    p.glyph('\u{EBB4}', Rect::new(r.x + 6.0, r.y, 18.0, r.h), 13.0, ink);
+    let name = Rect::new(r.x + 28.0, r.y, r.w - 32.0, r.h);
+    p.text(t("Battery saver"), name, SMALL, ink);
+}
+
+/// The card of the power mode and the battery together: the saver and the settings at the right of the battery, the
+/// modes in one row under it.
+fn combined_parts(card: Rect) -> (Rect, Rect, [(PowerMode, Rect); 3]) {
+    let right = card.x + card.w - 12.0;
+    let gear = Rect::new(right - 28.0, card.y + 14.0, 28.0, 28.0);
+    let saver = Rect::new(gear.x - 6.0 - 40.0, card.y + 13.0, 40.0, 30.0);
+    let w = (card.w - 24.0 - 2.0 * 6.0) / 3.0;
+    let at = |i: f32| Rect::new(card.x + 12.0 + i * (w + 6.0), card.y + 56.0, w, 32.0);
+    let modes = [
+        (PowerMode::Efficiency, at(0.0)),
+        (PowerMode::Balanced, at(1.0)),
+        (PowerMode::Performance, at(2.0)),
+    ];
+    (saver, gear, modes)
+}
+
 /// The button of the battery saver, at the right of the battery.
 fn battery_saver(card: Rect) -> Rect {
     Rect::new(card.x + card.w - 12.0 - 132.0, card.y + 40.0, 132.0, 30.0)
@@ -709,7 +768,11 @@ fn frame(s: &Settings, st: &State) -> Frame {
         .filter_map(|id| tile(id, st, s).map(|tile| (id, tile)))
         .collect();
     let (mut tiles, mut sound, mut light, mut battery) = (vec![], None, None, None);
-    let (mut media, mut power) = (None, None);
+    let (mut media, mut power, mut combined) = (None, None, None);
+    let both = sections.contains(&"power")
+        && sections.contains(&"battery")
+        && st.power.is_some()
+        && now.battery.is_some();
     for section in sections {
         match section {
             "tiles" if !all.is_empty() => {
@@ -726,6 +789,11 @@ fn frame(s: &Settings, st: &State) -> Frame {
                         TILE,
                     );
                     tiles.push((*id, tile.clone(), at));
+                }
+            }
+            "power" | "battery" if both => {
+                if combined.is_none() {
+                    combined = Some(next(COMBINED));
                 }
             }
             "sound" if now.sound.is_some() => sound = Some(next(SOUND)),
@@ -748,6 +816,7 @@ fn frame(s: &Settings, st: &State) -> Frame {
         media,
         power,
         battery,
+        combined,
         settings,
     }
 }
@@ -1737,6 +1806,56 @@ impl Control {
                 p.glyph(glyph, b, 16.0, c.text);
             }
         }
+        if let (Some(r), Some(b), Some(mode)) = (f.combined, now.battery, self.state.borrow().power)
+        {
+            card(r);
+            let (saver, gear, modes) = combined_parts(r);
+            crate::status::paint_battery(p, b, r.x + 12.0, r.y + 28.0, 15.0, c);
+            let text_x = r.x + 12.0 + 40.0;
+            let text_w = saver.x - text_x - 6.0;
+            let percent = Rect::new(text_x, r.y + 10.0, text_w, 20.0);
+            p.text(&format!("{} %", b.percent), percent, TILE_NAME, c.text);
+            let state = Rect::new(text_x, r.y + 29.0, text_w, 16.0);
+            p.text(&battery_state(&b), state, SMALL, c.text2);
+            paint_saver(
+                p,
+                saver,
+                now.battery_saver,
+                false,
+                hot == Some(Spot::BatterySaver),
+                c,
+            );
+            lit(Spot::BatterySettings, gear);
+            p.glyph('\u{E9E9}', gear, 12.0, c.text);
+            for (m, b) in modes {
+                let on = m == mode;
+                let (fill, ink) = if on {
+                    (c.accent, on_accent(c))
+                } else {
+                    (c.control, c.text)
+                };
+                p.fill(b, 4.0, fill);
+                if !on {
+                    p.outline(b, 4.0, c.control_stroke);
+                }
+                lit(Spot::Power(m), b);
+                let (glyph, name) = match m {
+                    PowerMode::Efficiency => ('\u{EC0A}', "Efficiency"),
+                    PowerMode::Balanced => ('\u{E945}', "Balanced"),
+                    PowerMode::Performance => ('\u{EC4A}', "Performance"),
+                };
+                // the sign and the name in one line
+                let w = p.gfx.measure(t(name), POWER_NAME).min(b.w - 30.0);
+                let x = b.x + (b.w - 19.0 - w) / 2.0;
+                p.glyph(glyph, Rect::new(x, b.y, 13.0, b.h), 13.0, ink);
+                p.text(
+                    t(name),
+                    Rect::new(x + 19.0, b.y, w + 1.0, b.h),
+                    POWER_NAME,
+                    ink,
+                );
+            }
+        }
         if let (Some(r), Some(mode)) = (f.power, self.state.borrow().power) {
             card(r);
             p.text(
@@ -1783,42 +1902,9 @@ impl Control {
             lit(Spot::BatterySettings, gear);
             p.glyph('\u{E9E9}', gear, 12.0, c.text);
             let row = r.y + 36.0;
-            let state = match (b.plugged, b.percent >= 100, b.seconds_left) {
-                (true, true, _) => t("Fully charged").to_string(),
-                (true, false, _) => t("Charging").to_string(),
-                (false, _, Some(s)) if s > 0 => t("{0} h {1} min remaining")
-                    .replace("{0}", &(s / 3600).to_string())
-                    .replace("{1}", &(s / 60 % 60).to_string()),
-                _ => t("On battery").to_string(),
-            };
-            let saver = battery_saver(r);
-            let saving = now.battery_saver == Some(true);
-            let (fill, ink) = if saving {
-                (c.accent, on_accent(c))
-            } else {
-                (c.control, c.text)
-            };
-            p.fill(saver, 4.0, fill);
-            if !saving {
-                p.outline(saver, 4.0, c.control_stroke);
-            }
-            // only on battery: Windows saves only then
-            let ink = if now.battery_saver.is_none() {
-                ink.with_alpha(100)
-            } else {
-                ink
-            };
-            if now.battery_saver.is_some() {
-                lit(Spot::BatterySaver, saver);
-            }
-            p.glyph(
-                '\u{EBB4}',
-                Rect::new(saver.x + 6.0, saver.y, 18.0, saver.h),
-                13.0,
-                ink,
-            );
-            let name = Rect::new(saver.x + 28.0, saver.y, saver.w - 32.0, saver.h);
-            p.text(t("Battery saver"), name, SMALL, ink);
+            let state = battery_state(&b);
+            let hot_saver = hot == Some(Spot::BatterySaver);
+            paint_saver(p, battery_saver(r), now.battery_saver, true, hot_saver, c);
             crate::status::paint_battery(p, b, r.x + 12.0, row + 18.0, 15.0, c);
             let text_x = r.x + 12.0 + 40.0;
             p.text(
@@ -1900,6 +1986,18 @@ impl Control {
             && let Some((m, _)) = power_buttons(r).into_iter().find(|(_, b)| inside(b))
         {
             return Some(Spot::Power(m));
+        }
+        if let Some(r) = f.combined {
+            let (saver, gear, modes) = combined_parts(r);
+            if let Some((m, _)) = modes.into_iter().find(|(_, b)| inside(b)) {
+                return Some(Spot::Power(m));
+            }
+            if inside(&gear) {
+                return Some(Spot::BatterySettings);
+            }
+            if inside(&saver) && self.state.borrow().status.battery_saver.is_some() {
+                return Some(Spot::BatterySaver);
+            }
         }
         if let Some(r) = f.media {
             let at = media_parts(r).buttons.into_iter().find(|(_, b)| inside(b));

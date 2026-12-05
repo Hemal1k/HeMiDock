@@ -288,6 +288,10 @@ mod tests {
             status.wifi_radio = Some(true);
             status.bluetooth_radio = Some(false);
             status.network.name = "Wi-Fi: Domov".into();
+            let mut everything = settings.clone();
+            everything.quick_hidden = "keyboard|sticky|filter|brightness|media|sound".into();
+            let combined = control.picture(&everything, status.clone(), &colors, back)?;
+            combined.save_png(&folder.join(format!("control-combined-{name}.png")))?;
             let picture = control.picture(settings, status, &colors, back)?;
             picture.save_png(&folder.join(format!("control-{name}.png")))?;
             let page = control.page_picture(&colors, back)?;
