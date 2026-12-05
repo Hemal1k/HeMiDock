@@ -60,6 +60,8 @@ enum Spot {
     Arrow(usize, bool),
     /// Back from a sub-page.
     Back,
+    /// A colour of the accent row, 10 = "Choose…".
+    Swatch(usize, usize),
 }
 
 /// Where the keys go.
@@ -668,6 +670,29 @@ impl SettingsWindow {
             Row::Info(text) => p.text(text, r, BODY_END, c.text2),
             Row::Later => p.text(t("Not in HeMiDockRs yet"), r, BODY_END, c.text2),
             Row::Nav(_) => p.glyph('\u{E76C}', r, 12.0, c.text),
+            Row::Accent => {
+                let now = s.accent_color.to_uppercase();
+                let parts = accent_parts(r);
+                for (k, hex) in pages::ACCENTS.iter().enumerate() {
+                    let b = parts[k];
+                    p.fill(b, 6.0, hex_color(hex));
+                    if *hex == now {
+                        p.outline(b.inset(1.0), 5.0, c.text);
+                        p.glyph('\u{E73E}', b, 12.0, Color(0xFFFF_FFFF));
+                    } else if hot == Some(Spot::Swatch(i, k)) {
+                        p.outline(b, 6.0, c.text2);
+                    }
+                }
+                let choose = parts[10];
+                button(choose, hot == Some(Spot::Swatch(i, 10)));
+                let own = Rect::new(choose.x + 10.0, choose.y + (BOX - 16.0) / 2.0, 16.0, 16.0);
+                p.fill(own, 4.0, hex_color(&now));
+                if !pages::ACCENTS.contains(&now.as_str()) {
+                    p.outline(own, 4.0, c.text);
+                }
+                let text = Rect::new(own.x + 24.0, choose.y, choose.w - 34.0, BOX);
+                p.text(t("Choose…"), text, BODY, c.text);
+            }
             Row::Tray(n) => {
                 let f = self.facts.borrow();
                 let Some((path, _)) = f.tray_apps.get(*n) else {
@@ -721,6 +746,31 @@ impl SettingsWindow {
             }
             Row::Header | Row::Hint | Row::Gap => {}
         }
+    }
+
+    /// The colour dialog of Windows, opened on the accent colour of the settings: "#RRGGBB" when one was chosen.
+    fn choose_color(&self) -> Option<String> {
+        use windows::Win32::Foundation::COLORREF;
+        use windows::Win32::UI::Controls::Dialogs::{
+            CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW,
+        };
+        let rgb = hex_color(&self.settings.borrow().accent_color).0 & 0xFF_FFFF;
+        let swap = |v: u32| (v & 0xFF) << 16 | (v & 0xFF00) | (v >> 16 & 0xFF);
+        let mut own = pages::ACCENTS
+            .map(|h| COLORREF(swap(hex_color(h).0 & 0xFF_FFFF)))
+            .to_vec();
+        own.resize(16, COLORREF(0xFF_FFFF));
+        let mut dialog = CHOOSECOLORW {
+            lStructSize: size_of::<CHOOSECOLORW>() as u32,
+            hwndOwner: self.window.hwnd(),
+            rgbResult: COLORREF(swap(rgb)),
+            lpCustColors: own.as_mut_ptr(),
+            Flags: CC_RGBINIT | CC_FULLOPEN,
+            ..Default::default()
+        };
+        // SAFETY: the struct and the 16 colours live during the call.
+        let chosen = unsafe { ChooseColorW(&mut dialog) }.as_bool();
+        chosen.then(|| format!("#{:06X}", swap(dialog.rgbResult.0)))
     }
 
     /// The page chosen on the left: the page of a sub-page.
@@ -796,6 +846,12 @@ impl SettingsWindow {
                 Row::Nav(_) => {
                     if placed.card.contains(x, y) {
                         return Some(Spot::Row(i));
+                    }
+                }
+                Row::Accent => {
+                    let parts = accent_parts(placed.control);
+                    if let Some(k) = parts.iter().position(|b| b.contains(x, y)) {
+                        return Some(Spot::Swatch(i, k));
                     }
                 }
                 Row::Tray(_) => {
@@ -955,6 +1011,15 @@ impl SettingsWindow {
         match spot {
             Spot::Nav(n) => self.go_to(n),
             Spot::Back => self.go_to(self.back.get()),
+            Spot::Swatch(_, k) => {
+                let hex = match pages::ACCENTS.get(k) {
+                    Some(hex) => Some(hex.to_string()),
+                    None => self.choose_color(),
+                };
+                if let Some(hex) = hex {
+                    self.change(|s| s.accent_color = hex.clone());
+                }
+            }
             Spot::Search => {
                 if self.focus.get() != Focus::Search {
                     self.focus.set(Focus::Search);
@@ -1309,7 +1374,16 @@ impl SettingsWindow {
             .unwrap_or(0);
         self.go_to(n);
         self.more_open.set(true);
-        if !query.is_empty() {
+        // "#Title": the page scrolled to that row
+        if let Some(title) = query.strip_prefix('#') {
+            let row = self.pages.borrow()[n]
+                .items
+                .iter()
+                .position(|i| i.title == title);
+            if let Some(row) = row {
+                self.show_row(row);
+            }
+        } else if !query.is_empty() {
             self.field.borrow_mut().insert(query);
             self.focus.set(Focus::Search);
         }
@@ -1345,6 +1419,28 @@ fn search_box() -> Rect {
 
 fn nav_row(n: usize) -> Rect {
     Rect::new(12.0, 60.0 + n as f32 * (NAV_ROW + 4.0), NAV - 24.0, NAV_ROW)
+}
+
+/// The ten colours and the "Choose…" button.
+const ACCENT_WIDTH: f32 = 10.0 * 26.0 + 9.0 * 6.0 + 12.0;
+
+/// The places of the ten colours and of the button "Choose…" (the rest of the control).
+fn accent_parts(r: Rect) -> [Rect; 11] {
+    std::array::from_fn(|k| {
+        if k < 10 {
+            Rect::new(r.x + k as f32 * 32.0, r.y + (BOX - 26.0) / 2.0, 26.0, 26.0)
+        } else {
+            Rect::new(r.x + ACCENT_WIDTH, r.y, r.w - ACCENT_WIDTH, BOX)
+        }
+    })
+}
+
+/// "#RRGGBB" as a colour; grey when it is not one.
+fn hex_color(hex: &str) -> Color {
+    let rgb = hex
+        .strip_prefix('#')
+        .and_then(|h| u32::from_str_radix(h, 16).ok());
+    Color(0xFF00_0000 | rgb.unwrap_or(0x80_8080) & 0xFF_FFFF)
 }
 
 /// The button back of a sub-page, before its title.
@@ -1415,6 +1511,7 @@ fn control_place(gfx: &ui::Gfx, row: &Row, card: Rect, s: &Settings) -> Rect {
         Row::Quick(..) => middle(124.0, BOX),
         Row::Nav(_) => middle(20.0, BOX),
         Row::Item(List::Places, ..) => middle(100.0, BOX),
+        Row::Accent => middle(ACCENT_WIDTH + gfx.measure(t("Choose…"), BODY) + 44.0, BOX),
         Row::Tray(_) => {
             let text = gfx
                 .measure(t("Shown"), BODY)

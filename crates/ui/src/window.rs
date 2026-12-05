@@ -38,6 +38,8 @@ pub struct Ui {
     glass: Cell<i32>,
     /// Lighter drawing: solid panels and no animations.
     lighter: Cell<bool>,
+    /// `ThemeMode` and the own accent colour of the settings.
+    theme: Cell<(i32, Option<u32>)>,
     /// All windows, to tell them of another look.
     windows: RefCell<Vec<isize>>,
     _queue: DispatcherQueueController,
@@ -67,6 +69,7 @@ impl Ui {
                 speed: Cell::new(1.0),
                 glass: Cell::new(0),
                 lighter: Cell::new(false),
+                theme: Cell::new((0, None)),
                 windows: RefCell::default(),
                 _queue: queue,
             }))
@@ -117,6 +120,20 @@ impl Ui {
             unsafe { SendMessageW(HWND(h as *mut _), WM_SETTINGCHANGE, None, None) };
         }
     }
+    /// Light or dark as the settings say and their own accent colour (0xRRGGBB); every window takes them as another
+    /// theme.
+    pub fn set_theme(&self, mode: i32, accent: Option<u32>) {
+        if self.theme.replace((mode, accent)) == (mode, accent) {
+            return;
+        }
+        self.palette.set(Palette::of(mode, accent));
+        let all = self.windows.borrow().clone();
+        for h in all {
+            // SAFETY: a message without pointers; it fails for a window that is gone.
+            unsafe { SendMessageW(HWND(h as *mut _), WM_SETTINGCHANGE, None, None) };
+        }
+    }
+
     pub fn set_speed(&self, speed: f32) {
         self.speed.set(speed);
     }
@@ -602,7 +619,8 @@ impl Window {
                 self.send(Event::Scale);
             }
             WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => {
-                self.ui.palette.set(Palette::of_windows());
+                let (mode, accent) = self.ui.theme.get();
+                self.ui.palette.set(Palette::of(mode, accent));
                 let _ = self.apply_theme();
                 self.send(Event::Theme);
             }

@@ -78,10 +78,26 @@ impl Palette {
 
     /// As Windows is set now.
     pub fn of_windows() -> Palette {
-        let light = dword(PERSONALIZE, w!("AppsUseLightTheme")).is_some_and(|v| v != 0);
-        let shades = accent_shades();
-        // the accent of controls: a lighter shade on the dark theme, a darker one on the light theme
-        Palette::new(light, if light { shades[4] } else { shades[1] })
+        Palette::of(0, None)
+    }
+
+    /// `ThemeMode` (0 = as the apps of Windows, 1 = light, 2 = dark) and an own accent colour 0xRRGGBB, else the one of
+    /// Windows.
+    pub fn of(mode: i32, accent: Option<u32>) -> Palette {
+        let light = match mode {
+            1 => true,
+            2 => false,
+            _ => dword(PERSONALIZE, w!("AppsUseLightTheme")).is_some_and(|v| v != 0),
+        };
+        let accent = accent.map_or_else(
+            || {
+                let shades = accent_shades();
+                // the accent of controls: a lighter shade on the dark theme, a darker one on the light theme
+                if light { shades[4] } else { shades[1] }
+            },
+            |rgb| Color(0xFF00_0000 | rgb),
+        );
+        Palette::new(light, accent)
     }
 }
 

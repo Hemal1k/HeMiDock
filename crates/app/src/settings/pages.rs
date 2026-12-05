@@ -54,7 +54,15 @@ pub enum Row {
     Gap,
     /// The app of `Facts::tray_apps` at this place: shown or hidden for good.
     Tray(usize),
+    /// The own accent colour: ten colours and one of Windows' colour dialog.
+    Accent,
 }
+
+/// The colours offered for the accent, as in HeMiDock.
+pub const ACCENTS: [&str; 10] = [
+    "#0078D4", "#5B5FC7", "#8764B8", "#C239B3", "#D13438", "#F7630C", "#F7B500", "#107C10",
+    "#00B294", "#69797E",
+];
 
 /// The icons of the program are not hidden for good (the paths are compared without case, as Windows does).
 pub fn tray_shown(s: &Settings, path: &str) -> bool {
@@ -461,7 +469,8 @@ fn general(r: &mut Rows, f: &Facts) {
     r.add("Dark from", None, Row::Time("OsThemeDarkAt"))
         .when(|s, _| s.os_theme_schedule == 2);
     r.choice("Color palette", "AccentMode", &["Automatic", "Custom"]);
-    r.later("Color").when(|s, _| s.accent_mode == 1);
+    r.add("Color", None, Row::Accent)
+        .when(|s, _| s.accent_mode == 1);
     r.choice("Transparency", "GlassMode", &["Automatic", "On", "Off"])
         .when(|s, f| !lighter(s, f));
     r.slider(

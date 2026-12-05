@@ -384,6 +384,10 @@ mod tests {
                 let page = if page.is_empty() { "search" } else { page };
                 shot.save_png(&folder.join(format!("settings-{page}-{name}.png")))?;
             }
+            let mut own = settings.clone();
+            (own.accent_mode, own.accent_color) = (1, "#C239B3".into());
+            let shot = window.picture(&own, "general", "#Color", &colors)?;
+            shot.save_png(&folder.join(format!("settings-accent-{name}.png")))?;
             let picture = control.picture(settings, status, &colors, back)?;
             picture.save_png(&folder.join(format!("control-{name}.png")))?;
             let page = control.page_picture(&colors, back)?;

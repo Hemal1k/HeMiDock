@@ -670,6 +670,7 @@ impl Dock {
         let saving = s.low_graphics_on_battery && system::quick::saving_energy();
         let lighter = s.low_graphics_on || saving || *LEGACY.get_or_init(system::quick::legacy_gpu);
         self.window.ui().set_look(s.glass_mode, lighter);
+        self.window.ui().set_theme(s.theme_mode, own_accent(s));
     }
 
     /// The window zones as the settings say, in the accent colour.
@@ -1983,6 +1984,14 @@ fn window_item(e: &Entry, w: &TaskWindow) -> MenuItem {
     let glyph = if w.active { '\u{E73E}' } else { ' ' };
     let w = w.clone();
     MenuItem::new(glyph, text, move || w.activate())
+}
+
+/// The own accent colour of the settings (`AccentMode` 1, "#RRGGBB").
+fn own_accent(s: &Settings) -> Option<u32> {
+    let hex = s.accent_color.strip_prefix('#')?;
+    (s.accent_mode == 1 && hex.len() == 6)
+        .then(|| u32::from_str_radix(hex, 16).ok())
+        .flatten()
 }
 
 /// The keys of Windows taken over and the own shortcuts, as the settings say.
