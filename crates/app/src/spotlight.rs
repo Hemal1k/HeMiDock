@@ -301,7 +301,8 @@ impl Spotlight {
         None
     }
 
-    fn run(&self, i: usize) {
+    /// `admin`: Ctrl+Shift, as administrator.
+    fn run(&self, i: usize, admin: bool) {
         let item = match self.rows.borrow().get(i) {
             Some(Row::Item(item)) => item.clone(),
             _ => return,
@@ -311,7 +312,7 @@ impl Spotlight {
             What::Number => {
                 ui::copy_text(self.window.hwnd(), &item.key);
             }
-            What::Folder(_) | What::App => programs::open(&item.key, "", false),
+            What::Folder(_) | What::App => programs::open(&item.key, "", admin),
         }
     }
 
@@ -343,17 +344,23 @@ impl Spotlight {
                 self.search();
                 return self.replace();
             }
-            VK_DOWN if count > 0 => {
-                self.selected.set((self.selected.get() + 1) % count);
+            // as in Start (the user, 2026-12-04): Tab, Page Up and Down too
+            VK_DOWN | VK_UP | VK_TAB if count > 0 => {
+                let back = k == VK_UP || k == VK_TAB && m.shift;
+                let step = if back { count - 1 } else { 1 };
+                self.selected.set((self.selected.get() + step) % count);
                 self.show_chosen();
             }
-            VK_UP if count > 0 => {
-                self.selected.set((self.selected.get() + count - 1) % count);
+            VK_NEXT | VK_PRIOR if count > 0 => {
+                let now = self.selected.get() as i32;
+                let by = if k == VK_NEXT { 6 } else { -6 };
+                self.selected
+                    .set((now + by).clamp(0, count as i32 - 1) as usize);
                 self.show_chosen();
             }
             VK_RETURN => {
                 if let Some(&i) = self.items().get(self.selected.get()) {
-                    self.run(i);
+                    self.run(i, m.ctrl && m.shift);
                 }
                 return Ok(());
             }
@@ -397,7 +404,7 @@ impl Handler for Spotlight {
             }
             Event::Up(Button::Left, x, y) => {
                 if let Some(i) = self.row_at(x, y) {
-                    self.run(i);
+                    self.run(i, false);
                     Ok(())
                 } else if y < FIELD {
                     let gfx = self.window.ui().gfx();
