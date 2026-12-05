@@ -593,6 +593,22 @@ impl Dock {
         layer.draw(ui, |p| look.app(p, i, r.w, &ui.palette()))
     }
 
+    /// A setting changed here (a shortcut): the dock takes it at once; written only into the test copy.
+    fn change_settings(&self, change: impl FnOnce(&mut Settings)) -> Result<()> {
+        let old = self.look();
+        let mut s = old.settings.clone();
+        change(&mut s);
+        if let Some(folder) = &self.save
+            && let Err(e) = std::fs::write(folder.join("settings.json"), s.to_json())
+        {
+            eprintln!("settings.json: {e}");
+        }
+        let (_, scale) = monitor_work_area(self.monitor);
+        let new = Look::new(s, old.entries.clone(), scale, Some(&old));
+        *self.look.borrow_mut() = Rc::new(new);
+        self.build()
+    }
+
     /// The notifications were looked at: none is new now. Written only into the test copy.
     fn mark_seen(&self) -> Result<()> {
         let now = system::notifications::now();
@@ -1395,7 +1411,8 @@ impl Dock {
                 shell::desktop::toggle_topmost(accent, s.dock_outline);
                 Ok(())
             }
-            // the automatic hiding, the zones, the workspaces and the settings come later
+            "autohide" => self.change_settings(|s| s.auto_hide = !s.auto_hide),
+            // the zones, the workspaces and the settings come later
             _ => Ok(()),
         }
     }
