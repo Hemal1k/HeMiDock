@@ -369,6 +369,17 @@ impl Window {
         let _ = unsafe { SetForegroundWindow(self.hwnd) };
     }
 
+    /// The mouse goes on coming here when it leaves the window.
+    pub fn capture(&self) {
+        // SAFETY: a plain call.
+        unsafe { SetCapture(self.hwnd) };
+    }
+
+    pub fn release_capture(&self) {
+        // SAFETY: a plain call.
+        let _ = unsafe { ReleaseCapture() };
+    }
+
     pub fn waker(&self) -> Waker {
         Waker(self.hwnd.0 as isize)
     }

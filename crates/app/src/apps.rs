@@ -272,9 +272,56 @@ pub fn entries(pins: &[Pin], windows: Vec<TaskWindow>, all: &dyn Programs) -> Ve
     list
 }
 
+/// Where a dragged pin goes when let go at `x`: its new index among the pins, and where the line between icons is drawn.
+/// `places` are the icons of `entries`; the pins are left of the other apps.
+pub fn drop_place(
+    entries: &[Entry],
+    places: &[ui::Rect],
+    moved: usize,
+    x: f32,
+) -> Option<(usize, f32)> {
+    let others: Vec<(usize, &ui::Rect)> = entries
+        .iter()
+        .zip(places)
+        .filter_map(|(e, r)| e.pin.filter(|&p| p != moved).map(|p| (p, r)))
+        .collect();
+    let (_, last) = others.last()?;
+    // the pins after the moved one move one place to the left
+    let index = |p: usize| if p > moved { p - 1 } else { p };
+    let gap = |r: &ui::Rect| {
+        places
+            .iter()
+            .find(|o| o.x > r.x)
+            .map_or(0.0, |o| (o.x - r.x - r.w) / 2.0)
+    };
+    Some(match others.iter().find(|(_, r)| r.x + r.w / 2.0 > x) {
+        Some((p, r)) => (index(*p), r.x - gap(last)),
+        None => (others.len(), last.x + last.w + gap(last)),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pin_moves() {
+        let pin = |p| Entry {
+            pin: Some(p),
+            ..Entry::default()
+        };
+        let entries = [pin(0), pin(1), pin(2), Entry::default()];
+        let places: Vec<ui::Rect> = (0..4)
+            .map(|i| ui::Rect::new(i as f32 * 50.0, 0.0, 40.0, 40.0))
+            .collect();
+        // the first one after the second
+        assert_eq!(drop_place(&entries, &places, 0, 90.0), Some((1, 95.0)));
+        // the last one to the front
+        assert_eq!(drop_place(&entries, &places, 2, 5.0), Some((0, -5.0)));
+        // to the end, past the running app
+        assert_eq!(drop_place(&entries, &places, 0, 300.0), Some((2, 145.0)));
+        assert_eq!(drop_place(&entries[..1], &places, 0, 5.0), None);
+    }
 
     struct Fake;
 

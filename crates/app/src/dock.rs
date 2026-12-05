@@ -245,6 +245,20 @@ fn place_of(p: &Places, part: Part) -> Option<Rect> {
     }
 }
 
+/// A pinned app pressed with the left button.
+#[derive(Clone, Copy)]
+struct Drag {
+    /// In the entries.
+    entry: usize,
+    pin: usize,
+    from: f32,
+    /// It moved far enough: a click no more.
+    moving: bool,
+}
+
+/// The mouse moves this far before an icon is dragged.
+const DRAG_START: f32 = 6.0;
+
 /// The drawn parts of the window.
 struct Layers {
     places: Places,
@@ -254,6 +268,8 @@ struct Layers {
     start: Option<Layer>,
     apps: Vec<Layer>,
     marks: Layer,
+    /// Where a dragged icon goes.
+    line: Layer,
     /// The tray icons and the arrow.
     tray: Layer,
     status: Option<Layer>,
@@ -292,6 +308,7 @@ pub struct Dock {
     starting: RefCell<HashMap<String, Instant>>,
     /// The mouse button is down there.
     pressed: Cell<Option<Part>>,
+    drag: Cell<Option<Drag>>,
     /// An update comes soon.
     waiting: Cell<bool>,
     look: RefCell<Rc<Look>>,
@@ -347,6 +364,7 @@ impl Dock {
             save,
             starting: RefCell::default(),
             pressed: Cell::default(),
+            drag: Cell::default(),
             waiting: Cell::default(),
             layers: RefCell::default(),
             hot: Cell::default(),
@@ -583,6 +601,15 @@ impl Dock {
                 motion::soften_scale(&l.visual()?, 100.0 * ui.speed())?;
             }
         }
+        let line = add(Rect::new(0.0, 0.0, 2.0, look.sizes.slot))?;
+        line.draw(ui, |p| {
+            p.fill(
+                Rect::new(0.0, 0.0, 2.0, look.sizes.slot),
+                1.0,
+                ui.palette().accent,
+            )
+        })?;
+        line.visual()?.SetOpacity(0.0)?;
         let tray = add(whole)?;
         let status = places.status.map(add).transpose()?;
         let clock = places.clock.map(add).transpose()?;
@@ -593,6 +620,7 @@ impl Dock {
             start,
             apps,
             marks,
+            line,
             tray,
             status,
             clock,
@@ -976,15 +1004,88 @@ impl Dock {
         self.menu.open(items, self.above(x))
     }
 
+    /// The pressed pin follows the mouse, a line shows its new place.
+    fn drag_to(&self, x: f32) -> Result<bool> {
+        let (Some(mut d), Some(l)) = (self.drag.get(), self.layers()) else {
+            return Ok(false);
+        };
+        if !d.moving {
+            if (x - d.from).abs() < DRAG_START {
+                return Ok(true);
+            }
+            d.moving = true;
+            self.drag.set(Some(d));
+            self.tip.hide();
+            self.preview.hide();
+            self.window.stop_timer(PREVIEW);
+            self.point(None)?;
+        }
+        let (look, r) = (self.look(), l.places.apps[d.entry]);
+        let ends = (0.0, l.places.width - r.w);
+        l.apps[d.entry].place((x - r.w / 2.0).clamp(ends.0, ends.1), r.y)?;
+        let place = apps::drop_place(&look.entries, &l.places.apps, d.pin, x);
+        if let Some((_, at)) = place {
+            l.line.place(at - 1.0, r.y)?;
+        }
+        l.line
+            .visual()?
+            .SetOpacity(if place.is_some() { 1.0 } else { 0.0 })?;
+        Ok(true)
+    }
+
+    /// True when a drag ended here: no click then.
+    fn drop(&self, x: f32) -> Result<bool> {
+        let Some(d) = self.drag.take() else {
+            return Ok(false);
+        };
+        self.window.release_capture();
+        if !d.moving {
+            return Ok(false);
+        }
+        self.pressed.set(None);
+        let (look, l) = (self.look(), self.layers());
+        let place = l
+            .as_ref()
+            .and_then(|l| apps::drop_place(&look.entries, &l.places.apps, d.pin, x));
+        match place {
+            Some((to, _)) if to != d.pin => self.change_pins(|pins| {
+                let pin = pins.remove(d.pin);
+                pins.insert(to.min(pins.len()), pin);
+            })?,
+            _ => {}
+        }
+        // the icons go back to their places, or to the new ones
+        self.build()?;
+        Ok(true)
+    }
+
     fn handle(&self, e: Event) -> Result<()> {
         match e {
-            Event::Move(x, y) => self.point(Some((x, y))),
+            Event::Move(x, y) => {
+                if self.drag_to(x)? && self.drag.get().is_some_and(|d| d.moving) {
+                    return Ok(());
+                }
+                self.point(Some((x, y)))
+            }
+            // the mouse is held by the dock
+            Event::Leave if self.drag.get().is_some() => Ok(()),
             Event::Leave => {
                 self.pressed.set(None);
                 self.point(None)
             }
             Event::Down(b, x, y) => {
                 self.pressed.set(self.under(x, y));
+                if let (Button::Left, Some(Part::App(i))) = (b, self.under(x, y))
+                    && let Some(pin) = self.look().entries[i].pin
+                {
+                    self.drag.set(Some(Drag {
+                        entry: i,
+                        pin,
+                        from: x,
+                        moving: false,
+                    }));
+                    self.window.capture();
+                }
                 if let Some(Part::Tray(i)) = self.under(x, y)
                     && let (Some(t), Some((icon, _))) = (self.tray(), self.tray_icon(i))
                 {
@@ -992,6 +1093,7 @@ impl Dock {
                 }
                 Ok(())
             }
+            Event::Up(Button::Left, x, _) if self.drop(x)? => Ok(()),
             Event::Up(b, x, y) => self.release(b, x, y),
             Event::Timer(PREVIEW) => {
                 self.window.stop_timer(PREVIEW);
@@ -1030,7 +1132,7 @@ impl Dock {
                 Ok(())
             }
             // nothing moves under a pressed button, the click would be lost
-            Event::Timer(SOON) if self.pressed.get().is_none() => {
+            Event::Timer(SOON) if self.pressed.get().is_none() && self.drag.get().is_none() => {
                 self.window.stop_timer(SOON);
                 self.waiting.set(false);
                 self.update_apps()?;
