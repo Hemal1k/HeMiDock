@@ -203,6 +203,15 @@ pub enum WindowKind {
     Tip,
     /// An ordinary window with a frame and a title, in the taskbar: the settings.
     Normal,
+    /// A small window with a title, on top, of a size of its own: a question.
+    Dialog,
+}
+
+impl WindowKind {
+    /// With the frame and the title of Windows.
+    fn framed(self) -> bool {
+        matches!(self, WindowKind::Normal | WindowKind::Dialog)
+    }
 }
 
 pub struct Window {
@@ -248,11 +257,15 @@ impl Window {
                     ..Default::default()
                 });
             });
-            let normal = kind == WindowKind::Normal;
+            let normal = kind.framed();
             let (ex, style) = match kind {
                 WindowKind::Normal => (
                     WS_EX_APPWINDOW | WS_EX_NOREDIRECTIONBITMAP,
                     WS_OVERLAPPEDWINDOW,
+                ),
+                WindowKind::Dialog => (
+                    WS_EX_TOPMOST | WS_EX_DLGMODALFRAME | WS_EX_NOREDIRECTIONBITMAP,
+                    WS_CAPTION | WS_SYSMENU,
                 ),
                 WindowKind::Popup => (
                     WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP,
@@ -346,7 +359,7 @@ impl Window {
             unsafe { DwmSetWindowAttribute(self.hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, value, 4) };
         let c = self.ui.compositor();
         // the settings stay solid, as Windows Settings without its Mica
-        if self.kind != WindowKind::Normal
+        if !self.kind.framed()
             && self.ui.glass()
             && let Ok(glass) = acrylic::brush(c, p.light)
         {
@@ -367,6 +380,11 @@ impl Window {
     }
     pub fn hwnd(&self) -> HWND {
         self.hwnd
+    }
+    /// The title in the frame and the taskbar.
+    pub fn set_title(&self, title: &str) {
+        // SAFETY: a plain call with a text that lives during it.
+        let _ = unsafe { SetWindowTextW(self.hwnd, &HSTRING::from(title)) };
     }
     /// Pixels in a point.
     pub fn scale(&self) -> f32 {
@@ -423,7 +441,7 @@ impl Window {
     pub fn show(&self) {
         // SAFETY: calls on the own window.
         unsafe {
-            if self.kind == WindowKind::Normal {
+            if self.kind.framed() {
                 let _ = ShowWindow(self.hwnd, SW_SHOWNORMAL);
                 let _ = SetForegroundWindow(self.hwnd);
                 return;
@@ -554,7 +572,12 @@ impl Window {
                 self.send(Event::Down(button, x, y));
             }
             WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => self.send(Event::Up(button, x, y)),
-            WM_MOUSEACTIVATE if !matches!(self.kind, WindowKind::Popup | WindowKind::Normal) => {
+            WM_MOUSEACTIVATE
+                if !matches!(
+                    self.kind,
+                    WindowKind::Popup | WindowKind::Normal | WindowKind::Dialog
+                ) =>
+            {
                 return Some(LRESULT(MA_NOACTIVATE as isize));
             }
             WM_KEYDOWN => {
@@ -580,7 +603,7 @@ impl Window {
             }
             WM_ACTIVATE => self.send(Event::Active(wp.0 & 0xFFFF != 0)),
             WM_CLOSE => self.send(Event::Close),
-            WM_SIZE if self.kind == WindowKind::Normal => self.send(Event::Size),
+            WM_SIZE if self.kind.framed() => self.send(Event::Size),
             WM_GETMINMAXINFO if self.kind == WindowKind::Normal => {
                 let s = self.scale();
                 // SAFETY: Windows gives the struct with the message.
@@ -598,7 +621,7 @@ impl Window {
             _ if m == explorer_started() => self.send(Event::Explorer),
             WM_TIMER => self.send(Event::Timer(wp.0)),
             WM_DPICHANGED => {
-                if self.kind == WindowKind::Normal {
+                if self.kind.framed() {
                     // SAFETY: Windows gives the new place with the message.
                     let r = unsafe { *(lp.0 as *const RECT) };
                     let (w, h) = (r.right - r.left, r.bottom - r.top);

@@ -1500,7 +1500,7 @@ impl Handler for SettingsWindow {
 }
 
 /// The background of the window, as Windows Settings without its Mica.
-fn back(c: &Palette) -> Color {
+pub(crate) fn back(c: &Palette) -> Color {
     if c.light {
         Color(0xFFF3_F3F3)
     } else {

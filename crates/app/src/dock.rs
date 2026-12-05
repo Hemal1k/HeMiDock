@@ -375,6 +375,8 @@ pub struct Dock {
     start: Rc<Start>,
     spotlight: Rc<Spotlight>,
     settings_window: Rc<crate::settings::window::SettingsWindow>,
+    /// Asks for a name.
+    prompt: Rc<crate::prompt::Prompt>,
     /// Light and dark Windows by the sun or at own times.
     theme: crate::theme_schedule::ThemeSchedule,
     /// The Win key and its shortcuts, while the dock is in place of the taskbar.
@@ -467,6 +469,7 @@ impl Dock {
             spotlight: Spotlight::new(ui, start.clone())?,
             theme: crate::theme_schedule::ThemeSchedule::start(),
             settings_window: crate::settings::window::SettingsWindow::new(ui)?,
+            prompt: crate::prompt::Prompt::new(ui)?,
             start,
             keys,
             look: RefCell::new(Rc::new(Look::new(settings, entries, scale, None))),
@@ -1401,6 +1404,27 @@ impl Dock {
                     }
                 }
             });
+            // empty: the name of the app again
+            let name = e.name.clone();
+            let rename = self.later(move |d| {
+                let me = d.me.get().cloned().unwrap_or_default();
+                let question = t("Name in the dock (empty = the app's name)");
+                d.prompt.ask(t("Rename"), question, &name, move |text| {
+                    let Some(d) = me.upgrade() else {
+                        return;
+                    };
+                    let text = text.trim().to_string();
+                    let result = d.change_pins(|pins| {
+                        if let Some(p) = pins.get_mut(pin) {
+                            p.name = (!text.is_empty()).then_some(text);
+                        }
+                    });
+                    if let Err(e) = result {
+                        eprintln!("rename: {e}");
+                    }
+                })
+            });
+            items.push(MenuItem::new('\u{E8AC}', t("Rename…"), rename));
             items.push(MenuItem::new('\u{E8B9}', t("Change icon…"), change));
             if e.own_icon.is_some() {
                 let original = self.later(move |d| {

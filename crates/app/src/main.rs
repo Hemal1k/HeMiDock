@@ -11,6 +11,7 @@ mod items;
 mod layout;
 mod own_picture;
 mod preview;
+mod prompt;
 mod settings;
 mod spotlight;
 mod start;
@@ -396,6 +397,15 @@ mod tests {
                 }
             })?;
             looks.save_png(&folder.join(format!("start-looks-{name}.png")))?;
+            let prompt = prompt::Prompt::new(ui)?;
+            let question = logic::text::t("Name in the dock (empty = the app's name)");
+            let shot = prompt.picture(
+                logic::text::t("Rename"),
+                question,
+                "Visual Studio Code",
+                &colors,
+            )?;
+            shot.save_png(&folder.join(format!("prompt-{name}.png")))?;
             let mut own = settings.clone();
             (own.accent_mode, own.accent_color) = (1, "#C239B3".into());
             let shot = window.picture(&own, "general", "#Color", &colors)?;
