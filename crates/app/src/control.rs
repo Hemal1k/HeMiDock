@@ -1681,15 +1681,26 @@ impl Control {
             let arrow_w = if tile.arrow.is_some() { 26.0 } else { 0.0 };
             let text_x = circle.x + 42.0;
             let text_w = r.x + r.w - 10.0 - arrow_w - text_x;
-            p.text(
-                &tile.name,
-                Rect::new(text_x, r.y + 8.0, text_w, 18.0),
-                TILE_NAME,
-                c.text,
-            );
+            // a long name takes two lines (whole words), the block of both texts stays in the middle
+            let state_y = if p.gfx.measure(&tile.name, TILE_NAME) > text_w {
+                let name_h = p
+                    .gfx
+                    .wrapped_height(&tile.name, TILE_NAME, text_w)
+                    .min(34.0);
+                let top = r.y + ((r.h - name_h - 16.0) / 2.0).max(1.0);
+                let name = Rect::new(text_x, top, text_w, name_h);
+                p.clip(name, |p| {
+                    p.text_wrapped(&tile.name, name, TILE_NAME, c.text)
+                });
+                top + name_h
+            } else {
+                let name = Rect::new(text_x, r.y + 8.0, text_w, 18.0);
+                p.text(&tile.name, name, TILE_NAME, c.text);
+                r.y + 26.0
+            };
             p.text(
                 &tile.state,
-                Rect::new(text_x, r.y + 26.0, text_w, 16.0),
+                Rect::new(text_x, state_y, text_w, 16.0),
                 SMALL,
                 c.text2,
             );
