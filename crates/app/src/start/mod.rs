@@ -427,6 +427,8 @@ pub struct Start {
     me: RefCell<Weak<Start>>,
     window: Rc<Window>,
     menu: Rc<Menu>,
+    /// Opens the page of Start in the settings.
+    on_settings: RefCell<Option<Box<dyn Fn()>>>,
     model: RefCell<Model>,
     loaded: Loaded,
     settings: RefCell<Settings>,
@@ -474,6 +476,7 @@ impl Start {
             me: RefCell::default(),
             window,
             menu: Menu::new(ui)?,
+            on_settings: RefCell::default(),
             model: RefCell::new(Model {
                 pins,
                 usage,
@@ -1139,6 +1142,28 @@ impl Start {
         }
     }
 
+    pub fn set_on_settings(&self, open: impl Fn() + 'static) {
+        *self.on_settings.borrow_mut() = Some(Box::new(open));
+    }
+
+    /// A right click on empty space: the settings of Start.
+    fn settings_menu(&self) {
+        let me = self.me.borrow().clone();
+        let open = move || {
+            if let Some(start) = me.upgrade() {
+                start.window.hide();
+                if let Some(open) = &*start.on_settings.borrow() {
+                    open();
+                }
+            }
+        };
+        let items = vec![MenuItem::new('\u{E713}', t("Start menu settings"), open)];
+        let mut at = POINT::default();
+        // SAFETY: a local struct.
+        let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut at) };
+        let _ = self.menu.open(items, at);
+    }
+
     fn entry_menu(&self, i: usize) {
         let rows = self.rows();
         let Some(item) = rows
@@ -1343,8 +1368,10 @@ impl Handler for Start {
                 }
             }
             Event::Up(Button::Right, x, y) => {
-                if let Some(Spot::Row(i)) = self.under(x, y) {
-                    self.entry_menu(i);
+                match self.under(x, y) {
+                    Some(Spot::Row(i)) => self.entry_menu(i),
+                    None => self.settings_menu(),
+                    _ => {}
                 }
                 return;
             }

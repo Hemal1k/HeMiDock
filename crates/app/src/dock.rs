@@ -509,6 +509,14 @@ impl Dock {
                 eprintln!("{e}");
             }
         });
+        let opens = weak.clone();
+        dock.start.set_on_settings(move || {
+            if let Some(d) = opens.upgrade()
+                && let Err(e) = d.open_settings(Some("start"))
+            {
+                eprintln!("{e}");
+            }
+        });
         let changes = weak.clone();
         dock.settings_window.set_on_change(move |change| {
             if let Some(d) = changes.upgrade()
@@ -1605,14 +1613,22 @@ impl Dock {
         if part == Some(Part::Start) {
             return self.menu.open(self.power_menu(), self.start_point());
         }
-        let mut items = match part {
+        let items = match part {
             Some(Part::App(i)) => self.app_menu(i),
-            _ => vec![],
+            // a right click on the dock itself: Task Manager, the settings, quit (the taskbar of Windows comes back)
+            _ => vec![
+                MenuItem::new('\u{E9D9}', t("Task Manager"), || {
+                    programs::open("taskmgr.exe", "", false);
+                }),
+                MenuItem::new(
+                    '\u{E713}',
+                    t("Settings"),
+                    self.later(|d| d.open_settings(None)),
+                ),
+                MenuItem::line(),
+                MenuItem::new('\u{E7E8}', t("Quit"), quit),
+            ],
         };
-        if !items.is_empty() {
-            items.push(MenuItem::line());
-        }
-        items.push(MenuItem::new('\u{E7E8}', "Ukončit prototyp", quit));
         self.menu.open(items, self.above(x))
     }
 
