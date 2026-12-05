@@ -372,17 +372,17 @@ impl Dock {
         let waker = window.waker();
         let tasks = Tasks::new(move || waker.wake())?;
         let watch = Rc::new(Watch::new(move || waker.wake()));
-        let keys = (taskbar.is_some() && settings.replace_start_menu)
+        let s = &settings;
+        let wanted = s.replace_start_menu || s.app_shortcuts || s.key_control;
+        let keys = (taskbar.is_some() && wanted)
             .then(|| {
-                let o = &keys::OPTIONS;
-                o.start
-                    .store(settings.key_start, std::sync::atomic::Ordering::Relaxed);
-                o.search
-                    .store(settings.key_search, std::sync::atomic::Ordering::Relaxed);
-                o.power.store(
-                    settings.key_power_menu,
-                    std::sync::atomic::Ordering::Relaxed,
-                );
+                let (o, set) = (&keys::OPTIONS, std::sync::atomic::Ordering::Relaxed);
+                let replace = s.replace_start_menu;
+                o.start.store(replace && s.key_start, set);
+                o.search.store(replace && s.key_search, set);
+                o.power.store(replace && s.key_power_menu, set);
+                o.control.store(s.key_control, set);
+                o.apps.store(s.app_shortcuts, set);
                 let waker = window.waker();
                 Hook::new(move || waker.wake()).ok()
             })
@@ -1159,6 +1159,11 @@ impl Dock {
             Key::Search if self.start.shown() => Ok(()),
             Key::Search => self.start.toggle(self.start_point(), &self.look().settings),
             Key::PowerMenu => self.menu.open(self.power_menu(), self.start_point()),
+            Key::Control => {
+                let r = self.layers().and_then(|l| l.places.status);
+                let at = self.above(r.map_or(0.0, |r| r.x + r.w / 2.0));
+                self.control.toggle(at, &self.look().settings)
+            }
             Key::App(n) => {
                 let look = self.look();
                 let apps = look

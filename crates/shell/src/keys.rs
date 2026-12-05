@@ -1,5 +1,5 @@
 //! The keys of Windows the dock takes over: the Win key alone and Ctrl+Esc open its Start, Win+S Start with the search,
-//! Win+X the menu of the Start button, Win+1 … 0 the apps of the dock. Other shortcuts with Win go on to Windows.
+//! Win+X the menu of the Start button, Win+A the control center, Win+1 … 0 the apps of the dock. Other shortcuts with Win go on to Windows.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -14,6 +14,7 @@ pub enum Key {
     /// Start with the search.
     Search,
     PowerMenu,
+    Control,
     /// The app at this place of the dock, from 0.
     App(usize),
 }
@@ -23,6 +24,7 @@ pub struct Options {
     pub start: AtomicBool,
     pub search: AtomicBool,
     pub power: AtomicBool,
+    pub control: AtomicBool,
     pub apps: AtomicBool,
 }
 
@@ -30,7 +32,8 @@ pub static OPTIONS: Options = Options {
     start: AtomicBool::new(true),
     search: AtomicBool::new(true),
     power: AtomicBool::new(true),
-    apps: AtomicBool::new(true),
+    control: AtomicBool::new(false),
+    apps: AtomicBool::new(false),
 };
 
 /// An unassigned key: put between pressing and letting go of Win, Windows does not take it as Win alone.
@@ -99,6 +102,7 @@ impl Machine {
             let taken = match vk {
                 0x53 if on(&OPTIONS.search) => Some(Key::Search),
                 0x58 if on(&OPTIONS.power) => Some(Key::PowerMenu),
+                0x41 if on(&OPTIONS.control) => Some(Key::Control),
                 // Win+number, not with Shift or Ctrl
                 0x30..=0x39 if !held.shift && !held.ctrl && on(&OPTIONS.apps) => {
                     Some(Key::App(if vk == 0x30 { 9 } else { (vk - 0x31) as usize }))
@@ -268,6 +272,8 @@ mod tests {
 
     #[test]
     fn win_alone_and_with_keys() {
+        OPTIONS.apps.store(true, Ordering::Relaxed);
+        OPTIONS.control.store(true, Ordering::Relaxed);
         let mut m = Machine::default();
         assert_eq!(m.key(WIN, true, HELD), Answer::default());
         let up = m.key(WIN, false, FREE);
@@ -296,6 +302,11 @@ mod tests {
             )
             .swallow
         );
+        m.key(WIN, false, FREE);
+        // Win+A: the control center
+        m.key(WIN, true, HELD);
+        assert_eq!(m.key(0x41, true, HELD).key, Some(Key::Control));
+        m.key(0x41, false, HELD);
         m.key(WIN, false, FREE);
         // Ctrl+Esc
         let held = Held { ctrl: true, ..FREE };
