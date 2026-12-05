@@ -723,6 +723,25 @@ pub fn monitor_work_area(at: Option<POINT>) -> (RECT, f32) {
 
 /// The sizes of the monitors in pixels, the main one first.
 pub fn monitor_sizes() -> Vec<(i32, i32)> {
+    monitors()
+        .into_iter()
+        .map(|r| (r.right - r.left, r.bottom - r.top))
+        .collect()
+}
+
+/// The middle of each monitor, in the order of the settings.
+pub fn monitor_points() -> Vec<POINT> {
+    monitors()
+        .into_iter()
+        .map(|r| POINT {
+            x: (r.left + r.right) / 2,
+            y: (r.top + r.bottom) / 2,
+        })
+        .collect()
+}
+
+/// The monitors: the main one first, the others from the left (as `Monitors.All` of the original).
+fn monitors() -> Vec<RECT> {
     unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, list: LPARAM) -> BOOL {
         let mut info = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
@@ -731,24 +750,19 @@ pub fn monitor_sizes() -> Vec<(i32, i32)> {
         // SAFETY: the list is the Vec given below, alive during the call; a local struct with its size.
         unsafe {
             if GetMonitorInfoW(m, &mut info).as_bool() {
-                let list = &mut *(list.0 as *mut Vec<(bool, i32, i32)>);
-                let r = info.rcMonitor;
-                list.push((
-                    info.dwFlags & MONITORINFOF_PRIMARY != 0,
-                    r.right - r.left,
-                    r.bottom - r.top,
-                ));
+                let list = &mut *(list.0 as *mut Vec<(bool, RECT)>);
+                list.push((info.dwFlags & MONITORINFOF_PRIMARY != 0, info.rcMonitor));
             }
         }
         BOOL(1)
     }
-    let mut list: Vec<(bool, i32, i32)> = vec![];
+    let mut list: Vec<(bool, RECT)> = vec![];
     // SAFETY: the callback gets the pointer to the local list only while this runs.
     unsafe {
         let _ = EnumDisplayMonitors(None, None, Some(each), LPARAM(&raw mut list as isize));
     }
-    list.sort_by_key(|m| !m.0);
-    list.into_iter().map(|(_, w, h)| (w, h)).collect()
+    list.sort_by_key(|m| (!m.0, m.1.left));
+    list.into_iter().map(|(_, r)| r).collect()
 }
 
 /// The name of a key on the keyboard of the user ("Page Down", "Ů").

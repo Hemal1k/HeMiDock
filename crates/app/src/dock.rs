@@ -750,7 +750,7 @@ impl Dock {
         {
             eprintln!("settings.json: {e}");
         }
-        let (_, scale) = monitor_work_area(self.monitor);
+        let (_, scale) = monitor_work_area(self.monitor());
         let new = Look::new(s, old.entries.clone(), scale, Some(&old));
         *self.look.borrow_mut() = Rc::new(new);
         self.apply_zones();
@@ -1098,7 +1098,7 @@ impl Dock {
 
     /// Makes the window as long as its content and draws all of it.
     fn build(&self) -> Result<()> {
-        let (screen, scale) = monitor_bounds(self.monitor);
+        let (screen, scale) = monitor_bounds(self.monitor());
         let (look, ui) = (self.look(), self.window.ui());
         let items = self.items();
         let places = look.places(
@@ -1507,6 +1507,15 @@ impl Dock {
     fn mid(&self, r: Rect) -> f32 {
         self.layers()
             .map_or(r.x + r.w / 2.0, |l| l.places.middle(r))
+    }
+
+    /// The monitor of the dock: the one asked for at the start, else the one of the settings (the main one when
+    /// that monitor is not connected).
+    fn monitor(&self) -> Option<POINT> {
+        self.monitor.or_else(|| {
+            let chosen = self.look().settings.dock_monitor.max(0) as usize;
+            ui::monitor_points().get(chosen).copied()
+        })
     }
 
     /// The point a popup of the dock opens from, at `x` along the dock on its inner side; the popups learn that side.
@@ -2329,7 +2338,7 @@ impl Dock {
         }
         // SAFETY: a plain call.
         let monitor = unsafe { MonitorFromWindow(self.window.hwnd(), MONITOR_DEFAULTTONEAREST) };
-        let (bounds, _) = monitor_bounds(self.monitor);
+        let (bounds, _) = monitor_bounds(self.monitor());
         let full = !self.start.shown() && !self.menu.shown() && check.check(monitor, bounds);
         drop(check);
         if self.away_full.replace(full) == full {
@@ -2364,7 +2373,7 @@ impl Dock {
         if !s.auto_hide || unsafe { GetCursorPos(&mut c) }.is_err() {
             return Ok(());
         }
-        let (screen, _) = monitor_bounds(self.monitor);
+        let (screen, _) = monitor_bounds(self.monitor());
         let b = self.window.bounds();
         let at_edge = match self.look().settings.dock_position {
             1 => c.x <= screen.left + 1 && c.y >= b.top && c.y < b.bottom,
@@ -2528,7 +2537,7 @@ impl Dock {
                 let items = self.items();
                 let (tray, arrow) = (items.pinned.len(), !items.hidden.is_empty());
                 let gfx = self.window.ui().gfx();
-                let (screen, scale) = monitor_bounds(self.monitor);
+                let (screen, scale) = monitor_bounds(self.monitor());
                 let places = self.look().places(
                     gfx,
                     tray,
@@ -2544,7 +2553,7 @@ impl Dock {
                 }
             }
             Event::Scale => {
-                let (_, scale) = monitor_work_area(self.monitor);
+                let (_, scale) = monitor_work_area(self.monitor());
                 let old = self.look();
                 let (s, entries) = (old.settings.clone(), old.entries.clone());
                 let new = Look::new(s, entries, scale, None);
