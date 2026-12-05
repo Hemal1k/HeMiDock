@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod apps;
+mod calendar;
 mod clock;
 mod control;
 mod dock;
@@ -273,6 +274,19 @@ mod tests {
             status.network.name = "Wi-Fi: Domov".into();
             let picture = control.picture(settings, status, &colors, back)?;
             picture.save_png(&folder.join(format!("control-{name}.png")))?;
+            let calendar = calendar::Calendar::new(ui)?;
+            let today = logic::date::Date::new(2026, 12, 5).days();
+            let mut view = calendar::View::new(today, 0);
+            view.selected = Some(today + 10);
+            let mut weeks = settings.clone();
+            weeks.calendar_week_numbers = true;
+            for (page, view, settings) in [("days", view, settings), ("weeks", view, &weeks)] {
+                let picture = calendar.picture(settings, view, &colors, back)?;
+                picture.save_png(&folder.join(format!("calendar-{page}-{name}.png")))?;
+            }
+            view.pick = calendar::Pick::Months;
+            let picture = calendar.picture(settings, view, &colors, back)?;
+            picture.save_png(&folder.join(format!("calendar-months-{name}.png")))?;
         }
         Ok(())
     }

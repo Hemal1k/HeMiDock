@@ -1,0 +1,794 @@
+//! The calendar under the clock: a strip with today (a click goes back to it, the arrow folds the calendar away) and an
+//! own month of six weeks. The month and the year are clickable (months and years to pick), the arrows and the wheel move,
+//! week numbers when chosen.
+
+use config::Settings;
+use logic::date::{Date, weekday};
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
+use ui::*;
+use windows::Win32::Foundation::{POINT, RECT, SYSTEMTIME};
+use windows::Win32::Globalization::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+use windows::core::{HSTRING, Interface, PCWSTR, Result};
+use windows_numerics::Vector2;
+
+const PAD: f32 = 12.0;
+const STRIP: f32 = 36.0;
+const NAV: f32 = 34.0;
+const NAMES: f32 = 22.0;
+const CELL: f32 = 40.0;
+const BODY_PAD: f32 = 10.0;
+
+const HEADER: Style = Style::new(Font::Semibold, 12.5, Align::Start);
+const LABEL: Style = Style::new(Font::Semibold, 13.0, Align::Start);
+const DAY_NAME: Style = Style::new(Font::Semibold, 12.0, Align::Middle);
+const DAY: Style = Style::new(Font::Text, 14.0, Align::Middle);
+const TODAY: Style = Style::new(Font::Semibold, 14.0, Align::Middle);
+const WEEK: Style = Style::new(Font::Text, 11.0, Align::Middle);
+const PICK: Style = Style::new(Font::Text, 12.5, Align::Middle);
+const PICK_NOW: Style = Style::new(Font::Semibold, 12.5, Align::Middle);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Pick {
+    #[default]
+    Days,
+    Months,
+    Years,
+}
+
+/// What the calendar shows; days are numbers of days since 1970.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct View {
+    pub today: i64,
+    /// The first day of the month shown.
+    pub month: Date,
+    pub selected: Option<i64>,
+    /// The first day shown after the wheel moved the days by weeks.
+    pub top: Option<i64>,
+    pub pick: Pick,
+    /// 0 = Monday.
+    pub first_day: i64,
+}
+
+impl View {
+    pub fn new(today: i64, first_day: i64) -> View {
+        let d = Date::from_days(today);
+        View {
+            today,
+            month: Date::new(d.year, d.month, 1),
+            selected: None,
+            top: None,
+            pick: Pick::Days,
+            first_day,
+        }
+    }
+
+    /// The first of the 42 days: moved by the wheel, else the week of the first of the month.
+    pub fn first_shown(&self) -> i64 {
+        self.top.unwrap_or_else(|| {
+            let first = self.month.days();
+            first - (weekday(first) - self.first_day).rem_euclid(7)
+        })
+    }
+
+    /// The arrows and the wheel outside the days: a month, a year (months shown) or twelve years (years shown).
+    pub fn shift(&mut self, step: i64) {
+        let m = self.month;
+        self.month = match self.pick {
+            Pick::Months => Date::new(m.year + step, m.month, 1),
+            Pick::Years => Date::new(m.year + 12 * step, m.month, 1),
+            Pick::Days => {
+                self.top = None;
+                Date::month_start(m.year, m.month + step)
+            }
+        };
+    }
+
+    /// The wheel over the days: by a week; the month that fills most of the view is the one named.
+    pub fn roll(&mut self, step: i64) {
+        if self.pick != Pick::Days {
+            return self.shift(step);
+        }
+        let top = self.first_shown() + 7 * step;
+        self.top = Some(top);
+        let middle = Date::from_days(top + 17);
+        self.month = Date::new(middle.year, middle.month, 1);
+    }
+
+    pub fn select(&mut self, day: i64) {
+        self.selected = Some(day);
+        let d = Date::from_days(day);
+        // a day of another month: that month, unless the wheel has moved the days (they stay where they are)
+        if self.top.is_none() && d.month != self.month.month {
+            self.month = Date::new(d.year, d.month, 1);
+        }
+    }
+
+    pub fn back_to_today(&mut self) {
+        *self = View::new(self.today, self.first_day);
+    }
+
+    /// The first of the twelve years shown: always the same for a year.
+    pub fn years_from(&self) -> i64 {
+        self.month.year - self.month.year.rem_euclid(12)
+    }
+}
+
+/// The week of the year by ISO 8601: the week of its Thursday.
+pub fn iso_week(day: i64) -> i64 {
+    let thursday = day - weekday(day) + 3;
+    let year = Date::from_days(thursday).year;
+    (thursday - Date::new(year, 1, 1).days()) / 7 + 1
+}
+
+fn system_time(d: Date) -> SYSTEMTIME {
+    SYSTEMTIME {
+        wYear: d.year as u16,
+        wMonth: d.month as u16,
+        wDay: d.day as u16,
+        wDayOfWeek: ((weekday(d.days()) + 1) % 7) as u16,
+        ..Default::default()
+    }
+}
+
+/// A date in a format of Windows ("dddd", "MMMM") in the language of the user.
+fn format(d: Date, format: &str) -> String {
+    let format = HSTRING::from(format);
+    let mut b = [0u16; 128];
+    let st = system_time(d);
+    // SAFETY: the format lives through the call, the buffer passes its length.
+    let len = unsafe {
+        GetDateFormatEx(
+            PCWSTR::null(),
+            ENUM_DATE_FORMATS_FLAGS(0),
+            Some(&st),
+            PCWSTR(format.as_ptr()),
+            Some(&mut b),
+            PCWSTR::null(),
+        )
+    };
+    String::from_utf16_lossy(&b[..(len - 1).max(0) as usize])
+}
+
+fn locale(what: u32) -> String {
+    let mut b = [0u16; 128];
+    // SAFETY: the buffer passes its length.
+    let len = unsafe { GetLocaleInfoEx(PCWSTR::null(), what, Some(&mut b)) };
+    String::from_utf16_lossy(&b[..(len - 1).max(0) as usize])
+}
+
+/// 0 = Monday: from the settings or the region of Windows.
+pub fn first_day(s: &Settings) -> i64 {
+    match s.calendar_first_day {
+        1 => 0,
+        2 => 6,
+        _ => locale(LOCALE_IFIRSTDAYOFWEEK).parse().unwrap_or(0),
+    }
+}
+
+/// "sobota 5. prosince" (the day first) or "Saturday, December 5".
+fn today_text(today: i64) -> String {
+    let d = Date::from_days(today);
+    let month_day = format(d, &locale(LOCALE_SMONTHDAY));
+    let separator = if month_day.starts_with(|c: char| c.is_ascii_digit()) {
+        " "
+    } else {
+        ", "
+    };
+    format!("{}{separator}{month_day}", format(d, "dddd"))
+}
+
+/// "po", "út" … from Monday.
+fn day_names() -> Vec<String> {
+    (0..7).map(|i| locale(LOCALE_SABBREVDAYNAME1 + i)).collect()
+}
+
+fn today() -> i64 {
+    let now = crate::clock::now();
+    Date::new(now.wYear.into(), now.wMonth.into(), now.wDay.into()).days()
+}
+
+/// SubtleFillColorSecondary: the week of the chosen day.
+fn band(c: &Palette) -> Color {
+    if c.light {
+        Color(0x0900_0000)
+    } else {
+        Color(0x0FFF_FFFF)
+    }
+}
+
+fn card_fill(c: &Palette) -> Color {
+    if c.light {
+        Color(0xB3FF_FFFF)
+    } else {
+        Color(0x0DFF_FFFF)
+    }
+}
+
+fn card_stroke(c: &Palette) -> Color {
+    if c.light {
+        Color(0x0F00_0000)
+    } else {
+        Color(0x1900_0000)
+    }
+}
+
+fn on_accent(c: &Palette) -> Color {
+    if c.light {
+        Color(0xFFFF_FFFF)
+    } else {
+        Color(0xFF00_0000)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Spot {
+    Today,
+    Fold,
+    Month,
+    Year,
+    Previous,
+    Next,
+    Day(i64),
+    Pick(i64),
+}
+
+struct Frame {
+    width: f32,
+    height: f32,
+    card: Rect,
+    today: Rect,
+    fold: Rect,
+    /// Without the calendar when folded.
+    body: Option<Body>,
+}
+
+struct Body {
+    month: Rect,
+    year: Option<Rect>,
+    previous: Rect,
+    next: Rect,
+    names: Rect,
+    grid: Rect,
+    weeks: bool,
+}
+
+fn frame(width: f32, folded: bool, weeks: bool, labels: (f32, f32), pick: Pick) -> Frame {
+    let card = Rect::new(PAD, PAD, width - 2.0 * PAD, 0.0);
+    let today = Rect::new(card.x + 12.0, card.y + 3.0, card.w - 60.0, STRIP - 6.0);
+    let fold = Rect::new(
+        card.x + card.w - 6.0 - 30.0,
+        card.y + 4.0,
+        30.0,
+        STRIP - 8.0,
+    );
+    let mut height = STRIP;
+    let body = (!folded).then(|| {
+        let inner = Rect::new(
+            card.x + BODY_PAD,
+            card.y + STRIP + 1.0 + 8.0,
+            card.w - 2.0 * BODY_PAD,
+            0.0,
+        );
+        let nav = Rect::new(inner.x + 4.0, inner.y, inner.w - 4.0, NAV);
+        let month = Rect::new(nav.x - 5.0, nav.y + 4.0, labels.0 + 10.0, NAV - 8.0);
+        let year = (pick == Pick::Days)
+            .then(|| Rect::new(month.x + month.w, month.y, labels.1 + 10.0, month.h));
+        let next = Rect::new(nav.x + nav.w - 30.0, nav.y + 3.0, 30.0, NAV - 6.0);
+        let previous = Rect::new(next.x - 30.0, next.y, 30.0, next.h);
+        let names = Rect::new(inner.x, nav.y + NAV + 4.0, inner.w, NAMES);
+        let grid = Rect::new(inner.x, names.y + NAMES + 2.0, inner.w, 6.0 * CELL);
+        height = grid.y + grid.h + 8.0 - card.y;
+        Body {
+            month,
+            year,
+            previous,
+            next,
+            names,
+            grid,
+            weeks,
+        }
+    });
+    let card = Rect::new(card.x, card.y, card.w, height);
+    Frame {
+        width,
+        height: card.y + card.h + PAD,
+        card,
+        today,
+        fold,
+        body,
+    }
+}
+
+impl Body {
+    fn columns(&self) -> f32 {
+        if self.weeks { 8.0 } else { 7.0 }
+    }
+
+    fn cell(&self, row: usize, col: usize) -> Rect {
+        let w = self.grid.w / self.columns();
+        let shift = if self.weeks { 1.0 } else { 0.0 };
+        Rect::new(
+            self.grid.x + (col as f32 + shift) * w,
+            self.grid.y + row as f32 * CELL,
+            w,
+            CELL,
+        )
+    }
+
+    /// The months or the years: 4 in a row, 3 rows over the place of the days.
+    fn pick_cell(&self, i: usize) -> Rect {
+        let top = self.names.y;
+        let h = (self.grid.y + self.grid.h - top) / 3.0;
+        let w = self.grid.w / 4.0;
+        Rect::new(
+            self.grid.x + (i % 4) as f32 * w,
+            top + (i / 4) as f32 * h,
+            w,
+            h,
+        )
+        .inset(3.0)
+    }
+}
+
+pub struct Calendar {
+    me: RefCell<Weak<Calendar>>,
+    window: Rc<Window>,
+    settings: RefCell<Settings>,
+    view: Cell<View>,
+    folded: Cell<bool>,
+    back: RefCell<Option<Layer>>,
+    at: Cell<POINT>,
+    hot: Cell<Option<Spot>>,
+    names: RefCell<Vec<String>>,
+}
+
+impl Calendar {
+    pub fn new(ui: &Rc<Ui>) -> Result<Rc<Calendar>> {
+        let calendar = Rc::new(Calendar {
+            me: RefCell::default(),
+            window: Window::new(ui, "Calendar", WindowKind::Popup)?,
+            settings: RefCell::default(),
+            view: Cell::new(View::new(today(), 0)),
+            folded: Cell::default(),
+            back: RefCell::default(),
+            at: Cell::default(),
+            hot: Cell::default(),
+            names: RefCell::default(),
+        });
+        *calendar.me.borrow_mut() = Rc::downgrade(&calendar);
+        let weak: Weak<Calendar> = Rc::downgrade(&calendar);
+        calendar.window.set_handler(weak);
+        Ok(calendar)
+    }
+
+    /// Above the point of the screen (pixels), at today.
+    pub fn toggle(&self, at: POINT, settings: &Settings) -> Result<()> {
+        if self.window.visible() {
+            self.window.hide();
+            return Ok(());
+        }
+        *self.settings.borrow_mut() = settings.clone();
+        *self.names.borrow_mut() = day_names();
+        self.view.set(View::new(today(), first_day(settings)));
+        self.at.set(at);
+        self.hot.set(None);
+        self.place()?;
+        let ui = self.window.ui();
+        let from = Vector2 {
+            X: 0.0,
+            Y: 14.0 * self.window.scale(),
+        };
+        let content = self.window.content().cast()?;
+        motion::come_in(&content, from, Vector2::default(), 190.0 * ui.speed())?;
+        self.window.show();
+        self.window.activate();
+        Ok(())
+    }
+
+    /// The labels of the month and the year: the year alone, or the twelve years, while picking.
+    fn labels(&self) -> (String, String) {
+        let v = self.view.get();
+        match v.pick {
+            Pick::Days => (format(v.month, "MMMM"), v.month.year.to_string()),
+            Pick::Months => (v.month.year.to_string(), String::new()),
+            Pick::Years => {
+                let from = v.years_from();
+                (format!("{from} – {}", from + 11), String::new())
+            }
+        }
+    }
+
+    fn frame(&self) -> Frame {
+        let s = self.settings.borrow();
+        let (month, year) = self.labels();
+        let gfx = self.window.ui().gfx();
+        let labels = (gfx.measure(&month, LABEL), gfx.measure(&year, LABEL));
+        let width = s.calendar_width.clamp(340.0, 760.0) as f32;
+        let pick = self.view.get().pick;
+        frame(
+            width,
+            self.folded.get(),
+            s.calendar_week_numbers,
+            labels,
+            pick,
+        )
+    }
+
+    /// The bottom where it was, its height for what it shows.
+    fn place(&self) -> Result<()> {
+        let at = self.at.get();
+        let (work, scale) = monitor_work_area(Some(at));
+        let f = self.frame();
+        let (w, h) = (
+            (f.width * scale).round() as i32,
+            (f.height * scale).round() as i32,
+        );
+        let gap = (10.0 * scale) as i32;
+        let left = (at.x - w / 2).clamp(work.left + gap, (work.right - w - gap).max(work.left));
+        let bottom = at.y.min(work.bottom - gap);
+        self.window.place(RECT {
+            left,
+            top: bottom - h,
+            right: left + w,
+            bottom,
+        });
+        let ui = self.window.ui();
+        self.window.clear()?;
+        let back = Layer::new(ui, f.width, f.height, self.window.scale())?;
+        self.window.add(&back.visual()?)?;
+        *self.back.borrow_mut() = Some(back);
+        self.redraw()
+    }
+
+    fn redraw(&self) -> Result<()> {
+        let back = self.back.borrow();
+        let Some(back) = back.as_ref() else {
+            return Ok(());
+        };
+        let ui = self.window.ui();
+        let (c, f) = (ui.palette(), self.frame());
+        back.draw(ui, |p| self.paint(p, &f, &c))
+    }
+
+    /// A picture without showing the window, for comparing.
+    #[cfg(test)]
+    pub fn picture(
+        &self,
+        settings: &Settings,
+        view: View,
+        c: &Palette,
+        back: Color,
+    ) -> Result<Pixels> {
+        *self.settings.borrow_mut() = settings.clone();
+        *self.names.borrow_mut() = day_names();
+        self.view.set(view);
+        self.hot.set(Some(Spot::Day(view.today + 3)));
+        let f = self.frame();
+        let gfx = self.window.ui().gfx();
+        gfx.off_screen(f.width, f.height, 1.5, back, |p| self.paint(p, &f, c))
+    }
+
+    fn paint(&self, p: &Painter, f: &Frame, c: &Palette) {
+        let v = self.view.get();
+        let hot = self.hot.get();
+        let lit = |spot: Spot, r: Rect, radius: f32| {
+            if hot == Some(spot) {
+                p.fill(r, radius, c.hover);
+            }
+        };
+        p.fill(f.card, 10.0, card_fill(c));
+        p.outline(f.card, 10.0, card_stroke(c));
+        let text = today_text(v.today);
+        let w = p.gfx.measure(&text, HEADER).min(f.today.w);
+        let today = Rect::new(f.today.x, f.today.y, w, f.today.h);
+        lit(Spot::Today, today.inset(-3.0), 4.0);
+        p.text(&text, today, HEADER, c.text);
+        lit(Spot::Fold, f.fold, 4.0);
+        let fold = if self.folded.get() {
+            '\u{E70E}'
+        } else {
+            '\u{E70D}'
+        };
+        p.glyph(fold, f.fold, 11.0, c.text);
+        let Some(b) = &f.body else { return };
+        let strip_line = Rect::new(f.card.x + 1.0, f.card.y + STRIP, f.card.w - 2.0, 1.0);
+        p.fill(strip_line, 0.0, c.divider);
+        let (month, year) = self.labels();
+        lit(Spot::Month, b.month, 5.0);
+        p.text(&month, b.month.inset(5.0), LABEL, c.text);
+        if let Some(r) = b.year {
+            lit(Spot::Year, r, 5.0);
+            p.text(&year, r.inset(5.0), LABEL, c.text);
+        }
+        lit(Spot::Previous, b.previous, 4.0);
+        p.glyph('\u{E70E}', b.previous, 12.0, c.text);
+        lit(Spot::Next, b.next, 4.0);
+        p.glyph('\u{E70D}', b.next, 12.0, c.text);
+        match v.pick {
+            Pick::Days => self.paint_days(p, b, &v, c),
+            Pick::Months => {
+                let today = Date::from_days(v.today);
+                for m in 1..=12 {
+                    let name = format(Date::new(v.month.year, m, 1), "MMMM");
+                    let now = v.month.year == today.year && m == today.month;
+                    let shown = m == v.month.month;
+                    paint_pick(
+                        p,
+                        b.pick_cell(m as usize - 1),
+                        &name,
+                        now,
+                        shown,
+                        hot == Some(Spot::Pick(m)),
+                        c,
+                    );
+                }
+            }
+            Pick::Years => {
+                let from = v.years_from();
+                let this = Date::from_days(v.today).year;
+                for y in from..from + 12 {
+                    let shown = y == v.month.year;
+                    let r = b.pick_cell((y - from) as usize);
+                    paint_pick(
+                        p,
+                        r,
+                        &y.to_string(),
+                        y == this,
+                        shown,
+                        hot == Some(Spot::Pick(y)),
+                        c,
+                    );
+                }
+            }
+        }
+    }
+
+    fn paint_days(&self, p: &Painter, b: &Body, v: &View, c: &Palette) {
+        let names = self.names.borrow();
+        let cols = b.columns() as usize;
+        for i in 0..7 {
+            let name = names
+                .get(((v.first_day + i) % 7) as usize)
+                .cloned()
+                .unwrap_or_default();
+            let w = b.names.w / cols as f32;
+            let x = b.names.x + (i as usize + cols - 7) as f32 * w;
+            p.text(
+                &name,
+                Rect::new(x, b.names.y, w, b.names.h),
+                DAY_NAME,
+                c.text,
+            );
+        }
+        let start = v.first_shown();
+        let chosen = v.selected.unwrap_or(v.today);
+        if (start..start + 42).contains(&chosen) {
+            let row = ((chosen - start) / 7) as usize;
+            let r = Rect::new(
+                b.grid.x,
+                b.grid.y + row as f32 * CELL + 2.0,
+                b.grid.w,
+                CELL - 4.0,
+            );
+            p.fill(r, 8.0, band(c));
+        }
+        for i in 0..42usize {
+            let (row, col) = (i / 7, i % 7);
+            let day = start + i as i64;
+            if col == 0 && b.weeks {
+                let w = b.grid.w / 8.0;
+                let r = Rect::new(b.grid.x, b.grid.y + row as f32 * CELL, w, CELL);
+                p.text(&iso_week(day).to_string(), r, WEEK, c.text3);
+            }
+            let cell = b.cell(row, col);
+            let circle = Rect::new(cell.x + (cell.w - 36.0) / 2.0, cell.y + 2.0, 36.0, 36.0);
+            let d = Date::from_days(day);
+            let today = day == v.today;
+            if today {
+                p.fill(circle, 7.0, c.accent);
+            } else if v.selected == Some(day) {
+                p.outline(circle.inset(0.75), 7.0, c.text2);
+            }
+            if self.hot.get() == Some(Spot::Day(day)) {
+                p.fill(circle, 7.0, c.hover);
+            }
+            let (style, ink) = match (today, d.month == v.month.month) {
+                (true, _) => (TODAY, on_accent(c)),
+                (false, true) => (DAY, c.text),
+                (false, false) => (DAY, c.text3),
+            };
+            p.text(&d.day.to_string(), circle, style, ink);
+        }
+    }
+
+    fn under(&self, x: f32, y: f32) -> Option<Spot> {
+        let f = self.frame();
+        let v = self.view.get();
+        if f.today.contains(x, y) {
+            return Some(Spot::Today);
+        }
+        if f.fold.contains(x, y) {
+            return Some(Spot::Fold);
+        }
+        let b = f.body.as_ref()?;
+        for (spot, r) in [
+            (Spot::Month, Some(b.month)),
+            (Spot::Year, b.year),
+            (Spot::Previous, Some(b.previous)),
+            (Spot::Next, Some(b.next)),
+        ] {
+            if r.is_some_and(|r| r.contains(x, y)) {
+                return Some(spot);
+            }
+        }
+        match v.pick {
+            Pick::Days => (0..42).find_map(|i| {
+                b.cell(i / 7, i % 7)
+                    .contains(x, y)
+                    .then_some(Spot::Day(v.first_shown() + i as i64))
+            }),
+            Pick::Months => (1..=12i64)
+                .find(|&m| b.pick_cell(m as usize - 1).contains(x, y))
+                .map(Spot::Pick),
+            Pick::Years => {
+                let from = v.years_from();
+                (from..from + 12)
+                    .find(|&year| b.pick_cell((year - from) as usize).contains(x, y))
+                    .map(Spot::Pick)
+            }
+        }
+    }
+
+    fn click(&self, spot: Spot) -> Result<()> {
+        let mut v = self.view.get();
+        match spot {
+            Spot::Today => v.back_to_today(),
+            Spot::Fold => {
+                self.folded.set(!self.folded.get());
+                return self.place();
+            }
+            Spot::Month => {
+                v.pick = match v.pick {
+                    Pick::Days => Pick::Months,
+                    Pick::Months => Pick::Years,
+                    Pick::Years => Pick::Days,
+                };
+                v.top = None;
+            }
+            Spot::Year => {
+                v.pick = Pick::Years;
+                v.top = None;
+            }
+            Spot::Previous => v.shift(-1),
+            Spot::Next => v.shift(1),
+            Spot::Day(day) => v.select(day),
+            Spot::Pick(n) => match v.pick {
+                Pick::Months => {
+                    v.month = Date::new(v.month.year, n, 1);
+                    v.pick = Pick::Days;
+                }
+                _ => {
+                    v.month = Date::new(n, v.month.month, 1);
+                    v.pick = Pick::Months;
+                }
+            },
+        }
+        self.view.set(v);
+        self.redraw()
+    }
+}
+
+fn paint_pick(p: &Painter, r: Rect, text: &str, now: bool, shown: bool, hot: bool, c: &Palette) {
+    if now {
+        p.fill(r, 8.0, c.accent);
+    } else if shown {
+        p.outline(r.inset(0.75), 8.0, c.text2);
+    }
+    if hot {
+        p.fill(r, 8.0, c.hover);
+    }
+    let (style, ink) = if now {
+        (PICK_NOW, on_accent(c))
+    } else {
+        (PICK, c.text)
+    };
+    p.text(text, r, style, ink);
+}
+
+impl Handler for Calendar {
+    fn event(&self, e: Event) {
+        let result = match e {
+            Event::Key(VK_ESCAPE, _) | Event::Close | Event::Active(false) => {
+                self.window.hide();
+                Ok(())
+            }
+            Event::Move(x, y) => {
+                let spot = self.under(x, y);
+                if self.hot.replace(spot) == spot {
+                    return;
+                }
+                self.redraw()
+            }
+            Event::Leave => {
+                self.hot.set(None);
+                self.redraw()
+            }
+            Event::Up(Button::Left, x, y) => match self.under(x, y) {
+                Some(spot) => self.click(spot),
+                None => Ok(()),
+            },
+            Event::Wheel(w) if !self.folded.get() => {
+                let mut v = self.view.get();
+                v.roll(if w > 0.0 { -1 } else { 1 });
+                self.view.set(v);
+                self.redraw()
+            }
+            Event::Theme => self.redraw(),
+            _ => Ok(()),
+        };
+        if let Err(err) = result {
+            eprintln!("calendar: {err}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn six_weeks_from_the_first_day() {
+        // December 2026 begins on a Tuesday
+        let today = Date::new(2026, 12, 5).days();
+        let mut v = View::new(today, 0);
+        assert_eq!(Date::from_days(v.first_shown()), Date::new(2026, 11, 30));
+        v.first_day = 6;
+        assert_eq!(Date::from_days(v.first_shown()), Date::new(2026, 11, 29));
+        v.first_day = 0;
+        v.shift(1);
+        assert_eq!(v.month, Date::new(2027, 1, 1));
+        assert_eq!(Date::from_days(v.first_shown()), Date::new(2026, 12, 28));
+    }
+
+    #[test]
+    fn the_wheel_moves_by_weeks() {
+        let today = Date::new(2026, 12, 5).days();
+        let mut v = View::new(today, 0);
+        let first = v.first_shown();
+        for _ in 0..2 {
+            v.roll(1);
+        }
+        assert_eq!(v.first_shown(), first + 14);
+        assert_eq!(v.month, Date::new(2026, 12, 1));
+        v.roll(1);
+        assert_eq!(v.month, Date::new(2027, 1, 1));
+        // a day of another month keeps the days where they are
+        v.select(first + 30);
+        assert_eq!(v.first_shown(), first + 21);
+        v.back_to_today();
+        assert_eq!(v, View::new(today, 0));
+    }
+
+    #[test]
+    fn picking_months_and_years() {
+        let mut v = View::new(Date::new(2026, 12, 5).days(), 0);
+        v.pick = Pick::Months;
+        v.shift(-1);
+        assert_eq!(v.month, Date::new(2025, 12, 1));
+        v.pick = Pick::Years;
+        assert_eq!(v.years_from(), 2016);
+        v.shift(1);
+        assert_eq!(v.month.year, 2037);
+        assert_eq!(v.years_from(), 2028);
+    }
+
+    #[test]
+    fn iso_weeks() {
+        assert_eq!(iso_week(Date::new(2026, 1, 1).days()), 1);
+        assert_eq!(iso_week(Date::new(2027, 1, 1).days()), 53);
+        assert_eq!(iso_week(Date::new(2026, 12, 5).days()), 49);
+        assert_eq!(iso_week(Date::new(2024, 12, 30).days()), 1);
+    }
+}

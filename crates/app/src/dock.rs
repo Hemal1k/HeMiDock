@@ -1,6 +1,7 @@
 //! The dock: the Start button, pinned apps and the clock.
 
 use crate::apps::{self, Entry, Kind, Known};
+use crate::calendar::Calendar;
 use crate::clock;
 use crate::control::Control;
 use crate::layout::{Content, Places, Sizes, places};
@@ -304,6 +305,7 @@ pub struct Dock {
     preview: Rc<Preview>,
     watch: Rc<Watch>,
     control: Rc<Control>,
+    calendar: Rc<Calendar>,
     signs: RefCell<Signs>,
     language: RefCell<Option<Language>>,
     tray: RefCell<Option<Rc<TrayParts>>>,
@@ -391,6 +393,7 @@ impl Dock {
             me: OnceCell::new(),
             preview: Preview::new(ui)?,
             control: Control::new(ui, watch.clone())?,
+            calendar: Calendar::new(ui)?,
             watch,
             signs: RefCell::default(),
             language: RefCell::default(),
@@ -977,6 +980,9 @@ impl Dock {
                 let at = self.above(r.x + r.w / 2.0);
                 t.overflow.toggle(self.items().hidden.clone(), size, at)
             }),
+            Part::Clock => self
+                .calendar
+                .toggle(self.above(r.x + r.w / 2.0), &self.look().settings),
             Part::Status => self
                 .control
                 .toggle(self.above(r.x + r.w / 2.0), &self.look().settings),
