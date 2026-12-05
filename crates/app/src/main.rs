@@ -3,6 +3,7 @@
 
 mod apps;
 mod calendar;
+mod check;
 mod clock;
 mod control;
 mod dock;
@@ -26,7 +27,7 @@ use windows::core::{PCWSTR, Result, w};
 
 /// The title of the main window, `--exit` finds it by this.
 const TITLE: &str = "HeMiDockRs";
-const USAGE: &str = "HeMiDockRs [--config FOLDER] [--monitor X,Y] [--seconds N] [--hide-taskbar] [--tray] [--exit]      [--open start|search|control|calendar|settings[:PAGE]] [--wait-pid PID]";
+const USAGE: &str = "HeMiDockRs [--config FOLDER] [--monitor X,Y] [--seconds N] [--hide-taskbar] [--tray] [--exit]      [--open start|search|control|calendar|settings[:PAGE]] [--wait-pid PID] | --check [FILE]";
 
 #[derive(Default)]
 struct Options {
@@ -206,6 +207,10 @@ fn watchdog_options() -> Option<(u32, TaskbarState)> {
 }
 
 fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--check") {
+        return ExitCode::from(check::run(args.get(1).map(PathBuf::from)));
+    }
     if let Some((dock, before)) = watchdog_options() {
         watchdog::run(dock, before);
         return ExitCode::SUCCESS;
