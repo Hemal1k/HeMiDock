@@ -1,6 +1,7 @@
 //! What the dock does in place of the taskbar of Windows.
 
 mod appbar;
+pub mod catalog;
 pub mod fullscreen;
 pub mod programs;
 mod taskbar;
