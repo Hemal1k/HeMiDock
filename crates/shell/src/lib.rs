@@ -2,6 +2,7 @@
 
 mod appbar;
 mod taskbar;
+pub mod tray;
 pub mod watchdog;
 
 pub use appbar::{AppBar, Edge};

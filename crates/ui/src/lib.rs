@@ -8,16 +8,18 @@ mod menu;
 pub mod motion;
 mod text_field;
 pub mod theme;
+mod tooltip;
 mod window;
 
 pub use gfx::{Align, Font, Gfx, Painter, Pixels, Style};
-pub use icons::shell_icon;
+pub use icons::{icon_pixels, shell_icon};
 pub use layer::Layer;
 pub use menu::{Menu, MenuItem};
 pub use text_field::TextField;
 pub use theme::{Color, Palette};
+pub use tooltip::Tooltip;
 pub use window::{
-    Button, Event, Handler, Mods, Ui, Window, WindowKind, close_window, monitor_bounds,
+    Button, Event, Handler, Mods, Ui, Waker, Window, WindowKind, close_window, monitor_bounds,
     monitor_work_area, quit, quit_after, run,
 };
 

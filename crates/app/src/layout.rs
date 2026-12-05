@@ -8,6 +8,7 @@ use ui::Rect;
 pub struct Sizes {
     pub icon: f32,
     pub system_icon: f32,
+    pub tray_icon: f32,
     /// The square place of an icon.
     pub slot: f32,
     spacing: f32,
@@ -30,6 +31,7 @@ impl Sizes {
         Sizes {
             icon,
             system_icon: (s.icon_size * s.sys_icon_scale / 100.0).round() as f32,
+            tray_icon: s.tray_icon_size.clamp(12.0, 32.0) as f32,
             slot,
             spacing: s.icon_spacing as f32,
             pad: s.end_padding as f32,
@@ -57,12 +59,30 @@ impl Sizes {
 pub struct Places {
     pub start: Option<Rect>,
     pub apps: Vec<Rect>,
+    pub tray: Vec<Rect>,
+    /// Opens the hidden tray icons.
+    pub arrow: Option<Rect>,
     pub clock: Option<Rect>,
     pub width: f32,
 }
 
-/// `clock` = the width of the clock.
-pub fn places(s: &Settings, sizes: &Sizes, apps: usize, clock: f32) -> Places {
+/// What is in the dock.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Content {
+    pub apps: usize,
+    pub tray: usize,
+    pub arrow: bool,
+    /// The width of the clock.
+    pub clock: f32,
+}
+
+pub fn places(s: &Settings, sizes: &Sizes, content: Content) -> Places {
+    let Content {
+        apps,
+        tray,
+        arrow,
+        clock,
+    } = content;
     // between the parts of the row
     const GAP: f32 = 2.0;
     // before the notification area: a line with 28 on each side, the place stays without the line
@@ -78,15 +98,34 @@ pub fn places(s: &Settings, sizes: &Sizes, apps: usize, clock: f32) -> Places {
     if apps > 0 {
         x += apps as f32 * step - sizes.spacing;
     }
+    if tray > 0 || arrow || s.show_clock {
+        x += GAP + DIVIDER;
+    }
+    let cell = |x: f32, w: f32| {
+        let h = sizes.tray_icon + 12.0;
+        Rect::new(x, 3.0 + (sizes.slot - h) / 2.0, w, h)
+    };
+    let wide = sizes.tray_icon + 10.0;
+    let icons = (0..tray).map(|i| cell(x + GAP + i as f32 * wide, wide));
+    let icons: Vec<Rect> = icons.collect();
+    if tray > 0 {
+        x += GAP + tray as f32 * wide;
+    }
+    let arrow = arrow.then(|| {
+        let r = cell(x + GAP, 23.0);
+        x += GAP + r.w;
+        r
+    });
     let clock = s.show_clock.then(|| {
-        x += 2.0 * GAP + DIVIDER;
-        let r = Rect::new(x, 3.0, clock, sizes.slot);
-        x += clock;
+        let r = Rect::new(x + GAP, 3.0, clock, sizes.slot);
+        x += GAP + clock;
         r
     });
     Places {
         start,
         apps: places,
+        tray: icons,
+        arrow,
         clock,
         width: x + 1.5 + sizes.pad,
     }
@@ -115,9 +154,20 @@ mod tests {
     fn parts_follow_each_other() {
         let s = Settings::default();
         let z = Sizes::new(&s);
-        let p = places(&s, &z, 3, 60.0);
-        assert!(p.start.unwrap().x < p.apps[0].x && p.apps[2].x < p.clock.unwrap().x);
+        let content = Content {
+            apps: 3,
+            tray: 2,
+            arrow: true,
+            clock: 60.0,
+        };
+        let p = places(&s, &z, content);
+        let mut all = vec![p.start.unwrap()];
+        all.extend(&p.apps);
+        all.extend(&p.tray);
+        all.extend([p.arrow.unwrap(), p.clock.unwrap()]);
+        assert!(all.windows(2).all(|w| w[0].x + w[0].w <= w[1].x));
+        assert!(all[7].x + all[7].w < p.width);
         assert_eq!(p.apps[1].x - p.apps[0].x, z.slot + z.spacing);
-        assert_eq!(places(&s, &z, 0, 60.0).apps, vec![]);
+        assert_eq!(places(&s, &z, Content::default()).apps, vec![]);
     }
 }

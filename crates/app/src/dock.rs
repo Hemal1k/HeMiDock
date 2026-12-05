@@ -1,9 +1,11 @@
 //! The dock: the Start button, pinned apps and the clock.
 
 use crate::clock;
-use crate::layout::{Places, Sizes, places};
+use crate::layout::{Content, Places, Sizes, places};
 use crate::search::Search;
+use crate::tray::{Clicks, Items, Overflow, cursor};
 use config::{Pin, Settings};
+use shell::tray::{MouseEvent, Tray};
 use shell::{AppBar, Edge, HiddenTaskbar};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -16,6 +18,8 @@ use windows::core::Result;
 pub enum Part {
     Start,
     App(usize),
+    Tray(usize),
+    Arrow,
     Clock,
 }
 
@@ -72,11 +76,17 @@ impl Look {
         ]
     }
 
-    pub fn places(&self, gfx: &Gfx) -> Places {
+    pub fn places(&self, gfx: &Gfx, tray: usize, arrow: bool) -> Places {
         let time = self.time.borrow();
         let [a, b] = self.clock_styles();
         let clock = gfx.measure(&time.0, a).max(gfx.measure(&time.1, b)) + 16.0;
-        places(&self.settings, &self.sizes, self.icons.len(), clock)
+        let content = Content {
+            apps: self.icons.len(),
+            tray,
+            arrow,
+            clock,
+        };
+        places(&self.settings, &self.sizes, content)
     }
 
     /// The logo, drawn on a grid of 100 units.
@@ -128,6 +138,8 @@ fn place_of(p: &Places, part: Part) -> Option<Rect> {
     match part {
         Part::Start => p.start,
         Part::App(i) => p.apps.get(i).copied(),
+        Part::Tray(i) => p.tray.get(i).copied(),
+        Part::Arrow => p.arrow,
         Part::Clock => p.clock,
     }
 }
@@ -138,10 +150,24 @@ struct Layers {
     highlight: Layer,
     start: Option<Layer>,
     apps: Vec<Layer>,
+    /// The tray icons and the arrow, as wide as the dock.
+    tray: Layer,
     clock: Option<Layer>,
 }
 
+/// The notification area in place of the one of Windows.
+pub struct TrayParts {
+    pub tray: Rc<Tray>,
+    overflow: Rc<Overflow>,
+    clicks: Clicks,
+    /// Identifiers of the icons outside the arrow.
+    pins: Vec<String>,
+}
+
 pub struct Dock {
+    tray: RefCell<Option<Rc<TrayParts>>>,
+    items: RefCell<Rc<Items>>,
+    tip: Rc<Tooltip>,
     /// Before the window: it goes first.
     bar: AppBar,
     taskbar: RefCell<Option<Rc<HiddenTaskbar>>>,
@@ -171,6 +197,9 @@ impl Dock {
         let (_, scale) = monitor_work_area(monitor);
         let window = Window::new(ui, crate::TITLE, WindowKind::Bar)?;
         let dock = Rc::new(Dock {
+            tray: RefCell::default(),
+            items: RefCell::default(),
+            tip: Tooltip::new(ui)?,
             bar: AppBar::new(window.hwnd()),
             taskbar: RefCell::new(taskbar.map(Rc::new)),
             window,
@@ -191,6 +220,76 @@ impl Dock {
         Ok(dock)
     }
 
+    /// Takes the tray icons over from Explorer.
+    pub fn start_tray(&self, pins: Vec<String>) -> Result<()> {
+        let waker = self.window.waker();
+        let tray = Rc::new(Tray::new(move || waker.wake())?);
+        *self.tray.borrow_mut() = Some(Rc::new(TrayParts {
+            overflow: Overflow::new(self.window.ui(), tray.clone())?,
+            tray,
+            clicks: Clicks::default(),
+            pins,
+        }));
+        self.update_tray()
+    }
+
+    fn tray(&self) -> Option<Rc<TrayParts>> {
+        self.tray.borrow().clone()
+    }
+
+    fn items(&self) -> Rc<Items> {
+        self.items.borrow().clone()
+    }
+
+    fn read_tray(&self, scale: f32) {
+        if let Some(t) = self.tray() {
+            let look = self.look();
+            let px = (look.sizes.tray_icon * scale).round() as u32;
+            let new = Items::new(&t.tray, &look.settings, &t.pins, px, &self.items());
+            *self.items.borrow_mut() = Rc::new(new);
+        }
+    }
+
+    fn update_tray(&self) -> Result<()> {
+        let count = |i: &Items| (i.pinned.len(), i.hidden.is_empty());
+        let before = count(&self.items());
+        self.read_tray(self.window.scale());
+        if let Some(t) = self.tray() {
+            t.overflow.update(&self.items().hidden);
+        }
+        if count(&self.items()) == before {
+            self.draw_tray()
+        } else {
+            self.build()
+        }
+    }
+
+    fn draw_tray(&self) -> Result<()> {
+        let Some(l) = self.layers() else {
+            return Ok(());
+        };
+        let (ui, items, hot) = (self.window.ui(), self.items(), self.hot.get());
+        let (colors, size) = (ui.palette(), self.look().sizes.tray_icon);
+        l.tray.draw(ui, |p| {
+            for (i, (r, item)) in l.places.tray.iter().zip(&items.pinned).enumerate() {
+                item.paint(p, *r, size, hot == Some(Part::Tray(i)), &colors);
+            }
+            if let Some(r) = l.places.arrow {
+                if hot == Some(Part::Arrow) {
+                    p.fill(r, 4.0, colors.hover);
+                }
+                p.glyph('\u{E70E}', r, 10.0, colors.text);
+            }
+        })
+    }
+
+    /// The content and the place of the tray icon.
+    fn tray_icon(&self, i: usize) -> Option<(shell::tray::TrayIcon, RECT)> {
+        let icon = self.items().pinned.get(i)?.icon.clone();
+        let r = *self.layers()?.places.tray.get(i)?;
+        Some((icon, self.window.to_screen(r)))
+    }
+
     fn look(&self) -> Rc<Look> {
         self.look.borrow().clone()
     }
@@ -203,7 +302,8 @@ impl Dock {
     fn build(&self) -> Result<()> {
         let (screen, scale) = monitor_bounds(self.monitor);
         let (look, ui) = (self.look(), self.window.ui());
-        let places = look.places(ui.gfx());
+        let items = self.items();
+        let places = look.places(ui.gfx(), items.pinned.len(), !items.hidden.is_empty());
         let px = |points: f32| (points * scale).round() as i32;
         let (w, h) = (px(places.width), px(look.sizes.height()));
         let gap = px(look.settings.bottom_margin as f32);
@@ -243,15 +343,18 @@ impl Dock {
                 motion::soften_scale(&l.visual()?, 100.0 * ui.speed())?;
             }
         }
+        let tray = add(Rect::new(0.0, 0.0, places.width, look.sizes.height()))?;
         let clock = places.clock.map(add).transpose()?;
         *self.layers.borrow_mut() = Some(Rc::new(Layers {
             places,
             highlight,
             start,
             apps,
+            tray,
             clock,
         }));
         self.point(None)?;
+        self.draw_tray()?;
         self.draw_clock()
     }
 
@@ -277,19 +380,25 @@ impl Dock {
         let layers = self.layers()?;
         let p = &layers.places;
         let apps = (0..p.apps.len()).map(Part::App);
-        let mut parts = [Part::Start, Part::Clock].into_iter().chain(apps);
+        let tray = (0..p.tray.len()).map(Part::Tray);
+        let single = [Part::Start, Part::Arrow, Part::Clock].into_iter();
+        let mut parts = single.chain(apps).chain(tray);
         parts.find(|part| place_of(p, *part).is_some_and(|r| r.contains(x, y)))
     }
 
     /// The highlight and the magnification for the mouse at `at`.
     fn point(&self, at: Option<(f32, f32)>) -> Result<()> {
         let hot = at.and_then(|(x, y)| self.under(x, y));
-        let changed = self.hot.replace(hot) != hot;
+        let old = self.hot.replace(hot);
+        let changed = old != hot;
+        if changed {
+            self.tell_tray(old, hot);
+        }
         let Some(l) = self.layers() else {
             return Ok(());
         };
         let look = self.look();
-        let icon = hot.filter(|h| *h != Part::Clock);
+        let icon = hot.filter(|h| matches!(h, Part::Start | Part::App(_)));
         // the magnification starts over an icon and stays until the mouse leaves the dock
         let wave = at.is_some() && (icon.is_some() || self.magnifying.get());
         self.magnifying.set(wave);
@@ -308,7 +417,47 @@ impl Dock {
         }
         let opacity = if lit.is_some() { 1.0 } else { 0.0 };
         l.highlight.visual()?.SetOpacity(opacity)?;
-        if changed { self.draw_clock() } else { Ok(()) }
+        if changed {
+            self.draw_tray()?;
+            self.draw_clock()?;
+        }
+        Ok(())
+    }
+
+    /// Apps learn when the mouse is over their tray icon.
+    fn tell_tray(&self, old: Option<Part>, new: Option<Part>) {
+        self.tip.hide();
+        if let Some(Part::Tray(i)) = old
+            && let Some((icon, _)) = self.tray_icon(i)
+        {
+            icon.mouse(MouseEvent::Leave, cursor());
+        }
+        if let Some(Part::Tray(i)) = new
+            && let Some((icon, place)) = self.tray_icon(i)
+        {
+            icon.mouse(MouseEvent::Enter, cursor());
+            let mut at = self.above(0.0);
+            at.x = (place.left + place.right) / 2;
+            self.tip.show(&icon.title, at);
+        }
+    }
+
+    fn release(&self, button: Button, x: f32, y: f32) -> Result<()> {
+        let part = self.under(x, y);
+        if let Some(Part::Tray(i)) = part {
+            if let (Some(t), Some((icon, place))) = (self.tray(), self.tray_icon(i)) {
+                self.tip.hide();
+                // the app needs the foreground to show (and close) its menu
+                self.window.activate();
+                t.clicks.up(&t.tray, &icon, button, place);
+            }
+            return Ok(());
+        }
+        match button {
+            Button::Left => part.map_or(Ok(()), |p| self.click(p)),
+            Button::Right => self.open_menu(part, x),
+            Button::Middle => Ok(()),
+        }
     }
 
     /// The point of the screen above the dock, over `x` in it.
@@ -328,6 +477,11 @@ impl Dock {
             return Ok(());
         };
         match part {
+            Part::Arrow => self.tray().map_or(Ok(()), |t| {
+                let size = self.look().sizes.tray_icon;
+                let at = self.above(r.x + r.w / 2.0);
+                t.overflow.toggle(self.items().hidden.clone(), size, at)
+            }),
             Part::Start => self.search.toggle(self.above(r.x + r.w / 2.0)),
             // the prototype starts nothing, it only shows the hop of a starting app
             Part::App(i) if self.window.ui().speed() > 0.0 => {
@@ -359,19 +513,33 @@ impl Dock {
         match e {
             Event::Move(x, y) => self.point(Some((x, y))),
             Event::Leave => self.point(None),
-            Event::Up(Button::Left, x, y) => self.under(x, y).map_or(Ok(()), |p| self.click(p)),
-            Event::Up(Button::Right, x, y) => self.open_menu(self.under(x, y), x),
+            Event::Down(b, x, y) => {
+                if let Some(Part::Tray(i)) = self.under(x, y)
+                    && let (Some(t), Some((icon, _))) = (self.tray(), self.tray_icon(i))
+                {
+                    t.clicks.down(&icon, b);
+                }
+                Ok(())
+            }
+            Event::Up(b, x, y) => self.release(b, x, y),
+            Event::Wake => self.update_tray(),
             Event::Timer(TICK) => {
                 // a copy: Windows can end the session in the middle of the check
                 let taskbar = self.taskbar.borrow().clone();
                 if let Some(t) = taskbar {
                     t.check();
                 }
+                if self.tray().is_some_and(|t| t.tray.forget_dead()) {
+                    self.update_tray()?;
+                }
                 if !self.look().tick() {
                     return Ok(());
                 }
                 // another width of the clock moves everything
-                let width = self.look().places(self.window.ui().gfx()).width;
+                let items = self.items();
+                let (tray, arrow) = (items.pinned.len(), !items.hidden.is_empty());
+                let gfx = self.window.ui().gfx();
+                let width = self.look().places(gfx, tray, arrow).width;
                 if self.layers().is_some_and(|l| l.places.width == width) {
                     self.draw_clock()
                 } else {
@@ -382,6 +550,7 @@ impl Dock {
                 let (_, scale) = monitor_work_area(self.monitor);
                 let new = Look::new(self.look().settings.clone(), &self.pins, scale);
                 *self.look.borrow_mut() = Rc::new(new);
+                self.read_tray(scale);
                 self.build()
             }
             Event::Theme | Event::Screens => self.build(),

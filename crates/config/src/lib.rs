@@ -3,6 +3,7 @@
 mod json;
 mod pins;
 mod settings;
+pub mod tray;
 
 pub use pins::Pin;
 pub use settings::Settings;

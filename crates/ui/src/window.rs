@@ -1,6 +1,6 @@
 //! Windows of the dock: no frame, on top, transparent, drawn by the compositor.
 
-use crate::{Gfx, Palette, acrylic, theme};
+use crate::{Gfx, Palette, Rect, acrylic, theme};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::sync::{Once, OnceLock};
@@ -122,6 +122,8 @@ pub enum Event {
     Screens,
     /// Explorer started (again).
     Explorer,
+    /// From another thread, see `Waker`.
+    Wake,
 }
 
 pub trait Handler {
@@ -134,6 +136,8 @@ pub enum WindowKind {
     Bar,
     /// Takes the keyboard when shown.
     Popup,
+    /// Text next to the mouse.
+    Tip,
 }
 
 pub struct Window {
@@ -148,6 +152,17 @@ pub struct Window {
     tracking: Cell<bool>,
     /// The first half of a character outside the basic plane (an emoji).
     half: Cell<Option<u16>>,
+}
+
+/// Sends `Event::Wake` to a window, from any thread.
+#[derive(Clone, Copy, Debug)]
+pub struct Waker(isize);
+
+impl Waker {
+    pub fn wake(&self) {
+        // SAFETY: a message without pointers; it fails for a window that is gone.
+        let _ = unsafe { PostMessageW(Some(HWND(self.0 as *mut _)), WM_APP, WPARAM(0), LPARAM(0)) };
+    }
 }
 
 const CLASS: PCWSTR = w!("HeMiDockRs");
@@ -169,7 +184,7 @@ impl Window {
                 });
             });
             let mut ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP;
-            if kind == WindowKind::Bar {
+            if kind != WindowKind::Popup {
                 ex |= WS_EX_NOACTIVATE;
             }
             let hwnd = CreateWindowExW(
@@ -329,6 +344,38 @@ impl Window {
         unsafe { IsWindowVisible(self.hwnd) }.as_bool()
     }
 
+    /// A part of the window (points) on the screen.
+    pub fn to_screen(&self, r: Rect) -> RECT {
+        let (b, s) = (self.bounds(), self.scale());
+        let px = |v: f32| (v * s).round() as i32;
+        RECT {
+            left: b.left + px(r.x),
+            top: b.top + px(r.y),
+            right: b.left + px(r.x + r.w),
+            bottom: b.top + px(r.y + r.h),
+        }
+    }
+
+    pub fn active(&self) -> bool {
+        // SAFETY: a plain call.
+        unsafe { GetForegroundWindow() == self.hwnd }
+    }
+
+    /// In front, also when it does not take the keyboard by itself.
+    pub fn activate(&self) {
+        // SAFETY: a call on the own window.
+        let _ = unsafe { SetForegroundWindow(self.hwnd) };
+    }
+
+    pub fn waker(&self) -> Waker {
+        Waker(self.hwnd.0 as isize)
+    }
+
+    pub fn stop_timer(&self, id: usize) {
+        // SAFETY: a call on the own window.
+        let _ = unsafe { KillTimer(Some(self.hwnd), id) };
+    }
+
     pub fn timer(&self, id: usize, ms: u32) {
         // SAFETY: a call on the own window; the timer ends with it.
         unsafe { SetTimer(Some(self.hwnd), id, ms, None) };
@@ -394,7 +441,7 @@ impl Window {
                 self.send(Event::Down(button, x, y));
             }
             WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => self.send(Event::Up(button, x, y)),
-            WM_MOUSEACTIVATE if self.kind == WindowKind::Bar => {
+            WM_MOUSEACTIVATE if self.kind != WindowKind::Popup => {
                 return Some(LRESULT(MA_NOACTIVATE as isize));
             }
             WM_KEYDOWN => {
@@ -421,6 +468,7 @@ impl Window {
             WM_ACTIVATE => self.send(Event::Active(wp.0 & 0xFFFF != 0)),
             WM_CLOSE => self.send(Event::Close),
             WM_ENDSESSION if wp.0 != 0 => self.send(Event::EndSession),
+            WM_APP => self.send(Event::Wake),
             WM_DISPLAYCHANGE => self.send(Event::Screens),
             _ if m == explorer_started() => self.send(Event::Explorer),
             WM_TIMER => self.send(Event::Timer(wp.0)),

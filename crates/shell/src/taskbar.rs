@@ -38,16 +38,21 @@ impl TaskbarState {
 fn taskbar_data() -> APPBARDATA {
     APPBARDATA {
         cbSize: size_of::<APPBARDATA>() as u32,
-        hWnd: windows_of(w!("Shell_TrayWnd")).next().unwrap_or_default(),
+        hWnd: explorer_taskbar().unwrap_or_default(),
         ..Default::default()
     }
 }
 
-fn process_of(window: HWND) -> u32 {
+pub(crate) fn process_of(window: HWND) -> u32 {
     let mut pid = 0;
     // SAFETY: a local value.
     unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
     pid
+}
+
+/// The taskbar of Explorer, not the window the tray here has.
+pub(crate) fn explorer_taskbar() -> Option<HWND> {
+    windows_of(w!("Shell_TrayWnd")).next()
 }
 
 /// All top windows of the class that are not from this process.
@@ -101,7 +106,7 @@ impl HiddenTaskbar {
 
     /// Once in a while: Explorer may have started again, with a new taskbar.
     pub fn check(&self) {
-        let explorer = windows_of(w!("Shell_TrayWnd")).next().map_or(0, process_of);
+        let explorer = explorer_taskbar().map_or(0, process_of);
         let (known, old) = self.hook.get();
         if explorer != known {
             unhook(old);

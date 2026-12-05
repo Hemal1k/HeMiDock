@@ -25,6 +25,8 @@ pub fn start(before: TaskbarState) -> std::io::Result<()> {
 pub fn run(dock: u32, before: TaskbarState) {
     if !ended_well(dock) {
         before.restore();
+        // the icons of the notification area go back to Explorer
+        crate::tray::announce();
     }
 }
 

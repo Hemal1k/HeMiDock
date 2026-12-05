@@ -5,6 +5,7 @@ mod clock;
 mod dock;
 mod layout;
 mod search;
+mod tray;
 
 use config::{Pin, Settings};
 use dock::Dock;
@@ -19,13 +20,15 @@ use windows::core::{PCWSTR, Result, w};
 /// The title of the main window, `--exit` finds it by this.
 const TITLE: &str = "HeMiDockRs";
 const USAGE: &str =
-    "HeMiDockRs [--config FOLDER] [--monitor X,Y] [--seconds N] [--hide-taskbar] [--exit]";
+    "HeMiDockRs [--config FOLDER] [--monitor X,Y] [--seconds N] [--hide-taskbar] [--tray] [--exit]";
 
 #[derive(Default)]
 struct Options {
     config: Option<PathBuf>,
     exit: bool,
     hide_taskbar: bool,
+    /// Takes the icons of the notification area over from Explorer.
+    tray: bool,
     /// Ends by itself.
     seconds: Option<u32>,
     /// A point on the monitor of the dock.
@@ -42,6 +45,7 @@ fn options() -> Option<Options> {
         match a.as_str() {
             "--config" => o.config = Some(args.next()?.into()),
             "--exit" => o.exit = true,
+            "--tray" => o.tray = true,
             "--hide-taskbar" => o.hide_taskbar = true,
             "--seconds" => o.seconds = Some(args.next()?.parse().ok()?),
             "--monitor" => {
@@ -75,7 +79,8 @@ fn load(folder: &Path) -> (Settings, Vec<Pin>) {
 }
 
 fn start(o: Options) -> Result<ExitCode> {
-    let (settings, pins) = load(&o.config.unwrap_or_else(config::test_folder));
+    let folder = o.config.unwrap_or_else(config::test_folder);
+    let (settings, pins) = load(&folder);
     // two docks would fight for the taskbar
     if runs(w!("HeMiDock_SingleInstance")) {
         eprintln!("HeMiDock is running, close it first.");
@@ -98,15 +103,18 @@ fn start(o: Options) -> Result<ExitCode> {
         2 => 0.85,
         _ => 0.0,
     });
-    let taskbar = if o.hide_taskbar {
-        let before = TaskbarState::now();
-        // without its guard the taskbar is not hidden
+    let before = TaskbarState::now();
+    if o.hide_taskbar || o.tray {
+        // without its guard nothing is taken from Explorer
         watchdog::start(before)?;
-        Some(HiddenTaskbar::new(before))
-    } else {
-        None
-    };
-    let _dock = Dock::new(&ui, settings, pins, o.monitor, taskbar)?;
+    }
+    let taskbar = o.hide_taskbar.then(|| HiddenTaskbar::new(before));
+    let dock = Dock::new(&ui, settings, pins, o.monitor, taskbar)?;
+    if o.tray {
+        let pins = std::fs::read_to_string(folder.join("tray.json"));
+        let pins = pins.ok().and_then(|t| config::tray::read(&t));
+        dock.start_tray(pins.unwrap_or_default())?;
+    }
     if let Some(s) = o.seconds {
         ui::quit_after(s * 1000);
     }
@@ -157,7 +165,7 @@ mod tests {
             let back = Color(back);
             for scale in [1.0, 1.5] {
                 let look = Look::new(settings.clone(), pins, scale);
-                let places = look.places(gfx);
+                let places = look.places(gfx, 0, false);
                 let (w, h) = (places.width, look.sizes.height());
                 let hot = Some(Part::App(0));
                 let draw = |p: &ui::Painter| look.paint(p, &places, hot, &colors);
