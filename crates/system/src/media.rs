@@ -17,6 +17,26 @@ pub struct Media {
     pub playing: bool,
     /// The cover or a frame of the video, the bytes of an image.
     pub picture: Option<Vec<u8>>,
+    /// Where it is, when the app tells it.
+    pub timeline: Option<Timeline>,
+    /// All players with a media session (YouTube in a browser and Spotify at once).
+    pub players: Vec<Player>,
+}
+
+/// In seconds; the position as it was when asked.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Timeline {
+    pub position: f64,
+    pub length: f64,
+    /// The app lets others move it.
+    pub can_seek: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Player {
+    /// The id Windows gives the app.
+    pub app: String,
+    pub playing: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,9 +46,71 @@ pub enum Command {
     Next,
 }
 
-fn session() -> Option<Session> {
+fn app_of(s: &Session) -> String {
+    s.SourceAppUserModelId()
+        .map(|a| a.to_string())
+        .unwrap_or_default()
+}
+
+fn plays(s: &Session) -> bool {
+    s.GetPlaybackInfo()
+        .and_then(|i| i.PlaybackStatus())
+        .is_ok_and(|s| s == PlaybackStatus::Playing)
+}
+
+/// The player chosen by its app (while it has a session), else the current one of Windows; and all of them.
+fn sessions(chosen: Option<&str>) -> Option<(Session, Vec<Session>)> {
     let manager = Manager::RequestAsync().ok()?.join().ok()?;
-    manager.GetCurrentSession().ok()
+    let all: Vec<Session> = manager
+        .GetSessions()
+        .map(|s| s.into_iter().collect())
+        .unwrap_or_default();
+    let picked = chosen.and_then(|c| all.iter().find(|s| app_of(s) == c).cloned());
+    let session = picked.or_else(|| manager.GetCurrentSession().ok())?;
+    Some((session, all))
+}
+
+fn session(chosen: Option<&str>) -> Option<Session> {
+    sessions(chosen).map(|(s, _)| s)
+}
+
+/// 100 ns since 1601, now.
+fn file_time_now() -> i64 {
+    let since = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    (since.as_nanos() / 100) as i64 + 116_444_736_000_000_000
+}
+
+/// While it plays, the position goes on from the moment the app told it last.
+fn timeline(s: &Session) -> Option<Timeline> {
+    const SECOND: f64 = 10_000_000.0;
+    let t = s.GetTimelineProperties().ok()?;
+    let start = t.StartTime().ok()?.Duration;
+    let length = (t.EndTime().ok()?.Duration - start) as f64 / SECOND;
+    if length < 1.0 {
+        return None;
+    }
+    let mut position = (t.Position().ok()?.Duration - start) as f64 / SECOND;
+    let info = s.GetPlaybackInfo().ok()?;
+    let updated = t.LastUpdatedTime().map(|d| d.UniversalTime).unwrap_or(0);
+    // after the year 2000
+    if plays(s) && updated > 125_000_000_000_000_000 {
+        let rate = info.PlaybackRate().and_then(|r| r.Value()).unwrap_or(1.0);
+        let since = (file_time_now() - updated) as f64 / SECOND;
+        if since > 0.0 {
+            position += since * rate;
+        }
+    }
+    let can_seek = info
+        .Controls()
+        .and_then(|c| c.IsPlaybackPositionEnabled())
+        .unwrap_or(false);
+    Some(Timeline {
+        position: position.clamp(0.0, length),
+        length,
+        can_seek,
+    })
 }
 
 fn picture(session: &Session) -> Option<Vec<u8>> {
@@ -45,18 +127,22 @@ fn picture(session: &Session) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-/// None when nothing plays or is paused.
-pub fn now() -> Option<Media> {
-    let session = session()?;
+/// None when nothing plays or is paused. `chosen`: the app of the player the user picked.
+pub fn now(chosen: Option<&str>) -> Option<Media> {
+    let (session, all) = sessions(chosen)?;
     let props = session.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
     let title = props.Title().ok()?.to_string();
     if title.trim().is_empty() {
         return None;
     }
-    let playing = session
-        .GetPlaybackInfo()
-        .and_then(|i| i.PlaybackStatus())
-        .is_ok_and(|s| s == PlaybackStatus::Playing);
+    let playing = plays(&session);
+    let players = all
+        .iter()
+        .map(|s| Player {
+            app: app_of(s),
+            playing: plays(s),
+        })
+        .collect();
     Some(Media {
         title,
         artist: props.Artist().map(|a| a.to_string()).unwrap_or_default(),
@@ -66,11 +152,15 @@ pub fn now() -> Option<Media> {
             .unwrap_or_default(),
         playing,
         picture: picture(&session),
+        timeline: timeline(&session),
+        players,
     })
 }
 
-pub fn command(c: Command) {
-    let Some(session) = session() else { return };
+pub fn command(c: Command, chosen: Option<&str>) {
+    let Some(session) = session(chosen) else {
+        return;
+    };
     let asked = match c {
         Command::Previous => session.TrySkipPreviousAsync(),
         Command::PlayPause => session.TryTogglePlayPauseAsync(),
@@ -81,12 +171,26 @@ pub fn command(c: Command) {
     }
 }
 
+/// Moves what plays to a place, in seconds from its start.
+pub fn seek(seconds: f64, chosen: Option<&str>) {
+    let Some(session) = session(chosen) else {
+        return;
+    };
+    let Ok(start) = session.GetTimelineProperties().and_then(|t| t.StartTime()) else {
+        return;
+    };
+    let to = start.Duration + (seconds * 10_000_000.0) as i64;
+    if let Ok(asked) = session.TryChangePlaybackPositionAsync(to) {
+        let _ = asked.join();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
     fn asking_does_not_fail() {
         // nothing may play now
-        if let Some(m) = super::now() {
+        if let Some(m) = super::now(None) {
             assert!(!m.title.is_empty());
         }
     }

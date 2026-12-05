@@ -30,6 +30,14 @@ const SOUND: f32 = 104.0;
 const BATTERY: f32 = 84.0;
 const LIGHT: f32 = 78.0;
 const MEDIA: f32 = 122.0;
+/// The slider of the time and the times under it.
+const TIMELINE: f32 = 38.0;
+/// A row of small buttons of the players.
+const PLAYERS: f32 = 36.0;
+const TIME: Style = Style::new(Font::Text, 11.0, Align::Start);
+const TIME_LEFT: Style = Style::new(Font::Text, 11.0, Align::End);
+const PLAYER: Style = Style::new(Font::Text, 12.0, Align::Start);
+const PLAYER_ON: Style = Style::new(Font::Semibold, 12.0, Align::Start);
 const POWER: f32 = 104.0;
 const COMBINED: f32 = 100.0;
 const POWER_NAME: Style = Style::new(Font::Text, 11.5, Align::Middle);
@@ -236,6 +244,43 @@ struct Playing {
     app: String,
     /// Its icon big (without a picture of what plays) and small.
     icons: (Option<Rc<Pixels>>, Option<Rc<Pixels>>),
+    /// When it was read: the time goes on from then while it plays.
+    read_at: std::time::Instant,
+    /// With more players: the name and small icon of the app of each.
+    players: Vec<(String, Option<Rc<Pixels>>)>,
+}
+
+impl Playing {
+    /// Where it is now, in seconds, and its length.
+    fn position(&self) -> Option<(f64, f64)> {
+        let t = self.media.timeline?;
+        let gone = if self.media.playing {
+            self.read_at.elapsed().as_secs_f64()
+        } else {
+            0.0
+        };
+        Some(((t.position + gone).min(t.length), t.length))
+    }
+
+    fn height(&self) -> f32 {
+        let mut h = MEDIA;
+        if self.media.timeline.is_some() {
+            h += TIMELINE;
+        }
+        if self.players.len() > 1 {
+            h += PLAYERS;
+        }
+        h
+    }
+}
+
+/// "3:07", "1:02:03".
+fn clock_text(seconds: f64) -> String {
+    let s = seconds.max(0.0) as u64;
+    match s / 3600 {
+        0 => format!("{}:{:02}", s / 60, s % 60),
+        h => format!("{h}:{:02}:{:02}", s / 60 % 60, s % 60),
+    }
 }
 
 /// The app behind a media session by the id Windows gives it: a program ("Spotify.exe") or an app id.
@@ -390,6 +435,8 @@ enum Spot {
     Slider,
     Light,
     Media(system::media::Command),
+    Seek,
+    Player(usize),
     Power(PowerMode),
     Device,
     /// On a page: back to the main page, a device (outputs first, then inputs).
@@ -635,28 +682,58 @@ struct MediaParts {
     picture: Rect,
     text: Rect,
     app: Rect,
+    /// The slider of the time and the row of the times under it.
+    timeline: Option<(Rect, Rect)>,
     buttons: [(system::media::Command, Rect); 3],
+    /// The row of the players.
+    players: Option<Rect>,
 }
 
-fn media_parts(card: Rect) -> MediaParts {
+fn media_parts(card: Rect, playing: &Playing) -> MediaParts {
     use system::media::Command;
     let inner = Rect::new(card.x + 12.0, card.y + 12.0, card.w - 24.0, card.h - 20.0);
     let picture = Rect::new(inner.x, inner.y, 52.0, 52.0);
     let text = Rect::new(picture.x + 64.0, inner.y, inner.w - 64.0 - 24.0, 52.0);
     let app = Rect::new(inner.x + inner.w - 18.0, inner.y + 2.0, 16.0, 16.0);
-    let row = inner.y + 52.0 + 8.0;
+    let mut row = inner.y + 52.0 + 8.0;
+    let timeline = playing.media.timeline.map(|_| {
+        let slider = Rect::new(inner.x - 10.0, row - 4.0, inner.w + 20.0, 24.0);
+        let times = Rect::new(inner.x, row + 18.0, inner.w, 14.0);
+        row += TIMELINE;
+        (slider, times)
+    });
+    let players =
+        (playing.players.len() > 1).then(|| Rect::new(inner.x, row + 40.0, inner.w, 28.0));
     let third = inner.w / 3.0;
     let button = |i: f32| Rect::new(inner.x + third * i + (third - 40.0) / 2.0, row, 40.0, 34.0);
     MediaParts {
         picture,
         text,
         app,
+        timeline,
+        players,
         buttons: [
             (Command::Previous, button(0.0)),
             (Command::PlayPause, button(1.0)),
             (Command::Next, button(2.0)),
         ],
     }
+}
+
+/// The small buttons of the players, side by side: the icon and the name of each app.
+fn player_buttons(gfx: &Gfx, row: Rect, players: &[(String, Option<Rc<Pixels>>)]) -> Vec<Rect> {
+    let mut x = row.x;
+    let mut all = vec![];
+    for (name, icon) in players {
+        let text = gfx.measure(name, PLAYER_ON).min(120.0);
+        let w = 16.0 + if icon.is_some() { 20.0 } else { 0.0 } + text + 18.0;
+        all.push(Rect::new(x, row.y, w.min(row.x + row.w - x), row.h));
+        x += w + 6.0;
+        if x >= row.x + row.w {
+            break;
+        }
+    }
+    all
 }
 
 /// The three buttons of the power modes.
@@ -803,7 +880,9 @@ fn frame(s: &Settings, st: &State) -> Frame {
             "brightness" if st.light.is_some() && !on_bar(s, "brightness") => {
                 light = Some(next(LIGHT))
             }
-            "media" if st.media.is_some() => media = Some(next(MEDIA)),
+            "media" if st.media.is_some() => {
+                media = st.media.as_ref().map(|m| next(m.height()));
+            }
             "power" if st.power.is_some() && !on_bar(s, "power") => power = Some(next(POWER)),
             _ => {}
         }
@@ -850,6 +929,8 @@ pub struct Control {
     /// The brightness to set when the slider settles.
     light_wish: Cell<Option<u8>>,
     media_came: Arc<Mutex<Option<Option<system::media::Media>>>>,
+    /// The app of the player the user picked; else the current one of Windows.
+    chosen: RefCell<Option<String>>,
     power_came: Arc<Mutex<Option<Option<PowerMode>>>>,
     /// The page shown instead of the main one.
     page: RefCell<Option<SoundPage>>,
@@ -906,6 +987,7 @@ impl Control {
             light_came: Arc::default(),
             light_wish: Cell::default(),
             media_came: Arc::default(),
+            chosen: RefCell::default(),
             power_came: Arc::default(),
             page: RefCell::default(),
             wifi: RefCell::default(),
@@ -973,8 +1055,9 @@ impl Control {
     /// What plays, slow to ask: the card comes when it is known.
     fn read_media(&self) {
         let (into, waker) = (self.media_came.clone(), self.window.waker());
+        let chosen = self.chosen.borrow().clone();
         std::thread::spawn(move || {
-            let media = system::media::now();
+            let media = system::media::now(chosen.as_deref());
             *into.lock().unwrap_or_else(PoisonError::into_inner) = Some(media);
             waker.wake();
         });
@@ -994,9 +1077,29 @@ impl Control {
                 .and_then(|k| shell_icon(k, px).ok())
                 .map(Rc::new)
         };
+        // the player picked ended: back to the current one of Windows
+        let mut chosen = self.chosen.borrow_mut();
+        let gone = |c: &String| !media.iter().flat_map(|m| &m.players).any(|p| p.app == *c);
+        if chosen.as_ref().is_some_and(gone) {
+            *chosen = None;
+        }
+        drop(chosen);
         let playing = media.map(|media| {
             let (app, key) = media_app(&media.app);
+            let players = match media.players.len() {
+                0 | 1 => vec![],
+                _ => media
+                    .players
+                    .iter()
+                    .map(|p| {
+                        let (name, key) = media_app(&p.app);
+                        (name, icon(&key, 16.0))
+                    })
+                    .collect(),
+            };
             Playing {
+                read_at: std::time::Instant::now(),
+                players,
                 picture: media
                     .picture
                     .as_deref()
@@ -1582,10 +1685,27 @@ impl Control {
                     app: "Spotify.exe".into(),
                     playing: true,
                     picture: None,
+                    timeline: Some(system::media::Timeline {
+                        position: 125.0,
+                        length: 354.0,
+                        can_seek: true,
+                    }),
+                    players: vec![
+                        system::media::Player {
+                            app: "Spotify.exe".into(),
+                            playing: true,
+                        },
+                        system::media::Player {
+                            app: "Brave".into(),
+                            playing: false,
+                        },
+                    ],
                 },
                 picture: None,
                 app: "Spotify".into(),
                 icons: (None, None),
+                read_at: std::time::Instant::now(),
+                players: vec![("Spotify".into(), None), ("YouTube".into(), None)],
             }),
             ..State::default()
         };
@@ -1818,7 +1938,7 @@ impl Control {
         }
         if let (Some(r), Some(playing)) = (f.media, &self.state.borrow().media) {
             card(r);
-            let m = media_parts(r);
+            let m = media_parts(r, playing);
             match &playing.picture {
                 Some(picture) => p.picture_round(picture, m.picture, 6.0),
                 None => {
@@ -1859,6 +1979,47 @@ impl Control {
                     _ => '\u{E768}',
                 };
                 p.glyph(glyph, b, 16.0, c.text);
+            }
+            if let (Some((slider, times)), Some((at, length))) = (m.timeline, playing.position()) {
+                let at = match self.dragged.get() {
+                    Some((Spot::Seek, level)) => f64::from(level) * length,
+                    _ => at,
+                };
+                paint_slider(p, slider, (at / length) as f32, c);
+                p.text(&clock_text(at), times, TIME, c.text2);
+                let left = format!("-{}", clock_text(length - at));
+                p.text(&left, times, TIME_LEFT, c.text2);
+            }
+            if let Some(row) = m.players {
+                let shown = playing
+                    .media
+                    .players
+                    .iter()
+                    .position(|pl| pl.app == playing.media.app);
+                let buttons = player_buttons(p.gfx, row, &playing.players);
+                for (n, (b, (name, icon))) in buttons.iter().zip(&playing.players).enumerate() {
+                    if shown == Some(n) {
+                        p.fill(*b, 4.0, c.control);
+                    }
+                    lit(Spot::Player(n), *b);
+                    let mut x = b.x + 8.0;
+                    if let Some(icon) = icon {
+                        p.picture(icon, Rect::new(x, b.y + (b.h - 14.0) / 2.0, 14.0, 14.0));
+                        x += 20.0;
+                    }
+                    let plays = playing.media.players.get(n).is_some_and(|pl| pl.playing);
+                    let end = b.x + b.w - 8.0 - if plays { 14.0 } else { 0.0 };
+                    let style = if shown == Some(n) { PLAYER_ON } else { PLAYER };
+                    p.text(name, Rect::new(x, b.y, end - x, b.h), style, c.text);
+                    if plays {
+                        p.glyph(
+                            '\u{E767}',
+                            Rect::new(end + 2.0, b.y, 12.0, b.h),
+                            11.0,
+                            c.accent,
+                        );
+                    }
+                }
             }
         }
         if let (Some(r), Some(b), Some(mode)) = (f.combined, now.battery, self.state.borrow().power)
@@ -2054,8 +2215,22 @@ impl Control {
                 return Some(Spot::BatterySaver);
             }
         }
-        if let Some(r) = f.media {
-            let at = media_parts(r).buttons.into_iter().find(|(_, b)| inside(b));
+        if let (Some(r), Some(playing)) = (f.media, &self.state.borrow().media) {
+            let m = media_parts(r, playing);
+            if let Some((slider, _)) = m.timeline
+                && inside(&slider)
+                && playing.media.timeline.is_some_and(|t| t.can_seek)
+            {
+                return Some(Spot::Seek);
+            }
+            if let Some(row) = m.players {
+                let gfx = self.window.ui().gfx();
+                let buttons = player_buttons(gfx, row, &playing.players);
+                if let Some(n) = buttons.iter().position(&inside) {
+                    return Some(Spot::Player(n));
+                }
+            }
+            let at = m.buttons.into_iter().find(|(_, b)| inside(b));
             if let Some((command, _)) = at {
                 return Some(Spot::Media(command));
             }
@@ -2166,16 +2341,19 @@ impl Control {
             }
             Spot::Settings => self.open("ms-settings:"),
             Spot::Media(command) => {
-                // Windows tells the new state a moment later
-                let (into, waker) = (self.media_came.clone(), self.window.waker());
-                std::thread::spawn(move || {
-                    system::media::command(command);
-                    std::thread::sleep(std::time::Duration::from_millis(300));
-                    *into.lock().unwrap_or_else(PoisonError::into_inner) =
-                        Some(system::media::now());
-                    waker.wake();
-                });
+                self.media_then(move |chosen| system::media::command(command, chosen));
             }
+            Spot::Player(n) => {
+                let app = self
+                    .state
+                    .borrow()
+                    .media
+                    .as_ref()
+                    .and_then(|m| m.media.players.get(n).map(|p| p.app.clone()));
+                *self.chosen.borrow_mut() = app;
+                self.read_media();
+            }
+            Spot::Seek => {}
             Spot::Power(mode) => {
                 self.state.borrow_mut().power = Some(mode);
                 std::thread::spawn(move || system::power::set_mode(mode));
@@ -2232,8 +2410,48 @@ impl Control {
         self.read();
     }
 
+    /// What plays tells its time and goes on: the slider moves every second.
+    fn timeline_runs(&self) -> bool {
+        let shown = self.page.borrow().is_none() && self.wifi.borrow().is_none();
+        let pages = self.bluetooth.borrow().is_none() && self.list.borrow().is_none();
+        let st = self.state.borrow();
+        let playing = st
+            .media
+            .as_ref()
+            .is_some_and(|m| m.media.playing && m.media.timeline.is_some());
+        shown && pages && playing && self.window.visible()
+    }
+
+    /// Asks the player, then reads it again: Windows tells the new state a moment later.
+    fn media_then(&self, ask: impl FnOnce(Option<&str>) + Send + 'static) {
+        let (into, waker) = (self.media_came.clone(), self.window.waker());
+        let chosen = self.chosen.borrow().clone();
+        std::thread::spawn(move || {
+            ask(chosen.as_deref());
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let media = system::media::now(chosen.as_deref());
+            *into.lock().unwrap_or_else(PoisonError::into_inner) = Some(media);
+            waker.wake();
+        });
+    }
+
     /// The level under `x` of the slider being dragged.
     fn slide(&self, spot: Spot, x: f32) {
+        if spot == Spot::Seek {
+            let st = self.state.borrow();
+            let Some((slider, _)) = st
+                .media
+                .as_ref()
+                .zip(self.frame().media)
+                .and_then(|(m, r)| media_parts(r, m).timeline)
+            else {
+                return;
+            };
+            let bar = slider_bar(slider);
+            self.dragged
+                .set(Some((spot, ((x - bar.x) / bar.w).clamp(0.0, 1.0))));
+            return;
+        }
         if let Spot::List(_) = spot {
             let gfx = self.window.ui().gfx();
             let level = self
@@ -2362,6 +2580,7 @@ impl Handler for Control {
                     matches!(
                         s,
                         Spot::Slider
+                            | Spot::Seek
                             | Spot::Light
                             | Spot::AppVolume(_)
                             | Spot::MicVolume
@@ -2375,8 +2594,20 @@ impl Handler for Control {
                 self.slide(spot, x);
             }
             Event::Up(Button::Left, x, y) => {
-                if self.dragged.take().is_some() {
+                if let Some((spot, level)) = self.dragged.take() {
                     self.window.release_capture();
+                    // the player gets the place when the hand lets go
+                    let length = self
+                        .state
+                        .borrow()
+                        .media
+                        .as_ref()
+                        .and_then(Playing::position)
+                        .map(|(_, l)| l);
+                    if let (Spot::Seek, Some(length)) = (spot, length) {
+                        let to = f64::from(level) * length;
+                        self.media_then(move |chosen| system::media::seek(to, chosen));
+                    }
                 } else if let Some(spot) = self.under(x, y) {
                     self.click(spot);
                 }
@@ -2401,6 +2632,13 @@ impl Handler for Control {
                 return;
             }
             Event::Timer(LIGHT_TIMER) => self.set_light(),
+            Event::Timer(SECOND_TIMER) if self.timeline_runs() => {
+                let _ = self.redraw();
+                if self.shutdown_at.get().is_none() {
+                    return;
+                }
+                self.read();
+            }
             Event::Timer(SECOND_TIMER) => {
                 let ended = self
                     .bluetooth
