@@ -90,6 +90,14 @@ impl AppBar {
         given
     }
 
+    /// The strip is given back (auto-hide).
+    pub fn release(&self) {
+        if self.on.replace(false) {
+            self.send(ABM_REMOVE, Edge::Bottom, RECT::default());
+        }
+        self.last.set(None);
+    }
+
     /// Explorer started again: it knows nothing about the strip.
     pub fn forget(&self) {
         self.on.set(false);

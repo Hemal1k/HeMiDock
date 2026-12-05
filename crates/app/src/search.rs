@@ -48,6 +48,10 @@ impl Search {
         Ok(search)
     }
 
+    pub fn shown(&self) -> bool {
+        self.window.visible()
+    }
+
     /// Above the point of the screen.
     pub fn toggle(&self, at: POINT) -> Result<()> {
         if self.window.visible() {

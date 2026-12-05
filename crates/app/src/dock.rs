@@ -9,6 +9,7 @@ use crate::status::{self, Signs};
 use crate::tray::{Clicks, Items, Overflow, cursor};
 use config::{Pin, Settings};
 use logic::text::{t, t1};
+use shell::fullscreen::{self, FullScreen};
 use shell::programs;
 use shell::tasks::{TaskWindow, Tasks};
 use shell::tray::{MouseEvent, Tray};
@@ -21,7 +22,11 @@ use std::time::{Duration, Instant};
 use system::Watch;
 use ui::*;
 use windows::Win32::Foundation::{POINT, RECT};
+use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_SHIFT};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetCursorPos, GetForegroundWindow, GetWindowRect, IsIconic,
+};
 use windows::core::Result;
 
 /// What the mouse can point at.
@@ -317,6 +322,12 @@ pub struct Dock {
     /// The wave of bigger icons follows the mouse.
     magnifying: Cell<bool>,
     monitor: Option<POINT>,
+    full_screen: RefCell<FullScreen>,
+    /// An app is full screen: the dock is away.
+    away_full: Cell<bool>,
+    /// Auto-hide: away, and how long the mouse has been away from it.
+    away_hidden: Cell<bool>,
+    mouse_away: Cell<u32>,
 }
 
 const TICK: usize = 1;
@@ -326,6 +337,9 @@ const SOON: usize = 2;
 const PREVIEW: usize = 3;
 /// The mouse left the icon of the preview.
 const HIDE: usize = 4;
+/// Auto-hide looks at the mouse.
+const AUTO_HIDE: usize = 5;
+const AUTO_HIDE_MS: u32 = 150;
 
 impl Dock {
     /// On the monitor with the point, or on the main one.
@@ -370,6 +384,10 @@ impl Dock {
             hot: Cell::default(),
             magnifying: Cell::default(),
             monitor,
+            full_screen: RefCell::default(),
+            away_full: Cell::default(),
+            away_hidden: Cell::default(),
+            mouse_away: Cell::default(),
         });
         let weak: Weak<Dock> = Rc::downgrade(&dock);
         let _ = dock.me.set(weak.clone());
@@ -563,7 +581,19 @@ impl Dock {
         let (w, h) = (px(places.width), px(look.sizes.height()));
         let gap = px(look.settings.bottom_margin as f32);
         // the prototype is always at the bottom
-        let area = self.bar.reserve(h + gap, Edge::Bottom, screen);
+        let auto_hide = look.settings.auto_hide;
+        let area = if auto_hide {
+            self.bar.release();
+            screen
+        } else {
+            self.bar.reserve(h + gap, Edge::Bottom, screen)
+        };
+        if auto_hide {
+            self.window.timer(AUTO_HIDE, AUTO_HIDE_MS);
+        } else {
+            self.window.stop_timer(AUTO_HIDE);
+            self.away_hidden.set(false);
+        }
         let left = area.left + (area.right - area.left - w) / 2;
         let bottom = area.bottom - gap;
         self.window.place(RECT {
@@ -1059,6 +1089,101 @@ impl Dock {
         Ok(true)
     }
 
+    /// Shown unless an app is full screen or auto-hide took it away.
+    fn apply_visible(&self) -> Result<()> {
+        let show = !self.away_full.get() && !self.away_hidden.get();
+        if show == self.window.visible() {
+            return Ok(());
+        }
+        if show {
+            self.window.show();
+            self.build()
+        } else {
+            self.tip.hide();
+            self.preview.hide();
+            self.magnifying.set(false);
+            self.point(None)?;
+            self.window.hide();
+            Ok(())
+        }
+    }
+
+    /// A popup or a menu of the dock is open, or something is dragged.
+    fn busy(&self) -> bool {
+        self.menu.shown()
+            || self.search.shown()
+            || self.preview.shown().is_some()
+            || self.drag.get().is_some()
+    }
+
+    fn check_full_screen(&self) -> Result<()> {
+        let mut check = self.full_screen.borrow_mut();
+        if self.search.shown() {
+            check.forget();
+        }
+        // SAFETY: a plain call.
+        let monitor = unsafe { MonitorFromWindow(self.window.hwnd(), MONITOR_DEFAULTTONEAREST) };
+        let (bounds, _) = monitor_bounds(self.monitor);
+        let full = !self.search.shown() && !self.menu.shown() && check.check(monitor, bounds);
+        drop(check);
+        if self.away_full.replace(full) == full {
+            return Ok(());
+        }
+        self.apply_visible()
+    }
+
+    /// The window in front lies over the dock.
+    fn covered(&self) -> bool {
+        // SAFETY: plain calls on a window that may be gone: they fail then.
+        unsafe {
+            let front = GetForegroundWindow();
+            let mut r = RECT::default();
+            if front.is_invalid()
+                || fullscreen::is_shell_or_own(front)
+                || IsIconic(front).as_bool()
+                || GetWindowRect(front, &mut r).is_err()
+            {
+                return false;
+            }
+            let b = self.window.bounds();
+            r.left < b.right && r.right > b.left && r.top < b.bottom && r.bottom > b.top
+        }
+    }
+
+    /// Away after a moment without the mouse (with dodge only while a window covers it), back at the edge.
+    fn auto_hide(&self) -> Result<()> {
+        let s = &self.look().settings;
+        let mut c = POINT::default();
+        // SAFETY: a local struct.
+        if !s.auto_hide || unsafe { GetCursorPos(&mut c) }.is_err() {
+            return Ok(());
+        }
+        let (screen, _) = monitor_bounds(self.monitor);
+        let b = self.window.bounds();
+        let at_edge = c.y >= screen.bottom - 2 && c.x >= b.left && c.x < b.right;
+        let stays = self.busy() || s.auto_hide_dodge && !self.covered();
+        if self.away_hidden.get() {
+            if at_edge || stays {
+                self.away_hidden.set(false);
+                self.mouse_away.set(0);
+                return self.apply_visible();
+            }
+            return Ok(());
+        }
+        let over = c.x >= b.left && c.x < b.right && c.y >= b.top && c.y < b.bottom;
+        if over || stays {
+            self.mouse_away.set(0);
+            return Ok(());
+        }
+        let away = self.mouse_away.get() + AUTO_HIDE_MS;
+        self.mouse_away.set(away);
+        if (away as f64) < s.auto_hide_delay * 1000.0 {
+            return Ok(());
+        }
+        self.away_hidden.set(true);
+        self.apply_visible()
+    }
+
     fn handle(&self, e: Event) -> Result<()> {
         match e {
             Event::Move(x, y) => {
@@ -1127,9 +1252,11 @@ impl Dock {
                 }
                 Ok(())
             }
+            Event::Timer(AUTO_HIDE) => self.auto_hide(),
             Event::Wake => {
                 self.soon();
-                Ok(())
+                // the foreground changed, or a window moved
+                self.check_full_screen()
             }
             // nothing moves under a pressed button, the click would be lost
             Event::Timer(SOON) if self.pressed.get().is_none() && self.drag.get().is_none() => {
@@ -1157,6 +1284,7 @@ impl Dock {
                 }
                 // some windows come and go without a word
                 self.soon();
+                self.check_full_screen()?;
                 if !self.look().tick() {
                     return Ok(());
                 }

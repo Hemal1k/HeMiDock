@@ -58,6 +58,10 @@ impl Menu {
         Ok(menu)
     }
 
+    pub fn shown(&self) -> bool {
+        self.window.visible()
+    }
+
     /// Above the point of the screen (pixels), in the middle over it.
     pub fn open(&self, items: Vec<MenuItem>, at: POINT) -> Result<()> {
         let (work, scale) = monitor_work_area(Some(at));
