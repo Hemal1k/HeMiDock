@@ -313,7 +313,7 @@ mod tests {
             for scale in [1.0, 1.5] {
                 let look = Look::new(settings.clone(), entries.clone(), scale, None);
                 look.set_badge(Some(3));
-                let places = look.places(gfx, 0, false, &signs, 0.0, 0.0);
+                let places = look.places(gfx, 0, false, &signs, [0.0; 3], 0.0);
                 let (w, h) = places.size();
                 let hot = Some(Part::App(0));
                 let draw = |p: &ui::Painter| look.paint(p, &places, hot, &signs, gfx, &colors);
@@ -328,7 +328,7 @@ mod tests {
             buttons.show_separators = true;
             buttons.show_desktop_button = true;
             let look = Look::new(buttons, entries.clone(), 1.0, None);
-            let places = look.places(gfx, 0, false, &signs, 0.0, 0.0);
+            let places = look.places(gfx, 0, false, &signs, [0.0; 3], 0.0);
             let (w, h) = places.size();
             let hot = Some(Part::Extra(layout::Extra::Bin));
             let draw = |p: &ui::Painter| look.paint(p, &places, hot, &signs, gfx, &colors);
@@ -339,7 +339,7 @@ mod tests {
                 ..settings.clone()
             };
             let look = Look::new(full, entries.clone(), 1.0, None);
-            let places = look.places(gfx, 0, false, &signs, 0.0, 1100.0);
+            let places = look.places(gfx, 0, false, &signs, [0.0; 3], 1100.0);
             let (w, h) = places.size();
             let draw = |p: &ui::Painter| look.paint(p, &places, None, &signs, gfx, &colors);
             let dock = gfx.off_screen(w, h, 1.0, back, draw)?;
@@ -349,7 +349,7 @@ mod tests {
                 ..settings.clone()
             };
             let look = Look::new(side, entries.clone(), 1.0, None);
-            let places = look.places(gfx, 0, false, &signs, 0.0, 1100.0);
+            let places = look.places(gfx, 0, false, &signs, [0.0; 3], 1100.0);
             let (w, h) = places.size();
             let hot = Some(Part::App(1));
             let draw = |p: &ui::Painter| look.paint(p, &places, hot, &signs, gfx, &colors);
@@ -382,9 +382,10 @@ mod tests {
                 quiet: true,
                 app: "Visual Studio Code".into(),
                 keys: "CAPS".into(),
+                monitor: "CPU 12 %   RAM 48 %   GPU 3 %   ↓ 350 kB/s   ↑ 12 kB/s".into(),
             };
             let hot = Some(dock::top_bar::Hit::Clock);
-            let shot = dock::top_bar::picture(&view, 1400.0, hot, gfx, &colors, back)?;
+            let shot = dock::top_bar::picture(&view, 1920.0, hot, gfx, &colors, back)?;
             shot.save_png(&folder.join(format!("top-bar-{name}.png")))?;
             let one = entries.iter().find(|e| e.flashing()).unwrap();
             let mut many = one.clone();

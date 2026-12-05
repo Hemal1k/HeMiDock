@@ -82,6 +82,8 @@ pub struct Look {
 }
 
 const BADGE: Style = Style::new(Font::Semibold, 11.5, Align::Middle);
+/// The system monitor and Caps / Num Lock in the dock.
+const SMALL_TEXT: Style = status::SMALL_TEXT;
 
 fn badge_text(n: usize) -> String {
     if n > 99 { "99+".into() } else { n.to_string() }
@@ -153,9 +155,10 @@ impl Look {
         tray: usize,
         arrow: bool,
         signs: &Signs,
-        lang: f32,
+        texts: [f32; 3],
         screen: f32,
     ) -> Places {
+        let [lang, monitor, keys] = texts;
         // one under another at a side edge
         let side = crate::layout::vertical(&self.settings);
         let (status, status_thick) = if side {
@@ -183,6 +186,8 @@ impl Look {
             clock,
             screen,
             status_thick,
+            monitor,
+            keys,
         };
         places(&self.settings, &self.sizes, content)
     }
@@ -425,6 +430,8 @@ struct Layers {
     status: Option<Layer>,
     lang: Option<Layer>,
     clock: Option<Layer>,
+    monitor: Option<Layer>,
+    keys: Option<Layer>,
 }
 
 /// The notification area in place of the one of Windows.
@@ -479,6 +486,11 @@ pub struct Dock {
     folder: PathBuf,
     /// The top bar, while it is on.
     top_bar: RefCell<Option<Rc<top_bar::TopBar>>>,
+    /// The system monitor: its readings, the last one, and the texts in the dock with Caps / Num Lock.
+    monitor_sampler: RefCell<system::monitor::Monitor>,
+    sample: Cell<system::monitor::Sample>,
+    monitor_text: RefCell<String>,
+    keys_text: RefCell<String>,
     /// Windows of a workspace being opened that have not come yet, how long they have been awaited, and the windows
     /// placed already.
     pending: RefCell<(Vec<config::workspaces::Place>, u32, Vec<isize>)>,
@@ -579,6 +591,10 @@ impl Dock {
             save,
             folder: folder.to_path_buf(),
             top_bar: RefCell::default(),
+            monitor_sampler: RefCell::default(),
+            sample: Cell::default(),
+            monitor_text: RefCell::default(),
+            keys_text: RefCell::default(),
             pending: RefCell::default(),
             starting: RefCell::default(),
             pressed: Cell::default(),
@@ -1206,7 +1222,7 @@ impl Dock {
             items.pinned.len(),
             !items.hidden.is_empty(),
             &self.signs.borrow(),
-            self.language_width(),
+            self.texts_width(),
             (screen.right - screen.left) as f32 / scale,
         );
         let px = |points: f32| (points * scale).round() as i32;
@@ -1328,7 +1344,11 @@ impl Dock {
         let status = places.status.map(add).transpose()?;
         let lang = places.lang.map(add).transpose()?;
         let clock = places.clock.map(add).transpose()?;
+        let monitor = places.monitor.map(add).transpose()?;
+        let keys = places.keys.map(add).transpose()?;
         *self.layers.borrow_mut() = Some(Rc::new(Layers {
+            monitor,
+            keys,
             places,
             highlight,
             attention,
@@ -1349,7 +1369,75 @@ impl Dock {
         self.draw_tray()?;
         self.draw_status()?;
         self.draw_language()?;
+        self.draw_texts()?;
         self.draw_clock()
+    }
+
+    /// The system monitor and Caps / Num Lock in the dock.
+    fn draw_texts(&self) -> Result<()> {
+        let Some(l) = self.layers() else {
+            return Ok(());
+        };
+        let ui = self.window.ui();
+        let colors = ui.palette();
+        let texts = [
+            (
+                &l.monitor,
+                l.places.monitor,
+                self.monitor_text.borrow().clone(),
+            ),
+            (&l.keys, l.places.keys, self.keys_text.borrow().clone()),
+        ];
+        for (layer, r, text) in texts {
+            if let (Some(layer), Some(r)) = (layer, r) {
+                let r = Rect::new(0.0, 0.0, r.w, r.h);
+                layer.draw(ui, |p| p.text(&text, r, SMALL_TEXT, colors.text))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Every second: the system monitor and Caps / Num Lock; a longer text places the dock again.
+    fn update_texts(&self) -> Result<()> {
+        let s = self.look().settings.clone();
+        let monitor = if s.show_system_monitor {
+            let sample = self
+                .monitor_sampler
+                .borrow_mut()
+                .sample(s.monitor_gpu || s.monitor_vram);
+            self.sample.set(sample);
+            status::monitor_text(&s, &sample, false)
+        } else {
+            String::new()
+        };
+        let keys = status::keys_text(&s, " ");
+        let gfx = self.window.ui().gfx();
+        let wide = |t: &str| status::text_width(gfx, t);
+        let old = (
+            wide(&self.monitor_text.borrow()),
+            wide(&self.keys_text.borrow()),
+        );
+        *self.monitor_text.borrow_mut() = monitor;
+        *self.keys_text.borrow_mut() = keys;
+        let new = (
+            wide(&self.monitor_text.borrow()),
+            wide(&self.keys_text.borrow()),
+        );
+        if old == new {
+            self.draw_texts()
+        } else {
+            self.build()
+        }
+    }
+
+    /// The widths of the keyboard language, the system monitor and the keys in the dock.
+    fn texts_width(&self) -> [f32; 3] {
+        let gfx = self.window.ui().gfx();
+        [
+            self.language_width(),
+            status::text_width(gfx, &self.monitor_text.borrow()),
+            status::text_width(gfx, &self.keys_text.borrow()),
+        ]
     }
 
     /// Search, task view, the Recycle Bin (empty or full) and Downloads.
@@ -2794,6 +2882,7 @@ impl Dock {
                 self.apply_look();
                 self.check_full_screen()?;
                 self.update_language()?;
+                self.update_texts()?;
                 if !self.look().tick() {
                     return Ok(());
                 }
@@ -2807,7 +2896,7 @@ impl Dock {
                     tray,
                     arrow,
                     &self.signs.borrow(),
-                    self.language_width(),
+                    self.texts_width(),
                     (screen.right - screen.left) as f32 / scale,
                 );
                 if self.layers().is_some_and(|l| l.places == places) {

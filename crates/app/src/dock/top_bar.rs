@@ -122,6 +122,8 @@ pub enum Hit {
     Tray(usize),
     Overflow,
     Keys,
+    /// The system monitor: Task Manager.
+    Monitor,
     Lang,
     Extra(Extra),
     Status,
@@ -132,6 +134,7 @@ pub enum Hit {
 
 const APP: Style = Style::new(Font::Semibold, 13.0, Align::Start);
 const KEYS: Style = Style::new(Font::Text, 11.0, Align::Middle);
+const MONITOR: Style = Style::new(Font::Text, 12.0, Align::Middle);
 const SPACING: f32 = 2.0;
 /// The timers of the bar.
 const SECOND: usize = 1;
@@ -287,7 +290,19 @@ impl TopBar {
             quiet: d.watch.last().quiet,
             app: self.app.borrow().1.clone(),
             keys: self.keys.borrow().clone(),
+            monitor: self.monitor_text(d),
         }
+    }
+
+    /// The system monitor, only when it is switched on and something of it is chosen.
+    fn monitor_text(&self, d: &Dock) -> String {
+        let s = &d.look().settings;
+        let any =
+            s.monitor_cpu || s.monitor_ram || s.monitor_gpu || s.monitor_vram || s.monitor_net;
+        if !(any && s.show_system_monitor) {
+            return String::new();
+        }
+        status::monitor_text(s, &d.sample.get(), true)
     }
 
     /// The third of the bar under the mouse and the part the dragged one goes before.
@@ -428,6 +443,10 @@ impl TopBar {
                 Ok(())
             }
             Hit::Widget(n) => d.control.toggle_with(at, &s, WIDGETS[n].0),
+            Hit::Monitor => {
+                programs::open("taskmgr.exe", "", false);
+                Ok(())
+            }
             Hit::Tray(_) | Hit::Keys => Ok(()),
         }
     }
@@ -638,6 +657,7 @@ impl TopBar {
                 Hit::Lang => d.language.borrow().as_ref()?.name.clone(),
                 Hit::Status => status::explain(&d.watch.last()),
                 Hit::Desktop => t("Show desktop").into(),
+                Hit::Monitor => t("Task Manager").into(),
                 Hit::Widget(n) => t(WIDGETS[n].2).into(),
                 _ => return None,
             })
@@ -890,6 +910,8 @@ pub struct View {
     pub app: String,
     /// "CAPS NUM", as they are on.
     pub keys: String,
+    /// The system monitor in one line, empty when it is off.
+    pub monitor: String,
 }
 
 /// The width of a part, 0 when it is not shown.
@@ -906,6 +928,8 @@ fn width(v: &View, gfx: &Gfx, id: &str) -> f32 {
             v.items.pinned.len() as f32 * (v.tray_icon + 8.0) + arrow
         }
         "keys" if !v.keys.is_empty() => gfx.measure(&v.keys, KEYS).ceil() + 8.0,
+        // on a capsule, 4 from the parts beside it
+        "monitor" if !v.monitor.is_empty() => gfx.measure(&v.monitor, MONITOR).ceil() + 28.0,
         "lang" => v.language.as_ref().map_or(0.0, |l| l.width(s, gfx)),
         "search" => extra(s.show_search_buttons),
         "taskview" => extra(s.show_task_view_button),
@@ -976,6 +1000,7 @@ fn lay_out(v: &View, gfx: &Gfx, w: f32, h: f32) -> (Parts, Hits) {
                 continue;
             }
             "keys" => Hit::Keys,
+            "monitor" => Hit::Monitor,
             "lang" => Hit::Lang,
             "search" => Hit::Extra(Extra::Search),
             "taskview" => Hit::Extra(Extra::TaskView),
@@ -1011,7 +1036,7 @@ fn paint(
         p.fill(Rect::new(0.0, h - 1.0, w, 1.0), 0.0, c.divider);
     }
     for &(hit, r) in hits {
-        if hot == Some(hit) && !matches!(hit, Hit::Tray(_)) {
+        if hot == Some(hit) && !matches!(hit, Hit::Tray(_) | Hit::Monitor) {
             p.fill(r, 4.0, c.hover);
         }
     }
@@ -1036,6 +1061,15 @@ fn paint(
                 }
             }
             "keys" => p.text(&v.keys, r, KEYS, c.text),
+            "monitor" => {
+                // on a slightly lighter surface, so its text does not run into the icons
+                let capsule = Rect::new(r.x + 4.0, r.y + 1.0, r.w - 8.0, r.h - 2.0);
+                p.fill(capsule, 6.0, c.control);
+                if hot == Some(Hit::Monitor) {
+                    p.fill(capsule, 6.0, c.hover);
+                }
+                p.text(&v.monitor, capsule, MONITOR, c.text2);
+            }
             "lang" => {
                 if let Some(l) = &v.language {
                     l.paint(p, s, r, c);

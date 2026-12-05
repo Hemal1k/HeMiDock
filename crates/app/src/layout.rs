@@ -104,6 +104,8 @@ pub struct Places {
     /// The keyboard language.
     pub lang: Option<Rect>,
     pub clock: Option<Rect>,
+    pub monitor: Option<Rect>,
+    pub keys: Option<Rect>,
     /// Show desktop: the thin strip at the very end, like the taskbar of Windows.
     pub desktop: Option<Rect>,
     pub width: f32,
@@ -159,6 +161,9 @@ pub struct Content<'a> {
     pub lang: f32,
     /// The width of the clock.
     pub clock: f32,
+    /// The width of the system monitor and of Caps / Num Lock, 0 without them.
+    pub monitor: f32,
+    pub keys: f32,
     /// The width of the monitor, for a full-width dock (`DockFull`); 0 = as long as its content.
     pub screen: f32,
 }
@@ -361,6 +366,8 @@ fn lay(
         status,
         lang,
         clock,
+        monitor,
+        keys,
         ..
     } = content;
     // one under another: the clock as long as an icon, the language as a tray icon
@@ -446,6 +453,15 @@ fn lay(
             "status" if status > 0.0 => {
                 p.status = Some(cell(from, status));
                 status
+            }
+            // in a row only: one under another they are not in HeMiDockRs yet
+            "monitor" if monitor > 0.0 && !side => {
+                p.monitor = Some(cell(from, monitor));
+                monitor
+            }
+            "keys" if keys > 0.0 && !side => {
+                p.keys = Some(cell(from, keys));
+                keys
             }
             "lang" if lang > 0.0 => {
                 p.lang = Some(cell(from, lang));
@@ -543,6 +559,20 @@ mod tests {
             ..bar
         };
         assert!(places(&bottom, &z, content).clock.is_some());
+        // the system monitor and the keys before the notification area, in a row only
+        let texts = Content {
+            monitor: 120.0,
+            keys: 30.0,
+            ..content
+        };
+        let p = places(&s, &z, texts);
+        let (monitor, keys) = (p.monitor.unwrap(), p.keys.unwrap());
+        assert!(monitor.x + monitor.w <= keys.x && keys.x + keys.w <= p.arrow.unwrap().x);
+        let side = Settings {
+            dock_position: 1,
+            ..s
+        };
+        assert!(places(&side, &z, texts).monitor.is_none());
     }
 
     #[test]

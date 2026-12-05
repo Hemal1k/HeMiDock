@@ -335,6 +335,71 @@ pub fn explain(now: &Status) -> String {
     lines.join("\n")
 }
 
+/// The system monitor and Caps / Num Lock in the dock.
+pub const SMALL_TEXT: Style = Style::new(Font::Text, 11.0, Align::Middle);
+
+/// The width of a text of the dock, as for its widest digits: the numbers change every second, the dock stays.
+pub fn text_width(gfx: &Gfx, text: &str) -> f32 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    let template: String = text
+        .chars()
+        .map(|c| if c.is_ascii_digit() { '0' } else { c })
+        .collect();
+    gfx.measure(&template, SMALL_TEXT).ceil() + 8.0
+}
+
+/// Caps Lock and Num Lock while they are on.
+pub fn keys_text(s: &Settings, between: &str) -> String {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CAPITAL, VK_NUMLOCK};
+    // SAFETY: plain calls.
+    let on = |key: u16| unsafe { GetKeyState(key.into()) } & 1 != 0;
+    let mut keys = vec![];
+    if s.show_caps_lock && on(VK_CAPITAL.0) {
+        keys.push("CAPS");
+    }
+    if s.show_num_lock && on(VK_NUMLOCK.0) {
+        keys.push("NUM");
+    }
+    keys.join(between)
+}
+
+/// The system monitor as one line: in the dock "CPU  42%  RAM  61%  ↓350 kB/s ↑12 kB/s", on the top bar with a space
+/// before the % and more room between.
+pub fn monitor_text(s: &Settings, m: &system::monitor::Sample, bar: bool) -> String {
+    use system::monitor::{speed, vram_text};
+    let comma = system::locale::number_signs().0 == ",";
+    let percent = |name: &str, v: Option<f64>| match (v, bar) {
+        (Some(v), true) => format!("{name} {v:.0} %"),
+        (Some(v), false) => format!("{name} {v:>3.0}%"),
+        (None, _) => format!("{name} –"),
+    };
+    let mut parts = vec![];
+    if s.monitor_cpu {
+        parts.push(percent("CPU", Some(m.cpu)));
+    }
+    if s.monitor_ram {
+        parts.push(percent("RAM", Some(m.ram)));
+    }
+    if s.monitor_gpu {
+        parts.push(percent("GPU", m.gpu));
+    }
+    if s.monitor_vram {
+        parts.push(vram_text(m.vram, comma));
+    }
+    if s.monitor_net {
+        let (down, up) = (speed(m.down, comma), speed(m.up, comma));
+        if bar {
+            parts.push(format!("↓ {down}"));
+            parts.push(format!("↑ {up}"));
+        } else {
+            parts.push(format!("↓{down} ↑{up}"));
+        }
+    }
+    parts.join(if bar { "   " } else { "  " })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -365,5 +430,29 @@ mod tests {
         assert!(signs.width(&gfx) > 80.0);
         assert_eq!(Signs::default().width(&gfx), 0.0);
         assert_eq!(volume_glyph(0.5, true), volume_glyph(0.0, false));
+    }
+
+    #[test]
+    fn monitor_texts() {
+        let s = Settings {
+            monitor_gpu: false,
+            monitor_vram: false,
+            ..Settings::default()
+        };
+        let m = system::monitor::Sample {
+            cpu: 7.4,
+            ram: 61.0,
+            down: 350.0 * 1024.0,
+            up: 2048.0,
+            ..Default::default()
+        };
+        assert_eq!(
+            monitor_text(&s, &m, false),
+            "CPU   7%  RAM  61%  ↓350 kB/s ↑2 kB/s"
+        );
+        assert_eq!(
+            monitor_text(&s, &m, true),
+            "CPU 7 %   RAM 61 %   ↓ 350 kB/s   ↑ 2 kB/s"
+        );
     }
 }

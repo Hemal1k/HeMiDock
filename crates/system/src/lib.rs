@@ -8,6 +8,7 @@ pub mod display;
 pub mod keyboard;
 pub mod locale;
 pub mod media;
+pub mod monitor;
 mod network;
 pub mod notifications;
 pub mod power;
