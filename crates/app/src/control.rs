@@ -267,6 +267,8 @@ fn media_app(id: &str) -> (String, Option<String>) {
     }
 }
 
+type Save = Box<dyn Fn(String)>;
+
 fn tile(id: &str, st: &State, s: &Settings) -> Option<Tile> {
     let now = &st.status;
     let simple = |glyph: char, name: &'static str, state: String, on: bool| Tile {
@@ -859,12 +861,37 @@ pub struct Control {
     saver_level: Arc<Mutex<u32>>,
     saver_done: Arc<std::sync::atomic::AtomicBool>,
     shutdown_at: Cell<Option<std::time::SystemTime>>,
+    /// Writes `PlannedShutdown` into the settings (the dock owns them).
+    on_planned: RefCell<Option<Save>>,
     list: RefCell<Option<list::Page>>,
     /// The last place of the mouse.
     mouse: Cell<(f32, f32)>,
 }
 
 impl Control {
+    /// Where `PlannedShutdown` goes, and the shutdown planned before the dock started (`PlannedShutdown`): one from
+    /// before the start of Windows or already past is forgotten.
+    pub fn restore_shutdown(&self, text: &str, save: impl Fn(String) + 'static) {
+        use std::time::{Duration, SystemTime};
+        // SAFETY: a plain call.
+        let up = Duration::from_millis(unsafe {
+            windows::Win32::System::SystemInformation::GetTickCount64()
+        });
+        let now = SystemTime::now();
+        let at = list::planned(text, now, now - up);
+        self.shutdown_at.set(at);
+        if at.is_none() && !text.is_empty() {
+            save(String::new());
+        }
+        *self.on_planned.borrow_mut() = Some(Box::new(save));
+    }
+
+    fn planned(&self, text: String) {
+        if let Some(save) = &*self.on_planned.borrow() {
+            save(text);
+        }
+    }
+
     pub fn new(ui: &Rc<Ui>, watch: Rc<Watch>) -> Result<Rc<Control>> {
         let control = Rc::new(Control {
             me: RefCell::default(),
@@ -888,6 +915,7 @@ impl Control {
             saver_level: Arc::new(Mutex::new(20)),
             saver_done: Arc::default(),
             shutdown_at: Cell::default(),
+            on_planned: RefCell::default(),
             list: RefCell::default(),
             mouse: Cell::default(),
         });
@@ -1215,10 +1243,12 @@ impl Control {
                 let at = std::time::SystemTime::now()
                     + std::time::Duration::from_secs(u64::from(minutes) * 60);
                 self.shutdown_at.set(Some(at));
+                self.planned(list::planned_text(std::time::SystemTime::now(), at));
             }
             list::Act::CancelShutdown => {
                 system::power::cancel_shutdown();
                 self.shutdown_at.set(None);
+                self.planned(String::new());
             }
             list::Act::Cast => {
                 self.close();

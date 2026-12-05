@@ -495,6 +495,15 @@ impl Dock {
                 }
             }),
         });
+        let planned = weak.clone();
+        let text = dock.look().settings.planned_shutdown.clone();
+        dock.control.restore_shutdown(&text, move |text| {
+            if let Some(d) = planned.upgrade()
+                && let Err(e) = d.change_settings(|s| s.planned_shutdown = text)
+            {
+                eprintln!("{e}");
+            }
+        });
         dock.window.set_handler(weak);
         dock.apply_zones();
         dock.build()?;

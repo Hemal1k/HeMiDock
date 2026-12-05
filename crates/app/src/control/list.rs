@@ -470,9 +470,42 @@ impl Page {
     }
 }
 
+/// `PlannedShutdown` of the settings: when it was planned and when it comes, as local ticks of .NET.
+pub fn planned_text(now: SystemTime, at: SystemTime) -> String {
+    let ticks = system::locale::local_ticks;
+    match (ticks(now), ticks(at)) {
+        (Some(now), Some(at)) => format!("{now}|{at}"),
+        _ => String::new(),
+    }
+}
+
+/// The shutdown planned before the dock restarted; None for one from before the last start of Windows or already
+/// past.
+pub fn planned(text: &str, now: SystemTime, started: SystemTime) -> Option<SystemTime> {
+    let (set, at) = text.split_once('|')?;
+    let time = |t: &str| system::locale::from_local_ticks(t.parse().ok()?);
+    let (set, at) = (time(set)?, time(at)?);
+    (set > started && at > now).then_some(at)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_planned_shutdown_survives_a_restart_of_the_dock() {
+        let now = SystemTime::now();
+        let at = now + Duration::from_secs(600);
+        let text = planned_text(now, at);
+        let started = now - Duration::from_secs(3600);
+        let back = planned(&text, now, started).unwrap();
+        let off = back.duration_since(at).unwrap_or_else(|e| e.duration());
+        assert!(off < Duration::from_millis(2));
+        // before the start of Windows, past, or nothing
+        assert_eq!(planned(&text, now, now + Duration::from_secs(1)), None);
+        assert_eq!(planned(&text, at + Duration::from_secs(1), started), None);
+        assert_eq!(planned("", now, started), None);
+    }
 
     #[test]
     fn the_time_left_and_the_interval() {

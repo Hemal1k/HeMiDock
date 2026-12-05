@@ -36,6 +36,48 @@ fn local(at: std::time::SystemTime) -> Option<windows::Win32::Foundation::SYSTEM
     Some(local)
 }
 
+/// .NET counts from the year 1, Windows from 1601.
+const DOTNET_1601: i64 = 504_911_232_000_000_000;
+
+/// The moment as `DateTime.Now.Ticks` of .NET: the local time in 100 ns from the year 1.
+pub fn local_ticks(at: std::time::SystemTime) -> Option<i64> {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Time::SystemTimeToFileTime;
+    let local = local(at)?;
+    let mut file = FILETIME::default();
+    // SAFETY: local structs.
+    unsafe { SystemTimeToFileTime(&local, &mut file) }.ok()?;
+    let ticks = (u64::from(file.dwHighDateTime) << 32) | u64::from(file.dwLowDateTime);
+    Some(ticks as i64 + DOTNET_1601)
+}
+
+/// The moment of `DateTime.Ticks` of .NET in the local time.
+pub fn from_local_ticks(ticks: i64) -> Option<std::time::SystemTime> {
+    use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows::Win32::System::Time::{
+        FileTimeToSystemTime, SystemTimeToFileTime, TzSpecificLocalTimeToSystemTime,
+    };
+    let windows = u64::try_from(ticks - DOTNET_1601).ok()?;
+    let file = FILETIME {
+        dwLowDateTime: windows as u32,
+        dwHighDateTime: (windows >> 32) as u32,
+    };
+    let (mut local, mut utc, mut out) = (
+        SYSTEMTIME::default(),
+        SYSTEMTIME::default(),
+        FILETIME::default(),
+    );
+    // SAFETY: local structs.
+    unsafe {
+        FileTimeToSystemTime(&file, &mut local).ok()?;
+        TzSpecificLocalTimeToSystemTime(None, &local, &mut utc).ok()?;
+        SystemTimeToFileTime(&utc, &mut out).ok()?;
+    }
+    let utc = (u64::from(out.dwHighDateTime) << 32) | u64::from(out.dwLowDateTime);
+    let unix = utc.checked_sub(116_444_736_000_000_000)?;
+    Some(std::time::UNIX_EPOCH + std::time::Duration::from_nanos(unix * 100))
+}
+
 /// The hour and minute as Windows writes them: "14:05".
 pub fn short_time(at: std::time::SystemTime) -> String {
     use windows::Win32::Globalization::{GetTimeFormatEx, TIME_NOSECONDS};
