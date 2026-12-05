@@ -10,6 +10,7 @@ mod privacy;
 pub mod quiet;
 pub mod radios;
 pub mod sound;
+pub mod web;
 
 pub use network::Network;
 

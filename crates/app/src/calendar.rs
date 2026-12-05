@@ -3,7 +3,8 @@
 //! week numbers when chosen.
 
 use config::Settings;
-use logic::date::{Date, weekday};
+use logic::date::{DAY, Date, weekday};
+use logic::ics;
 use logic::text::t;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -28,7 +29,7 @@ const BODY_PAD: f32 = 10.0;
 const HEADER: Style = Style::new(Font::Semibold, 12.5, Align::Start);
 const LABEL: Style = Style::new(Font::Semibold, 13.0, Align::Start);
 const DAY_NAME: Style = Style::new(Font::Semibold, 12.0, Align::Middle);
-const DAY: Style = Style::new(Font::Text, 14.0, Align::Middle);
+const DAY_TEXT: Style = Style::new(Font::Text, 14.0, Align::Middle);
 const TODAY: Style = Style::new(Font::Semibold, 14.0, Align::Middle);
 const WEEK: Style = Style::new(Font::Text, 11.0, Align::Middle);
 const PICK: Style = Style::new(Font::Text, 12.5, Align::Middle);
@@ -39,6 +40,79 @@ const NOTE_TITLE: Style = Style::new(Font::Semibold, 13.0, Align::Start);
 const NOTE_TEXT: Style = Style::new(Font::Text, 12.0, Align::Start);
 const EMPTY: Style = Style::new(Font::Text, 12.0, Align::Middle);
 const CLEAR: Style = Style::new(Font::Text, 12.0, Align::Middle);
+
+const EVENT: f32 = 40.0;
+const EVENT_NOTE: f32 = 22.0;
+const EVENTS_MOST: f32 = 180.0;
+const EVENTS_HEAD: Style = Style::new(Font::Semibold, 12.0, Align::Start);
+const EVENT_SUBJECT: Style = Style::new(Font::Text, 12.5, Align::Start);
+const EVENT_SUB: Style = Style::new(Font::Text, 11.0, Align::Start);
+
+/// Appointments of a page of 42 days (by its first day); None: they could not be read.
+type Page = (i64, Option<Vec<ics::Event>>);
+/// The internet calendar as read last, kept for 15 minutes.
+type Read = Option<(String, std::time::Instant, ics::Calendar)>;
+
+/// The appointment on that day; also one without length.
+fn on_day(e: &ics::Event, day: i64) -> bool {
+    let (from, to) = (day * DAY, (day + 1) * DAY);
+    e.start < to && (e.end > from || e.end == e.start && e.start >= from)
+}
+
+/// "14:05" in the format of the user, from seconds on the clock of the user.
+fn clock(at: i64) -> String {
+    let d = Date::from_days(at.div_euclid(DAY));
+    let second = at.rem_euclid(DAY);
+    let st = SYSTEMTIME {
+        wHour: (second / 3600) as u16,
+        wMinute: (second / 60 % 60) as u16,
+        ..system_time(d)
+    };
+    let mut b = [0u16; 64];
+    // SAFETY: a local struct and a buffer with its length.
+    let len = unsafe {
+        GetTimeFormatEx(
+            PCWSTR::null(),
+            TIME_NOSECONDS,
+            Some(&st),
+            PCWSTR::null(),
+            Some(&mut b),
+        )
+    };
+    String::from_utf16_lossy(&b[..(len - 1).max(0) as usize])
+}
+
+/// The appointments of 42 days from `page` from the internet calendar of the settings. An address without encryption
+/// (http://) is not read: it often has a private key in it. webcal:// is the same calendar over https://.
+fn read_events(source: &str, page: i64, cache: &Mutex<Read>) -> Option<Vec<ics::Event>> {
+    let source = source.trim();
+    let lower = source.to_lowercase();
+    if lower.starts_with("http://") {
+        return None;
+    }
+    let mut kept = cache.lock().unwrap_or_else(PoisonError::into_inner);
+    let fresh = kept
+        .as_ref()
+        .is_some_and(|(s, at, _)| s == source && at.elapsed().as_secs() < 15 * 60);
+    if !fresh {
+        let text = if lower.starts_with("http") || lower.starts_with("webcal") {
+            let address = match lower.strip_prefix("webcal") {
+                Some(_) => format!("https{}", &source[6..]),
+                None => source.to_string(),
+            };
+            system::web::get_text(&address).ok()?
+        } else {
+            std::fs::read_to_string(source).ok()?
+        };
+        *kept = Some((
+            source.to_string(),
+            std::time::Instant::now(),
+            ics::Calendar::read(&text),
+        ));
+    }
+    let (_, _, calendar) = kept.as_ref()?;
+    Some(calendar.events(page * DAY, (page + 42) * DAY, system::web::utc_to_local))
+}
 
 /// The head of the notifications, the place of "No new notifications", the most the list takes.
 const NOTES_HEAD: f32 = 32.0;
@@ -316,16 +390,32 @@ struct Body {
     names: Rect,
     grid: Rect,
     weeks: bool,
+    /// The appointments of the chosen day, when the calendar has a source.
+    events: Option<Rect>,
 }
 
-fn frame(
-    notes: Notes,
-    width: f32,
+/// What the calendar shows, for its frame.
+struct Shape {
     folded: bool,
     weeks: bool,
+    /// The widths of the month and the year.
     labels: (f32, f32),
     pick: Pick,
-) -> Frame {
+    /// The height of the appointments, when shown.
+    events: Option<f32>,
+    /// The least height of the card.
+    keep: f32,
+}
+
+fn frame(notes: Notes, width: f32, shape: Shape) -> Frame {
+    let Shape {
+        folded,
+        weeks,
+        labels,
+        pick,
+        events,
+        keep,
+    } = shape;
     let top = notes.card.y + notes.card.h + 10.0;
     let card = Rect::new(PAD, top, width - 2.0 * PAD, 0.0);
     let today = Rect::new(card.x + 12.0, card.y + 3.0, card.w - 60.0, STRIP - 6.0);
@@ -351,7 +441,10 @@ fn frame(
         let previous = Rect::new(next.x - 30.0, next.y, 30.0, next.h);
         let names = Rect::new(inner.x, nav.y + NAV + 4.0, inner.w, NAMES);
         let grid = Rect::new(inner.x, names.y + NAMES + 2.0, inner.w, 6.0 * CELL);
-        height = grid.y + grid.h + 8.0 - card.y;
+        let events =
+            events.map(|h| Rect::new(inner.x + 4.0, grid.y + grid.h + 8.0, inner.w - 4.0, h));
+        let bottom = events.map_or(grid.y + grid.h, |e| e.y + e.h);
+        height = (bottom + 8.0 - card.y).max(keep);
         Body {
             month,
             year,
@@ -360,6 +453,7 @@ fn frame(
             names,
             grid,
             weeks,
+            events,
         }
     });
     let card = Rect::new(card.x, card.y, card.w, height);
@@ -426,6 +520,14 @@ pub struct Calendar {
     scroll: Cell<f32>,
     mouse: Cell<(f32, f32)>,
     icons: RefCell<HashMap<String, Option<Rc<Pixels>>>>,
+    events: RefCell<Option<Page>>,
+    events_came: Arc<Mutex<Option<Page>>>,
+    loading: Cell<Option<i64>>,
+    read: Arc<Mutex<Read>>,
+    /// The calendar keeps its height while open: it does not jump while the days are gone through (the user's note).
+    keep_card: Cell<f32>,
+    /// The height of the window as placed.
+    placed: Cell<f32>,
 }
 
 impl Calendar {
@@ -457,6 +559,12 @@ impl Calendar {
             scroll: Cell::default(),
             mouse: Cell::default(),
             icons: RefCell::default(),
+            events: RefCell::default(),
+            events_came: Arc::default(),
+            loading: Cell::default(),
+            read: Arc::default(),
+            keep_card: Cell::default(),
+            placed: Cell::default(),
         });
         *calendar.me.borrow_mut() = Rc::downgrade(&calendar);
         let weak: Weak<Calendar> = Rc::downgrade(&calendar);
@@ -477,7 +585,11 @@ impl Calendar {
         self.hot.set(None);
         self.keep.set(0.0);
         self.scroll.set(0.0);
+        self.keep_card.set(0.0);
+        // appointments may have changed meanwhile
+        *self.events.borrow_mut() = None;
         self.load_notes();
+        self.load_events();
         self.place()?;
         let ui = self.window.ui();
         let from = Vector2 {
@@ -502,6 +614,161 @@ impl Calendar {
     }
 
     /// The notifications came: without the ones dismissed here; ids that Windows no longer has are forgotten.
+    fn events_on(&self) -> bool {
+        let s = self.settings.borrow();
+        s.calendar_source == 2 && !s.calendar_ics.trim().is_empty()
+    }
+
+    /// The appointments of the page shown, on a thread of its own, when not there yet.
+    fn load_events(&self) {
+        let page = self.view.get().first_shown();
+        let loaded = self.events.borrow().as_ref().map(|(p, _)| *p);
+        if !self.events_on() || loaded == Some(page) || self.loading.get() == Some(page) {
+            return;
+        }
+        self.loading.set(Some(page));
+        let source = self.settings.borrow().calendar_ics.clone();
+        let (into, read, waker) = (
+            self.events_came.clone(),
+            self.read.clone(),
+            self.window.waker(),
+        );
+        std::thread::spawn(move || {
+            let events = read_events(&source, page, &read);
+            *into.lock().unwrap_or_else(PoisonError::into_inner) = Some((page, events));
+            waker.wake();
+        });
+    }
+
+    fn take_events(&self) -> bool {
+        let came = self
+            .events_came
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let Some(page) = came else { return false };
+        if self.loading.get() == Some(page.0) {
+            self.loading.set(None);
+        }
+        *self.events.borrow_mut() = Some(page);
+        true
+    }
+
+    /// What is under the days for the chosen day: a note or the appointments.
+    fn day_events(&self) -> std::result::Result<Vec<ics::Event>, &'static str> {
+        let v = self.view.get();
+        let day = v.selected.unwrap_or(v.today);
+        let events = self.events.borrow();
+        match events.as_ref() {
+            Some((page, Some(all))) if *page == v.first_shown() => {
+                let mut list: Vec<ics::Event> =
+                    all.iter().filter(|e| on_day(e, day)).cloned().collect();
+                list.sort_by_key(|e| (!e.all_day, e.start));
+                if list.is_empty() {
+                    Err("No appointments")
+                } else {
+                    Ok(list)
+                }
+            }
+            Some((page, None)) if *page == v.first_shown() => Err("Outlook did not answer."),
+            _ => Err("Loading…"),
+        }
+    }
+
+    /// The height of the appointments under the days.
+    fn events_height(&self) -> Option<f32> {
+        if !self.events_on() {
+            return None;
+        }
+        let list = match self.day_events() {
+            Ok(list) => (list.len() as f32 * (EVENT + 2.0)).min(EVENTS_MOST),
+            Err(_) => EVENT_NOTE,
+        };
+        Some(1.0 + 8.0 + 18.0 + 4.0 + list + 2.0)
+    }
+
+    fn paint_events(&self, p: &Painter, r: Rect, c: &Palette) {
+        let v = self.view.get();
+        let day = v.selected.unwrap_or(v.today);
+        p.fill(Rect::new(r.x - 4.0, r.y, r.w + 10.0, 1.0), 0.0, c.divider);
+        let head = if day == v.today {
+            t("Today").to_string()
+        } else {
+            let d = Date::from_days(day);
+            format(d, &locale(LOCALE_SMONTHDAY))
+        };
+        p.text(
+            &head,
+            Rect::new(r.x, r.y + 9.0, r.w, 18.0),
+            EVENTS_HEAD,
+            c.text,
+        );
+        let list = Rect::new(r.x, r.y + 9.0 + 22.0, r.w, r.h - 9.0 - 22.0);
+        match self.day_events() {
+            Err(note) => p.text(
+                t(note),
+                Rect::new(list.x, list.y, list.w, EVENT_NOTE),
+                NOTE_APP,
+                c.text2,
+            ),
+            Ok(events) => p.clip(list, |p| {
+                let mut y = list.y;
+                for e in events {
+                    let row = Rect::new(list.x, y, list.w, EVENT);
+                    y += EVENT + 2.0;
+                    p.fill(
+                        Rect::new(row.x, row.y + 4.0, 3.0, row.h - 8.0),
+                        1.5,
+                        c.accent,
+                    );
+                    let time = if e.all_day {
+                        t("All day").to_string()
+                    } else {
+                        let from = if e.start < day * DAY {
+                            "…".into()
+                        } else {
+                            clock(e.start)
+                        };
+                        let to = if e.end >= (day + 1) * DAY {
+                            "…".into()
+                        } else {
+                            clock(e.end)
+                        };
+                        format!("{from} – {to}")
+                    };
+                    let sub = if e.location.trim().is_empty() {
+                        time
+                    } else {
+                        format!("{time} · {}", e.location)
+                    };
+                    let x = row.x + 11.0;
+                    p.text(
+                        &e.summary,
+                        Rect::new(x, row.y + 4.0, row.w - 14.0, 17.0),
+                        EVENT_SUBJECT,
+                        c.text,
+                    );
+                    p.text(
+                        &sub,
+                        Rect::new(x, row.y + 21.0, row.w - 14.0, 15.0),
+                        EVENT_SUB,
+                        c.text2,
+                    );
+                }
+            }),
+        }
+    }
+
+    /// After a change of the view: the window grows or shrinks when its content does, the appointments come.
+    fn refresh(&self) -> Result<()> {
+        self.load_events();
+        if self.frame().height == self.placed.get() {
+            self.redraw()
+        } else {
+            self.place()
+        }
+    }
+
     fn take_notes(&self) -> bool {
         let came = self
             .loaded
@@ -708,14 +975,15 @@ impl Calendar {
         let labels = (gfx.measure(&month, LABEL), gfx.measure(&year, LABEL));
         let width = s.calendar_width.clamp(340.0, 760.0) as f32;
         let pick = self.view.get().pick;
-        frame(
-            self.notes_frame(width),
-            width,
-            self.folded.get(),
-            s.calendar_week_numbers,
+        let shape = Shape {
+            folded: self.folded.get(),
+            weeks: s.calendar_week_numbers,
             labels,
             pick,
-        )
+            events: self.events_height(),
+            keep: self.keep_card.get(),
+        };
+        frame(self.notes_frame(width), width, shape)
     }
 
     /// The bottom where it was, its height for what it shows.
@@ -723,6 +991,10 @@ impl Calendar {
         let at = self.at.get();
         let (work, scale) = monitor_work_area(Some(at));
         let f = self.frame();
+        self.placed.set(f.height);
+        if f.body.is_some() {
+            self.keep_card.set(f.card.h);
+        }
         let (w, h) = (
             (f.width * scale).round() as i32,
             (f.height * scale).round() as i32,
@@ -767,6 +1039,20 @@ impl Calendar {
         *self.names.borrow_mut() = day_names();
         self.view.set(view);
         self.hot.set(Some(Spot::Day(view.today + 3)));
+        let day = view.selected.unwrap_or(view.today) * DAY;
+        let event = |summary: &str, location: &str, from: i64, to: i64, all_day: bool| ics::Event {
+            summary: summary.into(),
+            location: location.into(),
+            start: day + from * 3600,
+            end: day + to * 3600,
+            all_day,
+        };
+        let events = vec![
+            event("Dovolená", "", 0, 24, true),
+            event("Porada týmu", "Zasedačka 2", 14, 15, false),
+            event("Plavání", "", 18, 19, false),
+        ];
+        *self.events.borrow_mut() = Some((view.first_shown(), Some(events)));
         let time = (1_796_472_000 + 11_644_473_600) * 10_000_000;
         *self.notes.borrow_mut() = vec![
             Note {
@@ -815,6 +1101,9 @@ impl Calendar {
         };
         p.glyph(fold, f.fold, 11.0, c.text);
         let Some(b) = &f.body else { return };
+        if let Some(r) = b.events {
+            self.paint_events(p, r, c);
+        }
         let strip_line = Rect::new(f.card.x + 1.0, f.card.y + STRIP, f.card.w - 2.0, 1.0);
         p.fill(strip_line, 0.0, c.divider);
         let (month, year) = self.labels();
@@ -868,6 +1157,11 @@ impl Calendar {
     }
 
     fn paint_days(&self, p: &Painter, b: &Body, v: &View, c: &Palette) {
+        let events = self.events.borrow();
+        let dots: &[ics::Event] = match events.as_ref() {
+            Some((page, Some(all))) if *page == v.first_shown() && self.events_on() => all,
+            _ => &[],
+        };
         let names = self.names.borrow();
         let cols = b.columns() as usize;
         for i in 0..7 {
@@ -918,10 +1212,19 @@ impl Calendar {
             }
             let (style, ink) = match (today, d.month == v.month.month) {
                 (true, _) => (TODAY, on_accent(c)),
-                (false, true) => (DAY, c.text),
-                (false, false) => (DAY, c.text3),
+                (false, true) => (DAY_TEXT, c.text),
+                (false, false) => (DAY_TEXT, c.text3),
             };
             p.text(&d.day.to_string(), circle, style, ink);
+            if dots.iter().any(|e| on_day(e, day)) {
+                let color = match (today, d.month == v.month.month) {
+                    (true, _) => on_accent(c),
+                    (false, true) => c.accent,
+                    (false, false) => c.text3,
+                };
+                let dot = Rect::new(circle.x + 16.0, cell.y + CELL - 9.0, 4.0, 4.0);
+                p.fill(dot, 2.0, color);
+            }
         }
     }
 
@@ -994,6 +1297,7 @@ impl Calendar {
             Spot::Today => v.back_to_today(),
             Spot::Fold => {
                 self.folded.set(!self.folded.get());
+                self.keep_card.set(0.0);
                 return self.place();
             }
             Spot::Month => {
@@ -1023,7 +1327,7 @@ impl Calendar {
             },
         }
         self.view.set(v);
-        self.redraw()
+        self.refresh()
     }
 }
 
@@ -1059,8 +1363,14 @@ impl Handler for Calendar {
                 Ok(())
             }
             Event::Wake => {
-                if self.take_notes() && self.window.visible() {
+                let notes = self.take_notes();
+                let events = self.take_events();
+                if !self.window.visible() {
+                    Ok(())
+                } else if notes {
                     self.place()
+                } else if events {
+                    self.refresh()
                 } else {
                     Ok(())
                 }
@@ -1092,7 +1402,7 @@ impl Handler for Calendar {
                 let mut v = self.view.get();
                 v.roll(if w > 0.0 { -1 } else { 1 });
                 self.view.set(v);
-                self.redraw()
+                self.refresh()
             }
             Event::Theme => self.redraw(),
             _ => Ok(()),

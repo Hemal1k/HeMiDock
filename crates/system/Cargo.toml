@@ -10,6 +10,7 @@ windows-core.workspace = true
 [dependencies.windows]
 workspace = true
 features = [
+    "Web_Http",
     "ApplicationModel",
     "UI_Notifications",
     "UI_Notifications_Management",

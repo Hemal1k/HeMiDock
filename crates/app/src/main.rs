@@ -284,6 +284,8 @@ mod tests {
             view.selected = Some(today + 10);
             let mut weeks = settings.clone();
             weeks.calendar_week_numbers = true;
+            weeks.calendar_source = 2;
+            weeks.calendar_ics = "calendar.ics".into();
             for (page, view, settings) in [("days", view, settings), ("weeks", view, &weeks)] {
                 let picture = calendar.picture(settings, view, &colors, back)?;
                 picture.save_png(&folder.join(format!("calendar-{page}-{name}.png")))?;
