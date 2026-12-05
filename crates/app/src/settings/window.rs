@@ -66,6 +66,8 @@ enum Spot {
     Link(usize),
     /// The button of the settings file under the pages.
     File,
+    /// A button of a row of buttons (the workspaces).
+    Button(usize, usize),
 }
 
 /// What the menu of the settings file asks the dock for.
@@ -80,6 +82,19 @@ pub enum FileAction {
 }
 
 type OnFile = Box<dyn Fn(FileAction)>;
+
+/// What the rows of the workspaces ask the dock for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SpaceAction {
+    New,
+    Load(String),
+    Save(String),
+    Remove(String),
+}
+
+type OnSpace = Box<dyn Fn(SpaceAction)>;
+/// The names of the saved workspaces.
+type SpacesSource = Box<dyn Fn() -> Vec<String>>;
 
 /// Where the keys go.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -131,6 +146,8 @@ pub struct SettingsWindow {
     /// The programs with icons in the notification area now.
     tray_source: RefCell<Option<TraySource>>,
     apps_source: RefCell<Option<AppsSource>>,
+    spaces_source: RefCell<Option<SpacesSource>>,
+    on_space: RefCell<Option<OnSpace>>,
     /// The folder of the settings, for the own picture of Start.
     folder: RefCell<Option<std::path::PathBuf>>,
     /// The preview of the own picture of Start, with its file.
@@ -167,6 +184,8 @@ impl SettingsWindow {
             back: Cell::default(),
             tray_source: RefCell::default(),
             apps_source: RefCell::default(),
+            spaces_source: RefCell::default(),
+            on_space: RefCell::default(),
             on_file: RefCell::default(),
             folder: RefCell::default(),
             preview: RefCell::default(),
@@ -254,6 +273,23 @@ impl SettingsWindow {
         *self.tray_source.borrow_mut() = Some(Box::new(source));
     }
 
+    pub fn set_spaces_source(&self, source: impl Fn() -> Vec<String> + 'static) {
+        *self.spaces_source.borrow_mut() = Some(Box::new(source));
+    }
+
+    pub fn set_on_space(&self, act: impl Fn(SpaceAction) + 'static) {
+        *self.on_space.borrow_mut() = Some(Box::new(act));
+    }
+
+    /// The dock does it, then the rows of the workspaces are read again.
+    fn space(&self, action: SpaceAction) {
+        if let Some(act) = &*self.on_space.borrow() {
+            act(action);
+        }
+        self.read_facts();
+        self.rebuild();
+    }
+
     pub fn set_apps_source(&self, source: impl Fn() -> Vec<String> + 'static) {
         *self.apps_source.borrow_mut() = Some(Box::new(source));
     }
@@ -266,6 +302,9 @@ impl SettingsWindow {
         }
         let rules = logic::zones::rules(&self.settings.borrow().app_rules);
         f.rules = rules.into_iter().map(|r| r.0).collect();
+        if let Some(source) = &*self.spaces_source.borrow() {
+            f.spaces = source();
+        }
         *self.facts.borrow_mut() = f;
     }
 
@@ -674,6 +713,12 @@ impl SettingsWindow {
                     p.text(name, title, BODY, c.text);
                     ""
                 }
+                Row::Space(n) => {
+                    let f = self.facts.borrow();
+                    let name = f.spaces.get(n).map_or("", String::as_str);
+                    p.text(name, title, BODY, c.text);
+                    ""
+                }
                 _ => t(item.title),
             };
             if matches!(item.row, Row::Nav(_)) && hot == Some(Spot::Row(placed.item)) {
@@ -860,6 +905,22 @@ impl SettingsWindow {
                 button(r, lit);
                 let middle = Style::new(Font::Text, 14.0, Align::Middle);
                 p.text(t("Add…"), r, middle, c.text);
+            }
+            Row::NewSpace => {
+                button(r, lit);
+                let middle = Style::new(Font::Text, 14.0, Align::Middle);
+                p.text(t("Save"), r, middle, c.text);
+            }
+            Row::Space(_) => {
+                let middle = Style::new(Font::Text, 14.0, Align::Middle);
+                for (k, (b, name)) in space_parts(p.gfx, r)
+                    .into_iter()
+                    .zip(SPACE_BUTTONS)
+                    .enumerate()
+                {
+                    button(b, hot == Some(Spot::Button(i, k)));
+                    p.text(t(name), b, middle, c.text);
+                }
             }
             Row::Rule(n) => {
                 let (choice, remove) = rule_parts(p.gfx, r);
@@ -1050,9 +1111,15 @@ impl SettingsWindow {
                         return Some(Spot::Swatch(i, k));
                     }
                 }
-                Row::Tray(_) | Row::AddRule => {
+                Row::Tray(_) | Row::AddRule | Row::NewSpace => {
                     if placed.control.inset(-4.0).contains(x, y) {
                         return Some(Spot::Row(i));
+                    }
+                }
+                Row::Space(_) => {
+                    let parts = space_parts(self.window.ui().gfx(), placed.control);
+                    if let Some(k) = parts.iter().position(|b| b.contains(x, y)) {
+                        return Some(Spot::Button(i, k));
                     }
                 }
                 Row::Rule(_) => {
@@ -1245,6 +1312,19 @@ impl SettingsWindow {
         match spot {
             Spot::Nav(n) => self.go_to(n),
             Spot::Back => self.go_to(self.back.get()),
+            Spot::Button(i, k) => {
+                let name = match self.item(i).map(|it| it.row) {
+                    Some(Row::Space(n)) => self.facts.borrow().spaces.get(n).cloned(),
+                    _ => None,
+                };
+                if let Some(name) = name {
+                    self.space(match k {
+                        0 => SpaceAction::Load(name),
+                        1 => SpaceAction::Save(name),
+                        _ => SpaceAction::Remove(name),
+                    });
+                }
+            }
             Spot::File => self.file_menu()?,
             Spot::Link(k) => {
                 if let Some((_, url)) = pages::LINKS.get(k) {
@@ -1390,6 +1470,7 @@ impl SettingsWindow {
                     }
                 }
             }
+            Row::NewSpace => self.space(SpaceAction::New),
             Row::AddRule => {
                 let apps = self
                     .apps_source
@@ -1683,6 +1764,7 @@ impl SettingsWindow {
                 .into_iter()
                 .map(|r| r.0)
                 .collect(),
+            spaces: vec!["Práce".into(), "Hry".into()],
             ..Facts::default()
         };
         self.rebuild();
@@ -1768,6 +1850,20 @@ fn hex_color(hex: &str) -> Color {
         .strip_prefix('#')
         .and_then(|h| u32::from_str_radix(h, 16).ok());
     Color(0xFF00_0000 | rgb.unwrap_or(0x80_8080) & 0xFF_FFFF)
+}
+
+/// The buttons of a workspace.
+const SPACE_BUTTONS: [&str; 3] = ["Load", "Save", "Remove"];
+
+/// The buttons of a workspace side by side from the left of `r`.
+fn space_parts(gfx: &ui::Gfx, r: Rect) -> [Rect; 3] {
+    let mut x = r.x;
+    SPACE_BUTTONS.map(|name| {
+        let w = (gfx.measure(t(name), BODY) + 32.0).max(80.0);
+        let b = Rect::new(x, r.y, w, BOX);
+        x += w + 6.0;
+        b
+    })
 }
 
 /// The choice of a rule and its button "Remove".
@@ -1892,6 +1988,12 @@ fn control_place(gfx: &ui::Gfx, row: &Row, card: Rect, s: &Settings) -> Rect {
         }
         Row::Item(..) => middle(100.0 + 2.0 * BOX + 8.0, BOX),
         Row::AddRule => middle((gfx.measure(t("Add…"), BODY) + 32.0).max(100.0), BOX),
+        Row::NewSpace => middle((gfx.measure(t("Save"), BODY) + 32.0).max(100.0), BOX),
+        Row::Space(_) => {
+            let parts = space_parts(gfx, Rect::default());
+            let w = parts[2].x + parts[2].w;
+            middle(w, BOX)
+        }
         Row::Rule(_) => {
             let remove = gfx.measure(t("Remove"), BODY) + 32.0;
             middle(160.0 + 6.0 + remove, BOX)
@@ -1972,6 +2074,7 @@ fn facts() -> Facts {
         mobile: system::radios::state(system::radios::Kind::Mobile).is_some(),
         tray_apps: vec![],
         rules: vec![],
+        spaces: vec![],
     }
 }
 

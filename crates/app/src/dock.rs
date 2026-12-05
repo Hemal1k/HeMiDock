@@ -472,6 +472,11 @@ pub struct Dock {
     pins: RefCell<Vec<Pin>>,
     /// Where changed pins are written.
     save: Option<PathBuf>,
+    /// Where the files are read from.
+    folder: PathBuf,
+    /// Windows of a workspace being opened that have not come yet, how long they have been awaited, and the windows
+    /// placed already.
+    pending: RefCell<(Vec<config::workspaces::Place>, u32, Vec<isize>)>,
     /// Apps started from here that have no window yet.
     starting: RefCell<HashMap<String, Instant>>,
     /// The mouse button is down there.
@@ -494,6 +499,8 @@ pub struct Dock {
 }
 
 const TICK: usize = 1;
+/// The windows of a workspace being opened are looked for.
+const WORKSPACE: usize = 6;
 /// Many changes come at once: they are shown together.
 const SOON: usize = 2;
 /// The mouse rests on an icon.
@@ -565,6 +572,8 @@ impl Dock {
             known,
             pins: RefCell::new(pins),
             save,
+            folder: folder.to_path_buf(),
+            pending: RefCell::default(),
             starting: RefCell::default(),
             pressed: Cell::default(),
             drag: Cell::default(),
@@ -612,6 +621,30 @@ impl Dock {
             let tray = icons.upgrade().and_then(|d| d.tray());
             tray.map(|t| t.tray.icons().into_iter().map(|i| i.path).collect())
                 .unwrap_or_default()
+        });
+        let spaces = weak.clone();
+        dock.settings_window.set_spaces_source(move || {
+            spaces
+                .upgrade()
+                .map(|d| d.workspaces().into_iter().map(|w| w.0).collect())
+                .unwrap_or_default()
+        });
+        let acts = weak.clone();
+        dock.settings_window.set_on_space(move |action| {
+            use crate::settings::window::SpaceAction;
+            let Some(d) = acts.upgrade() else {
+                return;
+            };
+            match action {
+                SpaceAction::New => {
+                    if let Err(e) = d.ask_workspace() {
+                        eprintln!("workspace: {e}");
+                    }
+                }
+                SpaceAction::Load(name) => d.open_workspace(&name),
+                SpaceAction::Save(name) => d.save_workspace(&name),
+                SpaceAction::Remove(name) => d.delete_workspace(&name),
+            }
         });
         let windows = weak.clone();
         dock.settings_window.set_apps_source(move || {
@@ -2072,9 +2105,171 @@ impl Dock {
                 Ok(())
             }
             "settings" => self.open_settings(None),
-            // the workspaces come later
+            "wsave" => self.ask_workspace(),
+            "wopen" => self.workspace_menu(),
             _ => Ok(()),
         }
+    }
+
+    /// The saved workspaces (`workspaces.json`).
+    pub fn workspaces(&self) -> config::workspaces::Workspaces {
+        let text = std::fs::read_to_string(self.folder.join("workspaces.json")).unwrap_or_default();
+        config::workspaces::read(&text)
+    }
+
+    /// Written only into the test copy.
+    fn write_workspaces(&self, all: &config::workspaces::Workspaces) {
+        let Some(folder) = &self.save else {
+            return;
+        };
+        let text = config::workspaces::write(all);
+        if let Err(e) = std::fs::write(folder.join("workspaces.json"), text) {
+            eprintln!("workspaces.json: {e}");
+        }
+    }
+
+    /// The windows of the apps and their programs (Store apps cannot be told apart: not them).
+    fn open_windows(&self) -> Vec<(isize, String)> {
+        let look = self.look();
+        let windows = look.entries.iter().flat_map(|e| &e.windows);
+        windows
+            .filter(|w| !w.program.is_empty())
+            .filter(|w| {
+                !w.program
+                    .to_lowercase()
+                    .ends_with("applicationframehost.exe")
+            })
+            .map(|w| (w.handle, w.program.clone()))
+            .collect()
+    }
+
+    /// The open apps and their places under a name.
+    pub fn save_workspace(&self, name: &str) {
+        let places = self
+            .open_windows()
+            .into_iter()
+            .filter_map(|(handle, path)| {
+                let (x, y, w, h, max) = shell::desktop::window_place(handle)?;
+                Some(config::workspaces::Place {
+                    path,
+                    x,
+                    y,
+                    w,
+                    h,
+                    max,
+                })
+            })
+            .collect();
+        let mut all = self.workspaces();
+        config::workspaces::put(&mut all, name, places);
+        self.write_workspaces(&all);
+    }
+
+    pub fn delete_workspace(&self, name: &str) {
+        let mut all = self.workspaces();
+        all.retain(|w| w.0 != name);
+        self.write_workspaces(&all);
+    }
+
+    /// Starts what is not running and moves the windows to their places; the apps get some seconds to open.
+    pub fn open_workspace(&self, name: &str) {
+        let Some((_, places)) = self.workspaces().into_iter().find(|w| w.0 == name) else {
+            return;
+        };
+        let open = self.open_windows();
+        let (mut pending, mut used) = (vec![], vec![]);
+        for p in places {
+            let free = open
+                .iter()
+                .find(|(h, path)| !used.contains(h) && path.eq_ignore_ascii_case(&p.path));
+            if let Some((handle, _)) = free {
+                used.push(*handle);
+                shell::desktop::move_window(*handle, p.x, p.y, p.w, p.h, p.max);
+                continue;
+            }
+            programs::open(&p.path, "", false);
+            pending.push(p);
+        }
+        if !pending.is_empty() {
+            *self.pending.borrow_mut() = (pending, 0, used);
+            self.window.timer(WORKSPACE, 500);
+        }
+    }
+
+    /// Every half a second, for at most 20 s: the new windows of the started apps go to their places.
+    fn place_pending(&self) -> Result<()> {
+        let open = self.open_windows();
+        let mut pending = self.pending.borrow_mut();
+        let (places, ticks, used) = &mut *pending;
+        *ticks += 1;
+        for (handle, path) in open {
+            if used.contains(&handle) {
+                continue;
+            }
+            if let Some(i) = places
+                .iter()
+                .position(|p| p.path.eq_ignore_ascii_case(&path))
+            {
+                let p = places.remove(i);
+                used.push(handle);
+                shell::desktop::move_window(handle, p.x, p.y, p.w, p.h, p.max);
+            }
+        }
+        if places.is_empty() || *ticks >= 40 {
+            places.clear();
+            self.window.stop_timer(WORKSPACE);
+        }
+        Ok(())
+    }
+
+    /// The shortcut "Save a workspace": its name first.
+    fn ask_workspace(&self) -> Result<()> {
+        let me = self.me.get().cloned().unwrap_or_default();
+        let count = self.workspaces().len();
+        self.prompt.ask(
+            t("Workspace"),
+            t("Name of the workspace"),
+            "",
+            move |name| {
+                let name = name.trim();
+                if let Some(d) = me.upgrade() {
+                    // empty: "Workspace 3"
+                    let name = if name.is_empty() {
+                        t1("Workspace {0}", count + 1)
+                    } else {
+                        name.to_string()
+                    };
+                    d.save_workspace(&name);
+                }
+            },
+        )
+    }
+
+    /// The shortcut "Open a workspace": a menu of the saved ones at the mouse.
+    fn workspace_menu(&self) -> Result<()> {
+        let mut items: Vec<MenuItem> = self
+            .workspaces()
+            .into_iter()
+            .map(|(name, _)| {
+                let open = name.clone();
+                MenuItem::new(
+                    '\u{E8A1}',
+                    name,
+                    self.later(move |d| {
+                        d.open_workspace(&open);
+                        Ok(())
+                    }),
+                )
+            })
+            .collect();
+        if items.is_empty() {
+            items.push(MenuItem::new(' ', t("No saved workspaces"), || {}).enabled(false));
+        }
+        let mut at = POINT::default();
+        // SAFETY: a local struct.
+        let _ = unsafe { GetCursorPos(&mut at) };
+        self.menu.set_side(Side::Above);
+        self.menu.open(items, at)
     }
 
     /// The menu of the Start button (Win+X): tools of Windows, then the power items and the desktop.
@@ -2506,6 +2701,7 @@ impl Dock {
                 Ok(())
             }
             Event::Timer(AUTO_HIDE) => self.auto_hide(),
+            Event::Timer(WORKSPACE) => self.place_pending(),
             Event::Request(what) => self.open_part(what),
             Event::Wake => {
                 if self.keys.is_some() {

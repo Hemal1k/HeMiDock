@@ -23,6 +23,8 @@ pub struct Facts {
     pub tray_apps: Vec<(String, String)>,
     /// The programs with a rule where their windows open (`AppRules`), in its order.
     pub rules: Vec<String>,
+    /// The names of the saved workspaces.
+    pub spaces: Vec<String>,
 }
 
 pub type When = fn(&Settings, &Facts) -> bool;
@@ -66,6 +68,10 @@ pub enum Row {
     AddRule,
     /// The rule of `Facts::rules` at this place: its zone or maximized, and "Remove".
     Rule(usize),
+    /// "Save…": the open apps as a new workspace.
+    NewSpace,
+    /// The workspace of `Facts::spaces` at this place: Load, Save, Remove.
+    Space(usize),
 }
 
 /// The pages of HeMiDock on GitHub (the licenses of the original are of its .NET parts: not here).
@@ -521,7 +527,10 @@ fn windows(r: &mut Rows, f: &Facts) {
         .when(on);
     r.later("Custom zone layouts").when(on);
     r.header("List of workspaces");
-    r.later("Save the open apps and their places");
+    r.add("Save the open apps and their places", None, Row::NewSpace);
+    for n in 0..f.spaces.len() {
+        r.add("", None, Row::Space(n));
+    }
     r.header("Rules for apps");
     r.add("Where the windows of an app open", None, Row::AddRule);
     for n in 0..f.rules.len() {
@@ -1050,7 +1059,13 @@ pub fn search(pages: &[Page], s: &Settings, f: &Facts, query: &str) -> Vec<(usiz
             }
             let without = matches!(
                 item.row,
-                Row::Hint | Row::Quick(..) | Row::Gap | Row::Tray(_) | Row::Links | Row::Rule(_)
+                Row::Hint
+                    | Row::Quick(..)
+                    | Row::Gap
+                    | Row::Tray(_)
+                    | Row::Links
+                    | Row::Rule(_)
+                    | Row::Space(_)
             );
             if without || !item.shown(s, f) {
                 continue;

@@ -1,6 +1,6 @@
 //! Show desktop and an active window kept on top, for the own shortcuts.
 
-use windows::Win32::Foundation::COLORREF;
+use windows::Win32::Foundation::{COLORREF, HWND};
 use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DwmSetWindowAttribute};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Shell::{IShellDispatch4, Shell};
@@ -52,5 +52,30 @@ pub fn toggle_topmost(accent: u32, outline: bool) {
             (&raw const color).cast(),
             size_of::<COLORREF>() as u32,
         );
+    }
+}
+
+/// The place of a window on the screen in pixels (left, top, width, height) and whether it is maximized.
+pub fn window_place(handle: isize) -> Option<(i32, i32, i32, i32, bool)> {
+    let hwnd = HWND(handle as *mut _);
+    let mut r = windows::Win32::Foundation::RECT::default();
+    // SAFETY: plain calls on a window of another program, which may be gone: they fail then.
+    unsafe {
+        GetWindowRect(hwnd, &mut r).ok()?;
+        let max = IsZoomed(hwnd).as_bool();
+        Some((r.left, r.top, r.right - r.left, r.bottom - r.top, max))
+    }
+}
+
+/// A window back to its place: restored, moved, maximized again when it was.
+pub fn move_window(handle: isize, x: i32, y: i32, w: i32, h: i32, max: bool) {
+    let hwnd = HWND(handle as *mut _);
+    // SAFETY: plain calls on a window of another program, which may be gone: they fail then.
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_RESTORE);
+        let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        if max {
+            let _ = ShowWindow(hwnd, SW_MAXIMIZE);
+        }
     }
 }
