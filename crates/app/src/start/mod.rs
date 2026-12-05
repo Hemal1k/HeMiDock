@@ -24,6 +24,9 @@ const ITEM: f32 = 46.0;
 const LETTER: f32 = 39.0;
 const HEADING: f32 = 30.0;
 const NOTE: f32 = 34.0;
+const SMALL: f32 = 40.0;
+const SMALL_STYLE: Style = Style::new(Font::Text, 12.5, Align::Start);
+const SUB_STYLE: Style = Style::new(Font::Text, 11.5, Align::Start);
 const PLACE: f32 = 34.0;
 const POWER: f32 = 36.0;
 const FIELD: f32 = 32.0;
@@ -245,6 +248,7 @@ fn row_height(r: &Row) -> f32 {
         Row::Letter(_) => LETTER,
         Row::Heading(_) => HEADING,
         Row::Note(_) => NOTE,
+        Row::Small(_) => SMALL,
     }
 }
 
@@ -498,6 +502,7 @@ impl Start {
         self.selected.set(None);
         self.hot.set(None);
         self.letters.set(false);
+        self.read_recent(settings);
         let (work, scale) = monitor_work_area(Some(at));
         let room = (work.bottom - work.top) as f32 / scale - 110.0;
         let height = (settings.start_height as f32).min(room).max(400.0);
@@ -552,6 +557,17 @@ impl Start {
             (m.apps, m.folders, m.loaded) = (apps, folders, true);
             m.page = if all { Page::All } else { Page::Pinned };
         }
+        self.read_recent(settings);
+        // the Recent folder may be empty here
+        let mut m = self.model.borrow_mut();
+        if settings.start_show_recent && m.recent.is_empty() {
+            let file = |n: &str, at: &str| (n.to_string(), n.to_string(), at.to_string());
+            m.recent = vec![
+                file("Zpráva.docx", "5. 12. 2026 14:05"),
+                file("Plán.xlsx", "4. 12. 2026 9:12"),
+            ];
+        }
+        drop(m);
         self.field.borrow_mut().clear();
         // \u{1}: the letter index
         let letters = query == "\u{1}";
@@ -577,6 +593,27 @@ impl Start {
 
     pub fn icon_of(&self, key: &str, px: u32) -> Option<Rc<Pixels>> {
         self.icon(key, px)
+    }
+
+    /// The recent files of Windows, read each time Start opens (a few files only).
+    fn read_recent(&self, s: &Settings) {
+        let recent = if s.start_show_recent {
+            shell::recent::newest(6)
+                .into_iter()
+                .map(|(link, at)| {
+                    let name = link.file_stem().map(|n| n.to_string_lossy().into_owned());
+                    let key = link.to_string_lossy().into_owned();
+                    (
+                        name.unwrap_or_default(),
+                        key,
+                        system::locale::short_date_time(at),
+                    )
+                })
+                .collect()
+        } else {
+            vec![]
+        };
+        self.model.borrow_mut().recent = recent;
     }
 
     fn take_loaded(&self) {
@@ -804,6 +841,19 @@ impl Start {
                 HEADING_STYLE,
                 c.text,
             ),
+            Row::Small(s) => {
+                p.fill(
+                    Rect::new(r.x + 8.0, r.y + 8.0, r.w - 16.0, 1.0),
+                    0.0,
+                    c.divider,
+                );
+                p.text(
+                    s,
+                    Rect::new(r.x + 10.0, r.y + 17.0, r.w - 10.0, 18.0),
+                    SMALL_STYLE,
+                    c.text2,
+                );
+            }
             Row::Note(n) => p.text(
                 n,
                 Rect::new(r.x + 12.0, r.y, r.w - 12.0, r.h),
@@ -842,7 +892,24 @@ impl Start {
                     0.0
                 };
                 let text = Rect::new(icon.x + ICON + 11.0, b.y, b.w - ICON - 27.0 - chevron, b.h);
-                p.text(&item.name, text, NAME, c.text);
+                match &item.sub {
+                    Some(sub) => {
+                        let mid = b.y + b.h / 2.0;
+                        p.text(
+                            &item.name,
+                            Rect::new(text.x, mid - 18.0, text.w, 18.0),
+                            NAME,
+                            c.text,
+                        );
+                        p.text(
+                            sub,
+                            Rect::new(text.x, mid + 1.0, text.w, 16.0),
+                            SUB_STYLE,
+                            c.text2,
+                        );
+                    }
+                    None => p.text(&item.name, text, NAME, c.text),
+                }
             }
         }
     }

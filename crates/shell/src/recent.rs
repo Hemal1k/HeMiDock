@@ -104,6 +104,25 @@ fn read_all() -> Found {
     found
 }
 
+/// The newest shortcuts of the Recent folder with their times, for Start.
+pub fn newest(count: usize) -> Vec<(PathBuf, std::time::SystemTime)> {
+    let Some(entries) = recent_folder().and_then(|f| f.read_dir().ok()) else {
+        return vec![];
+    };
+    let mut links: Vec<(PathBuf, std::time::SystemTime)> = entries
+        .flatten()
+        .filter(|e| {
+            e.path()
+                .extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("lnk"))
+        })
+        .filter_map(|e| Some((e.path(), e.metadata().ok()?.modified().ok()?)))
+        .collect();
+    links.sort_by_key(|l| std::cmp::Reverse(l.1));
+    links.truncate(count);
+    links
+}
+
 impl Recent {
     /// Reads again in the background when the last reading is older than 15 s.
     pub fn refresh(&self) {

@@ -265,6 +265,10 @@ mod tests {
                 ("letters", true, "\u{1}"),
                 ("search", false, "po"),
             ] {
+                let settings = &config::Settings {
+                    start_show_recent: true,
+                    ..settings.clone()
+                };
                 let picture = start.picture(settings, all, query, &colors, back)?;
                 picture.save_png(&folder.join(format!("start-{page}-{name}.png")))?;
             }

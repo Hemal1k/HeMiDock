@@ -13,6 +13,8 @@ pub enum Row {
     Heading(String),
     /// A grey line: "Loading apps…", "No results".
     Note(String),
+    /// A small grey heading with a line above it: "Recent" under the pinned apps.
+    Small(String),
     Item(Item),
 }
 
@@ -24,6 +26,8 @@ pub struct Item {
     pub what: What,
     /// Inside an opened folder.
     pub indent: bool,
+    /// A second line: the time of a recent file.
+    pub sub: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -112,6 +116,8 @@ pub struct Model {
     pub numbers: Option<logic::number::Numbers>,
     /// Own names and pictures of the pins and the groups, by the key in small letters.
     pub own: HashMap<String, Own>,
+    /// Recent files under the pinned apps (`StartShowRecent`): name, shortcut and time.
+    pub recent: Vec<(String, String, String)>,
 }
 
 /// The letter of all apps a name goes under: without accents, a digit or anything else is "#".
@@ -165,6 +171,7 @@ impl Model {
             name: name.unwrap_or_else(|| logic::text::t("Group").into()),
             key: key.to_string(),
             what: What::Folder(open),
+            sub: None,
             indent: false,
         })];
         if open {
@@ -195,6 +202,7 @@ impl Model {
             name,
             key: key.to_string(),
             what: What::App,
+            sub: None,
             indent: false,
         })
     }
@@ -204,6 +212,7 @@ impl Model {
             name: a.name.clone(),
             key: a.key.clone(),
             what: What::App,
+            sub: None,
             indent,
         })
     }
@@ -256,6 +265,7 @@ impl Model {
                     name: f.name.clone(),
                     key: path,
                     what: What::Folder(open),
+                    sub: None,
                     indent: false,
                 }));
                 if open {
@@ -282,6 +292,7 @@ impl Model {
                 name: format!("= {text}"),
                 key: text,
                 what: What::Number,
+                sub: None,
                 indent: false,
             }));
         }
@@ -319,7 +330,23 @@ impl Model {
             return self.results(query.trim());
         }
         match self.page {
-            Page::Pinned => self.pins.iter().flat_map(|k| self.pinned_rows(k)).collect(),
+            Page::Pinned => {
+                let mut rows: Vec<Row> =
+                    self.pins.iter().flat_map(|k| self.pinned_rows(k)).collect();
+                if !self.recent.is_empty() {
+                    rows.push(Row::Small(logic::text::t("Recent").into()));
+                    rows.extend(self.recent.iter().map(|(name, key, time)| {
+                        Row::Item(Item {
+                            name: name.clone(),
+                            key: key.clone(),
+                            what: What::App,
+                            indent: false,
+                            sub: Some(time.clone()),
+                        })
+                    }));
+                }
+                rows
+            }
             Page::All => self.all(),
         }
     }
@@ -394,7 +421,7 @@ mod tests {
                     Row::Letter(l) => format!("[{l}]"),
                     Row::Item(i) if i.indent => format!("  {}", i.name),
                     Row::Item(i) => i.name.clone(),
-                    Row::Heading(h) | Row::Note(h) => h.clone(),
+                    Row::Heading(h) | Row::Note(h) | Row::Small(h) => h.clone(),
                 })
                 .collect()
         };

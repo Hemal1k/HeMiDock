@@ -32,7 +32,7 @@ fn row_height(r: &Row) -> f32 {
     match r {
         Row::Item(_) => ROW,
         Row::Heading(_) | Row::Letter(_) => GROUP,
-        Row::Note(_) => NOTE,
+        Row::Note(_) | Row::Small(_) => NOTE,
     }
 }
 
@@ -256,7 +256,7 @@ impl Spotlight {
                         GROUP_STYLE,
                         c.text,
                     ),
-                    Row::Note(text) => p.text(
+                    Row::Note(text) | Row::Small(text) => p.text(
                         text,
                         Rect::new(r.x + 8.0, r.y, r.w - 8.0, r.h),
                         NAME,
