@@ -217,10 +217,12 @@ mod tests {
             battery: Some(system::Battery {
                 percent: 64,
                 plugged: true,
+                seconds_left: None,
             }),
             listening: vec!["Teams".into()],
             bluetooth_radio: Some(true),
             bluetooth_devices: vec!["Sluchátka".into()],
+            bluetooth_battery: vec![("Sluchátka".into(), 70)],
             ..Default::default()
         };
         let signs = status::Signs::new(settings, &now);

@@ -12,6 +12,7 @@ mod network;
 pub mod notifications;
 pub mod power;
 mod privacy;
+pub mod quick;
 pub mod quiet;
 pub mod radios;
 pub mod sound;
@@ -30,6 +31,8 @@ use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 pub struct Battery {
     pub percent: u8,
     pub plugged: bool,
+    /// The time left on battery, when Windows knows it.
+    pub seconds_left: Option<u32>,
 }
 
 /// None on a PC without one.
@@ -43,6 +46,8 @@ fn battery() -> Option<Battery> {
     there.then_some(Battery {
         percent: s.BatteryLifePercent.min(100),
         plugged: s.ACLineStatus == 1,
+        seconds_left: (s.BatteryLifeTime != u32::MAX && s.ACLineStatus != 1)
+            .then_some(s.BatteryLifeTime),
     })
 }
 
@@ -66,6 +71,10 @@ pub struct Status {
     pub bluetooth_radio: Option<bool>,
     /// The Bluetooth devices connected now.
     pub bluetooth_devices: Vec<String>,
+    /// The charge of the connected Bluetooth devices that tell it, by name.
+    pub bluetooth_battery: Vec<(String, u8)>,
+    /// The battery saver, None while it cannot be used.
+    pub battery_saver: Option<bool>,
     pub mobile_radio: Option<bool>,
     /// The ids and times of the notifications of Windows, when it allows reading them.
     pub notifications: Vec<(u32, i64)>,
@@ -163,6 +172,8 @@ fn read_again(
             wifi_radio: radios::state(radios::Kind::Wifi),
             bluetooth_radio: radios::state(radios::Kind::Bluetooth),
             bluetooth_devices: radios::bluetooth_connected(),
+            bluetooth_battery: bluetooth::batteries(),
+            battery_saver: battery().and(quick::battery_saver()),
             mobile_radio: radios::state(radios::Kind::Mobile),
             notifications: notifications::list_if_allowed().unwrap_or_default(),
         };

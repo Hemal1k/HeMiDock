@@ -300,6 +300,7 @@ mod tests {
             battery: Some(Battery {
                 percent: 50,
                 plugged: false,
+                seconds_left: Some(5400),
             }),
             quiet: true,
             ..Default::default()

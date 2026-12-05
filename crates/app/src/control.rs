@@ -211,6 +211,9 @@ struct State {
     awake: bool,
     /// A planned shutdown.
     shutdown_at: Option<std::time::SystemTime>,
+    /// Airplane mode and night light, None when Windows does not say.
+    airplane: Option<bool>,
+    night: Option<bool>,
     sticky: bool,
     filter: bool,
     /// The brightness of the displays, when it can be set.
@@ -298,17 +301,45 @@ fn tile(id: &str, st: &State, s: &Settings) -> Option<Tile> {
         },
         "bt" if s.show_bluetooth => {
             let on = now.bluetooth_radio?;
+            // the charge first: a long name is cut off on the tile
+            let names: Vec<String> = now
+                .bluetooth_devices
+                .iter()
+                .map(
+                    |n| match now.bluetooth_battery.iter().find(|(b, _)| b == n) {
+                        Some((_, p)) => format!("{p} % · {n}"),
+                        None => n.clone(),
+                    },
+                )
+                .collect();
+            let state = if on && !names.is_empty() {
+                names.join(", ")
+            } else {
+                on_off(on)
+            };
             Tile {
                 arrow: Some("ms-settings:bluetooth"),
-                ..simple('\u{E702}', "Bluetooth", on_off(on), on)
+                ..simple('\u{E702}', "Bluetooth", state, on)
             }
+        }
+        "airplane" => {
+            let radios = [now.wifi_radio, now.bluetooth_radio, now.mobile_radio];
+            if radios.iter().all(Option::is_none) {
+                return None;
+            }
+            let on = st.airplane?;
+            simple('\u{E709}', "Airplane mode", on_off(on), on)
         }
         "cell" => {
             let on = now.mobile_radio?;
             simple('\u{EC05}', "Mobile data", on_off(on), on)
         }
         "dnd" => simple('\u{E708}', "Do not disturb", on_off(now.quiet), now.quiet),
-        "night" => simple('\u{E706}', "Night light", t("Settings").into(), false),
+        // switched right here when its state can be read, else its page of Settings
+        "night" => match st.night {
+            Some(on) => simple('\u{E706}', "Night light", on_off(on), on),
+            None => simple('\u{E706}', "Night light", t("Settings").into(), false),
+        },
         "cast" => simple('\u{EC15}', "Cast", t("Wireless display").into(), false),
         "access" => simple('\u{E776}', "Accessibility", t("Settings").into(), false),
         "keyboard" => simple(
@@ -360,6 +391,7 @@ enum Spot {
     Microphone,
     SoundSettings,
     BatterySettings,
+    BatterySaver,
     Settings,
 }
 
@@ -624,6 +656,11 @@ fn power_buttons(card: Rect) -> [(PowerMode, Rect); 3] {
     ]
 }
 
+/// The button of the battery saver, at the right of the battery.
+fn battery_saver(card: Rect) -> Rect {
+    Rect::new(card.x + card.w - 12.0 - 132.0, card.y + 40.0, 132.0, 30.0)
+}
+
 fn battery_settings(card: Rect) -> Rect {
     Rect::new(card.x + card.w - 12.0 - 24.0, card.y + 6.0, 24.0, 24.0)
 }
@@ -739,6 +776,9 @@ pub struct Control {
     bluetooth: RefCell<Option<bluetooth::Page>>,
     devices_came: Arc<Mutex<Option<SoundPage>>>,
     awake: Cell<bool>,
+    /// The level the battery saver started at before it was turned on here.
+    saver_level: Arc<Mutex<u32>>,
+    saver_done: Arc<std::sync::atomic::AtomicBool>,
     shutdown_at: Cell<Option<std::time::SystemTime>>,
     list: RefCell<Option<list::Page>>,
     /// The last place of the mouse.
@@ -766,6 +806,8 @@ impl Control {
             bluetooth: RefCell::default(),
             devices_came: Arc::default(),
             awake: Cell::default(),
+            saver_level: Arc::new(Mutex::new(20)),
+            saver_done: Arc::default(),
             shutdown_at: Cell::default(),
             list: RefCell::default(),
             mouse: Cell::default(),
@@ -785,6 +827,8 @@ impl Control {
             status: self.watch.last(),
             awake: self.awake.get(),
             shutdown_at: self.shutdown_at.get(),
+            airplane: system::quick::airplane(),
+            night: system::quick::night_light(),
             sticky: system::access::sticky_keys(),
             filter: system::access::filter_keys(),
             light,
@@ -1726,11 +1770,42 @@ impl Control {
             lit(Spot::BatterySettings, gear);
             p.glyph('\u{E9E9}', gear, 12.0, c.text);
             let row = r.y + 36.0;
-            let state = match (b.plugged, b.percent >= 100) {
-                (true, true) => t("Fully charged"),
-                (true, false) => t("Charging"),
-                _ => t("On battery"),
+            let state = match (b.plugged, b.percent >= 100, b.seconds_left) {
+                (true, true, _) => t("Fully charged").to_string(),
+                (true, false, _) => t("Charging").to_string(),
+                (false, _, Some(s)) if s > 0 => t("{0} h {1} min remaining")
+                    .replace("{0}", &(s / 3600).to_string())
+                    .replace("{1}", &(s / 60 % 60).to_string()),
+                _ => t("On battery").to_string(),
             };
+            let saver = battery_saver(r);
+            let saving = now.battery_saver == Some(true);
+            let (fill, ink) = if saving {
+                (c.accent, on_accent(c))
+            } else {
+                (c.control, c.text)
+            };
+            p.fill(saver, 4.0, fill);
+            if !saving {
+                p.outline(saver, 4.0, c.control_stroke);
+            }
+            // only on battery: Windows saves only then
+            let ink = if now.battery_saver.is_none() {
+                ink.with_alpha(100)
+            } else {
+                ink
+            };
+            if now.battery_saver.is_some() {
+                lit(Spot::BatterySaver, saver);
+            }
+            p.glyph(
+                '\u{EBB4}',
+                Rect::new(saver.x + 6.0, saver.y, 18.0, saver.h),
+                13.0,
+                ink,
+            );
+            let name = Rect::new(saver.x + 28.0, saver.y, saver.w - 32.0, saver.h);
+            p.text(t("Battery saver"), name, SMALL, ink);
             crate::status::paint_battery(p, b, r.x + 12.0, row + 18.0, 15.0, c);
             let text_x = r.x + 12.0 + 40.0;
             p.text(
@@ -1740,7 +1815,7 @@ impl Control {
                 c.text,
             );
             p.text(
-                state,
+                &state,
                 Rect::new(text_x, row + 19.0, 200.0, 16.0),
                 SMALL,
                 c.text2,
@@ -1825,6 +1900,10 @@ impl Control {
         if f.battery.is_some_and(|r| inside(&battery_settings(r))) {
             return Some(Spot::BatterySettings);
         }
+        let saver = self.state.borrow().status.battery_saver.is_some();
+        if saver && f.battery.is_some_and(|r| inside(&battery_saver(r))) {
+            return Some(Spot::BatterySaver);
+        }
         inside(&f.settings).then_some(Spot::Settings)
     }
 
@@ -1903,6 +1982,22 @@ impl Control {
             Spot::Mute => self.watch.toggle_mute(),
             Spot::Microphone => self.watch.toggle_microphone(),
             Spot::BatterySettings => self.open("ms-settings:powersleep"),
+            Spot::BatterySaver => {
+                let Some(on) = now.battery_saver else { return };
+                let (level, done, waker) = (
+                    self.saver_level.clone(),
+                    self.saver_done.clone(),
+                    self.window.waker(),
+                );
+                std::thread::spawn(move || {
+                    let mut previous = *level.lock().unwrap_or_else(PoisonError::into_inner);
+                    system::quick::set_battery_saver(!on, &mut previous);
+                    *level.lock().unwrap_or_else(PoisonError::into_inner) = previous;
+                    // Windows tells the new state then
+                    done.store(true, std::sync::atomic::Ordering::Relaxed);
+                    waker.wake();
+                });
+            }
             Spot::Settings => self.open("ms-settings:"),
             Spot::Media(command) => {
                 // Windows tells the new state a moment later
@@ -1939,7 +2034,15 @@ impl Control {
                 let _ = system::quiet::set(!now.quiet);
                 self.watch.read();
             }
-            "night" => self.open("ms-settings:nightlight"),
+            "night" => match st.night {
+                Some(on) if system::quick::set_night_light(!on) => {}
+                _ => self.open("ms-settings:nightlight"),
+            },
+            "airplane" => {
+                if let Some(on) = st.airplane {
+                    system::quick::set_airplane(!on);
+                }
+            }
             "cast" => return self.show_list(Some(list::Kind::Cast)),
             "access" => self.open("ms-settings:easeofaccess"),
             "keyboard" => self.open("osk.exe"),

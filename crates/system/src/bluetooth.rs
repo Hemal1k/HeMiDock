@@ -144,6 +144,21 @@ pub fn paired() -> Vec<Device> {
     devices
 }
 
+/// The charge of the connected devices that tell it, by name.
+pub fn batteries() -> Vec<(String, u8)> {
+    let kind = DeviceInformationKind::AssociationEndpoint;
+    let linked = BluetoothConnectionStatus::Connected;
+    [
+        BluetoothDevice::GetDeviceSelectorFromConnectionStatus(linked),
+        BluetoothLEDevice::GetDeviceSelectorFromConnectionStatus(linked),
+    ]
+    .into_iter()
+    .flatten()
+    .flat_map(|s| find(&s, &[CONTAINER], kind))
+    .filter_map(|d| Some((d.Name().ok()?.to_string(), battery(&d)?)))
+    .collect()
+}
+
 /// Asks a paired device for its services, which makes Windows connect to it (Windows has no general call for it); true
 /// when it is connected then.
 pub fn connect(id: &str) -> bool {
