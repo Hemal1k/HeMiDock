@@ -7,6 +7,7 @@ use shell::programs;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex, PoisonError};
+use system::power::Mode as PowerMode;
 use system::radios::Kind as Radio;
 use system::{Status, Watch};
 use ui::*;
@@ -25,6 +26,8 @@ const SOUND: f32 = 104.0;
 const BATTERY: f32 = 84.0;
 const LIGHT: f32 = 78.0;
 const MEDIA: f32 = 122.0;
+const POWER: f32 = 104.0;
+const POWER_NAME: Style = Style::new(Font::Text, 11.5, Align::Middle);
 const MEDIA_TITLE: Style = Style::new(Font::Semibold, 14.0, Align::Start);
 const MEDIA_SUB: Style = Style::new(Font::Text, 12.5, Align::Start);
 /// The brightness is set after the slider settles: the monitor is slow.
@@ -201,6 +204,8 @@ struct State {
     light: Option<u8>,
     /// What plays, with its picture and the name and icon of its app.
     media: Option<Playing>,
+    /// The power mode, when this PC has the modes.
+    power: Option<PowerMode>,
 }
 
 #[derive(Clone)]
@@ -321,6 +326,7 @@ enum Spot {
     Slider,
     Light,
     Media(system::media::Command),
+    Power(PowerMode),
     Device,
     Microphone,
     SoundSettings,
@@ -336,6 +342,7 @@ struct Frame {
     sound: Option<Rect>,
     light: Option<Rect>,
     media: Option<Rect>,
+    power: Option<Rect>,
     battery: Option<Rect>,
     settings: Rect,
 }
@@ -408,6 +415,18 @@ fn media_parts(card: Rect) -> MediaParts {
     }
 }
 
+/// The three buttons of the power modes.
+fn power_buttons(card: Rect) -> [(PowerMode, Rect); 3] {
+    let inner = Rect::new(card.x + 12.0, card.y + 42.0, card.w - 24.0, 52.0);
+    let w = (inner.w - 2.0 * 6.0) / 3.0;
+    let at = |i: f32| Rect::new(inner.x + i * (w + 6.0), inner.y, w, inner.h);
+    [
+        (PowerMode::Efficiency, at(0.0)),
+        (PowerMode::Balanced, at(1.0)),
+        (PowerMode::Performance, at(2.0)),
+    ]
+}
+
 fn battery_settings(card: Rect) -> Rect {
     Rect::new(card.x + card.w - 12.0 - 24.0, card.y + 6.0, 24.0, 24.0)
 }
@@ -446,7 +465,7 @@ fn frame(s: &Settings, st: &State) -> Frame {
         .filter_map(|id| tile(id, st, s).map(|tile| (id, tile)))
         .collect();
     let (mut tiles, mut sound, mut light, mut battery) = (vec![], None, None, None);
-    let mut media = None;
+    let (mut media, mut power) = (None, None);
     for section in sections {
         match section {
             "tiles" if !all.is_empty() => {
@@ -471,7 +490,7 @@ fn frame(s: &Settings, st: &State) -> Frame {
                 light = Some(next(LIGHT))
             }
             "media" if st.media.is_some() => media = Some(next(MEDIA)),
-            // the power mode comes later
+            "power" if st.power.is_some() && !on_bar(s, "power") => power = Some(next(POWER)),
             _ => {}
         }
     }
@@ -483,6 +502,7 @@ fn frame(s: &Settings, st: &State) -> Frame {
         sound,
         light,
         media,
+        power,
         battery,
         settings,
     }
@@ -515,6 +535,7 @@ pub struct Control {
     /// The brightness to set when the slider settles.
     light_wish: Cell<Option<u8>>,
     media_came: Arc<Mutex<Option<Option<system::media::Media>>>>,
+    power_came: Arc<Mutex<Option<Option<PowerMode>>>>,
     awake: Cell<bool>,
     /// The last place of the mouse.
     mouse: Cell<(f32, f32)>,
@@ -535,6 +556,7 @@ impl Control {
             light_came: Arc::default(),
             light_wish: Cell::default(),
             media_came: Arc::default(),
+            power_came: Arc::default(),
             awake: Cell::default(),
             mouse: Cell::default(),
         });
@@ -545,9 +567,9 @@ impl Control {
     }
 
     fn read(&self) {
-        let (light, media) = {
+        let (light, media, power) = {
             let st = self.state.borrow();
-            (st.light, st.media.clone())
+            (st.light, st.media.clone(), st.power)
         };
         *self.state.borrow_mut() = State {
             status: self.watch.last(),
@@ -556,7 +578,31 @@ impl Control {
             filter: system::access::filter_keys(),
             light,
             media,
+            power,
         };
+    }
+
+    /// The power mode, about 100 ms to ask.
+    fn read_power(&self) {
+        let (into, waker) = (self.power_came.clone(), self.window.waker());
+        std::thread::spawn(move || {
+            let mode = system::power::mode();
+            *into.lock().unwrap_or_else(PoisonError::into_inner) = Some(mode);
+            waker.wake();
+        });
+    }
+
+    fn take_power(&self) -> bool {
+        let came = self
+            .power_came
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let Some(mode) = came else { return false };
+        let mut st = self.state.borrow_mut();
+        let changed = st.power != mode;
+        st.power = mode;
+        changed
     }
 
     /// What plays, slow to ask: the card comes when it is known.
@@ -638,6 +684,7 @@ impl Control {
         self.read();
         self.read_light();
         self.read_media();
+        self.read_power();
         self.place()?;
         let ui = self.window.ui();
         let scale = self.window.scale();
@@ -719,6 +766,7 @@ impl Control {
         *self.state.borrow_mut() = State {
             status,
             light: Some(70),
+            power: Some(PowerMode::Balanced),
             media: Some(Playing {
                 media: system::media::Media {
                     title: "Bohemian Rhapsody".into(),
@@ -911,6 +959,40 @@ impl Control {
                 p.glyph(glyph, b, 16.0, c.text);
             }
         }
+        if let (Some(r), Some(mode)) = (f.power, self.state.borrow().power) {
+            card(r);
+            p.text(
+                t("Power mode"),
+                Rect::new(r.x + 12.0, r.y + 8.0, 200.0, 26.0),
+                TITLE,
+                c.text,
+            );
+            for (m, b) in power_buttons(r) {
+                let on = m == mode;
+                let (fill, ink) = if on {
+                    (c.accent, on_accent(c))
+                } else {
+                    (c.control, c.text)
+                };
+                p.fill(b, 4.0, fill);
+                if !on {
+                    p.outline(b, 4.0, c.control_stroke);
+                }
+                lit(Spot::Power(m), b);
+                let (glyph, name) = match m {
+                    PowerMode::Efficiency => ('\u{EC0A}', "Efficiency"),
+                    PowerMode::Balanced => ('\u{E945}', "Balanced"),
+                    PowerMode::Performance => ('\u{EC4A}', "Performance"),
+                };
+                p.glyph(glyph, Rect::new(b.x, b.y + 8.0, b.w, 18.0), 15.0, ink);
+                p.text(
+                    t(name),
+                    Rect::new(b.x + 2.0, b.y + 28.0, b.w - 4.0, 16.0),
+                    POWER_NAME,
+                    ink,
+                );
+            }
+        }
         if let (Some(r), Some(b)) = (f.battery, now.battery) {
             card(r);
             p.text(
@@ -991,6 +1073,11 @@ impl Control {
                 return Some(Spot::Microphone);
             }
         }
+        if let Some(r) = f.power
+            && let Some((m, _)) = power_buttons(r).into_iter().find(|(_, b)| inside(b))
+        {
+            return Some(Spot::Power(m));
+        }
         if let Some(r) = f.media {
             let at = media_parts(r).buttons.into_iter().find(|(_, b)| inside(b));
             if let Some((command, _)) = at {
@@ -1051,6 +1138,10 @@ impl Control {
                         Some(system::media::now());
                     waker.wake();
                 });
+            }
+            Spot::Power(mode) => {
+                self.state.borrow_mut().power = Some(mode);
+                std::thread::spawn(move || system::power::set_mode(mode));
             }
             Spot::Slider | Spot::Light => {}
         }
@@ -1192,7 +1283,8 @@ impl Handler for Control {
             Event::Wake => {
                 let light = self.take_light();
                 let media = self.take_media();
-                if (light || media) && self.window.visible() {
+                let power = self.take_power();
+                if (light || media || power) && self.window.visible() {
                     let _ = self.place();
                 }
                 return;
