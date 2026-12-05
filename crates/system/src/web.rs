@@ -15,6 +15,33 @@ pub fn get_text(address: &str) -> Result<String> {
     Ok(client.GetStringAsync(&uri)?.join()?.to_string())
 }
 
+/// The place of a city (latitude, longitude) by the geocoding of Open-Meteo, as the weather of HeMiDock looks it up.
+pub fn find_place(name: &str, czech: bool) -> Option<(f64, f64)> {
+    let name = name.trim();
+    if name.chars().count() < 2 {
+        return None;
+    }
+    let escaped = Uri::EscapeComponent(&HSTRING::from(name)).ok()?;
+    let language = if czech { "cs" } else { "en" };
+    let address = format!(
+        "https://geocoding-api.open-meteo.com/v1/search?count=1&language={language}&name={escaped}"
+    );
+    let text = get_text(&address).ok()?;
+    Some((
+        number_after(&text, "\"latitude\":")?,
+        number_after(&text, "\"longitude\":")?,
+    ))
+}
+
+/// The first number after a key of JSON.
+fn number_after(text: &str, key: &str) -> Option<f64> {
+    let rest = text[text.find(key)? + key.len()..].trim_start();
+    let end = rest
+        .find(|c: char| !(c.is_ascii_digit() || "-+.eE".contains(c)))
+        .unwrap_or(rest.len());
+    rest[..end].parse().ok()
+}
+
 /// Between 1601 and 1970 in seconds.
 const EPOCH: i64 = 11_644_473_600;
 
@@ -46,6 +73,15 @@ pub fn utc_to_local(utc: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbers_of_json() {
+        let text =
+            r#"{"results":[{"name":"Plzeň","latitude":49.74747,"longitude":13.37759,"x":1}]}"#;
+        assert_eq!(number_after(text, "\"latitude\":"), Some(49.74747));
+        assert_eq!(number_after(text, "\"longitude\":"), Some(13.37759));
+        assert_eq!(number_after("{}", "\"latitude\":"), None);
+    }
 
     #[test]
     fn the_local_clock_is_near() {

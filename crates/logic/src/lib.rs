@@ -6,5 +6,6 @@ pub mod ics;
 pub mod number;
 pub mod search;
 pub mod sound;
+pub mod sun;
 pub mod text;
 pub mod zones;

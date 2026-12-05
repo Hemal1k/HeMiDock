@@ -368,6 +368,8 @@ pub struct Dock {
     menu: Rc<Menu>,
     start: Rc<Start>,
     spotlight: Rc<Spotlight>,
+    /// Light and dark Windows by the sun or at own times.
+    theme: crate::theme_schedule::ThemeSchedule,
     /// The Win key and its shortcuts, while the dock is in place of the taskbar.
     keys: Option<Hook>,
     tasks: Tasks,
@@ -464,6 +466,7 @@ impl Dock {
             window,
             menu: Menu::new(ui)?,
             spotlight: Spotlight::new(ui, start.clone())?,
+            theme: crate::theme_schedule::ThemeSchedule::start(),
             start,
             keys,
             look: RefCell::new(Rc::new(Look::new(settings, entries, scale, None))),
@@ -515,6 +518,7 @@ impl Dock {
         dock.window.set_handler(weak);
         dock.apply_look();
         dock.apply_zones();
+        dock.theme.apply(&dock.look().settings);
         dock.build()?;
         dock.window.show();
         dock.window.timer(TICK, 1000);
@@ -629,6 +633,7 @@ impl Dock {
         *self.look.borrow_mut() = Rc::new(new);
         self.apply_zones();
         self.apply_look();
+        self.theme.apply(&self.look().settings);
         self.build()
     }
 

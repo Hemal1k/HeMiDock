@@ -12,6 +12,7 @@ mod preview;
 mod spotlight;
 mod start;
 mod status;
+mod theme_schedule;
 mod tray;
 
 use config::{Pin, Settings};

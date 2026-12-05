@@ -16,6 +16,10 @@ pub fn set_czech(on: bool) {
     CZECH.store(on, Ordering::Relaxed);
 }
 
+pub fn is_czech() -> bool {
+    CZECH.load(Ordering::Relaxed)
+}
+
 /// English when there is no translation.
 pub fn t(english: &'static str) -> &'static str {
     if CZECH.load(Ordering::Relaxed) {
