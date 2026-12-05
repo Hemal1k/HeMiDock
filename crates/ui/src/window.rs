@@ -168,6 +168,8 @@ pub enum Event {
     Wake,
     /// A second start of the program asks for something, see `ask_window`.
     Request(usize),
+    /// An ordinary window got another size.
+    Size,
 }
 
 pub trait Handler {
@@ -182,6 +184,8 @@ pub enum WindowKind {
     Popup,
     /// Text next to the mouse.
     Tip,
+    /// An ordinary window with a frame and a title, in the taskbar: the settings.
+    Normal,
 }
 
 pub struct Window {
@@ -227,15 +231,26 @@ impl Window {
                     ..Default::default()
                 });
             });
-            let mut ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP;
-            if kind != WindowKind::Popup {
-                ex |= WS_EX_NOACTIVATE;
-            }
+            let normal = kind == WindowKind::Normal;
+            let (ex, style) = match kind {
+                WindowKind::Normal => (
+                    WS_EX_APPWINDOW | WS_EX_NOREDIRECTIONBITMAP,
+                    WS_OVERLAPPEDWINDOW,
+                ),
+                WindowKind::Popup => (
+                    WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP,
+                    WS_POPUP,
+                ),
+                _ => (
+                    WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP | WS_EX_NOACTIVATE,
+                    WS_POPUP,
+                ),
+            };
             let hwnd = CreateWindowExW(
                 ex,
                 CLASS,
                 &HSTRING::from(title),
-                WS_POPUP,
+                style,
                 0,
                 0,
                 1,
@@ -253,12 +268,17 @@ impl Window {
             } else {
                 DWMWA_COLOR_DEFAULT
             };
-            for (attribute, value) in [
-                (DWMWA_USE_HOSTBACKDROPBRUSH, (&raw const on).cast()),
-                (DWMWA_EXCLUDED_FROM_PEEK, (&raw const on).cast()),
-                (DWMWA_BORDER_COLOR, (&raw const line).cast()),
-                (DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const round).cast()),
-            ] {
+            let attributes: &[(DWMWINDOWATTRIBUTE, *const core::ffi::c_void)] = if normal {
+                &[]
+            } else {
+                &[
+                    (DWMWA_USE_HOSTBACKDROPBRUSH, (&raw const on).cast()),
+                    (DWMWA_EXCLUDED_FROM_PEEK, (&raw const on).cast()),
+                    (DWMWA_BORDER_COLOR, (&raw const line).cast()),
+                    (DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const round).cast()),
+                ]
+            };
+            for &(attribute, value) in attributes {
                 // not on every Windows: the window works without them
                 let _ = DwmSetWindowAttribute(hwnd, attribute, value, 4);
             }
@@ -308,7 +328,9 @@ impl Window {
         let _ =
             unsafe { DwmSetWindowAttribute(self.hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, value, 4) };
         let c = self.ui.compositor();
-        if self.ui.glass()
+        // the settings stay solid, as Windows Settings without its Mica
+        if self.kind != WindowKind::Normal
+            && self.ui.glass()
             && let Ok(glass) = acrylic::brush(c, p.light)
         {
             return self.back.SetBrush(&glass);
@@ -349,7 +371,11 @@ impl Window {
     /// Moves the window (pixels of the screen).
     pub fn place(&self, r: RECT) {
         let (w, h) = (r.right - r.left, r.bottom - r.top);
-        let top = Some(HWND_TOPMOST);
+        let top = Some(if self.kind == WindowKind::Normal {
+            HWND_TOP
+        } else {
+            HWND_TOPMOST
+        });
         // SAFETY: a call on the own window.
         let _ = unsafe { SetWindowPos(self.hwnd, top, r.left, r.top, w, h, SWP_NOACTIVATE) };
         self.read_scale();
@@ -359,6 +385,15 @@ impl Window {
         // SAFETY: a call on the own window.
         let dpi = unsafe { GetDpiForWindow(self.hwnd) };
         self.scale.set(dpi as f32 / 96.0);
+    }
+
+    /// The inside of the window in points.
+    pub fn client_size(&self) -> (f32, f32) {
+        let mut r = RECT::default();
+        // SAFETY: a local struct.
+        let _ = unsafe { GetClientRect(self.hwnd, &mut r) };
+        let s = self.scale();
+        ((r.right - r.left) as f32 / s, (r.bottom - r.top) as f32 / s)
     }
 
     pub fn bounds(&self) -> RECT {
@@ -371,6 +406,11 @@ impl Window {
     pub fn show(&self) {
         // SAFETY: calls on the own window.
         unsafe {
+            if self.kind == WindowKind::Normal {
+                let _ = ShowWindow(self.hwnd, SW_SHOWNORMAL);
+                let _ = SetForegroundWindow(self.hwnd);
+                return;
+            }
             let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
             if self.kind == WindowKind::Popup {
                 let _ = SetForegroundWindow(self.hwnd);
@@ -497,7 +537,7 @@ impl Window {
                 self.send(Event::Down(button, x, y));
             }
             WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => self.send(Event::Up(button, x, y)),
-            WM_MOUSEACTIVATE if self.kind != WindowKind::Popup => {
+            WM_MOUSEACTIVATE if !matches!(self.kind, WindowKind::Popup | WindowKind::Normal) => {
                 return Some(LRESULT(MA_NOACTIVATE as isize));
             }
             WM_KEYDOWN => {
@@ -523,6 +563,16 @@ impl Window {
             }
             WM_ACTIVATE => self.send(Event::Active(wp.0 & 0xFFFF != 0)),
             WM_CLOSE => self.send(Event::Close),
+            WM_SIZE if self.kind == WindowKind::Normal => self.send(Event::Size),
+            WM_GETMINMAXINFO if self.kind == WindowKind::Normal => {
+                let s = self.scale();
+                // SAFETY: Windows gives the struct with the message.
+                let info = unsafe { &mut *(lp.0 as *mut MINMAXINFO) };
+                info.ptMinTrackSize = POINT {
+                    x: (520.0 * s) as i32,
+                    y: (400.0 * s) as i32,
+                };
+            }
             WM_ENDSESSION if wp.0 != 0 => self.send(Event::EndSession),
             WM_APP => self.send(Event::Wake),
             REQUEST => self.send(Event::Request(wp.0)),
@@ -531,6 +581,23 @@ impl Window {
             _ if m == explorer_started() => self.send(Event::Explorer),
             WM_TIMER => self.send(Event::Timer(wp.0)),
             WM_DPICHANGED => {
+                if self.kind == WindowKind::Normal {
+                    // SAFETY: Windows gives the new place with the message.
+                    let r = unsafe { *(lp.0 as *const RECT) };
+                    let (w, h) = (r.right - r.left, r.bottom - r.top);
+                    // SAFETY: a call on the own window.
+                    let _ = unsafe {
+                        SetWindowPos(
+                            self.hwnd,
+                            None,
+                            r.left,
+                            r.top,
+                            w,
+                            h,
+                            SWP_NOZORDER | SWP_NOACTIVATE,
+                        )
+                    };
+                }
                 self.read_scale();
                 self.send(Event::Scale);
             }
@@ -586,6 +653,56 @@ extern "system" fn procedure(hwnd: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRES
 pub fn monitor_work_area(at: Option<POINT>) -> (RECT, f32) {
     let (info, scale) = monitor(at);
     (info.rcWork, scale)
+}
+
+/// The sizes of the monitors in pixels, the main one first.
+pub fn monitor_sizes() -> Vec<(i32, i32)> {
+    unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, list: LPARAM) -> BOOL {
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: the list is the Vec given below, alive during the call; a local struct with its size.
+        unsafe {
+            if GetMonitorInfoW(m, &mut info).as_bool() {
+                let list = &mut *(list.0 as *mut Vec<(bool, i32, i32)>);
+                let r = info.rcMonitor;
+                list.push((
+                    info.dwFlags & MONITORINFOF_PRIMARY != 0,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                ));
+            }
+        }
+        BOOL(1)
+    }
+    let mut list: Vec<(bool, i32, i32)> = vec![];
+    // SAFETY: the callback gets the pointer to the local list only while this runs.
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(each), LPARAM(&raw mut list as isize));
+    }
+    list.sort_by_key(|m| !m.0);
+    list.into_iter().map(|(_, w, h)| (w, h)).collect()
+}
+
+/// The name of a key on the keyboard of the user ("Page Down", "Ů").
+pub fn key_name(vk: u32) -> String {
+    // SAFETY: plain calls with a local buffer.
+    unsafe {
+        let scan = MapVirtualKeyW(vk, MAPVK_VK_TO_VSC);
+        // arrows, Insert / Delete, Home / End, Page Up / Down are "extended": without it they get the numpad names
+        let extended = if (0x21..=0x2E).contains(&vk) {
+            1 << 24
+        } else {
+            0
+        };
+        let mut buffer = [0u16; 64];
+        let n = GetKeyNameTextW(((scan << 16) | extended) as i32, &mut buffer);
+        if scan != 0 && n > 0 {
+            return String::from_utf16_lossy(&buffer[..n as usize]);
+        }
+    }
+    format!("0x{vk:02X}")
 }
 
 /// The whole monitor.

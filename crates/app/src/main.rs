@@ -367,6 +367,18 @@ mod tests {
             let edit = control.picture(settings, status.clone(), &colors, back)?;
             control.set_editing(false);
             edit.save_png(&folder.join(format!("control-edit-{name}.png")))?;
+            let window = settings::window::SettingsWindow::new(ui)?;
+            for (page, query) in [
+                ("general", ""),
+                ("dock", ""),
+                ("status", ""),
+                ("keys", ""),
+                ("", "icon"),
+            ] {
+                let shot = window.picture(settings, page, query, &colors)?;
+                let page = if page.is_empty() { "search" } else { page };
+                shot.save_png(&folder.join(format!("settings-{page}-{name}.png")))?;
+            }
             let picture = control.picture(settings, status, &colors, back)?;
             picture.save_png(&folder.join(format!("control-{name}.png")))?;
             let page = control.page_picture(&colors, back)?;

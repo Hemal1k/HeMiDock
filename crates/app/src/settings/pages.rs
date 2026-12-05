@@ -352,7 +352,7 @@ fn windows(r: &mut Rows) {
     r.keys("windows");
 }
 
-fn search(r: &mut Rows) {
+fn search_page(r: &mut Rows) {
     r.header("Search results");
     r.toggle("Apps", None, "SearchApps");
     let rates = Some("Exchange rates from the European Central Bank");
@@ -716,7 +716,7 @@ pub fn pages(f: &Facts) -> Vec<Page> {
     vec![
         page("general", "General", '\u{E713}', |r| general(r, f)),
         page("windows", "Window manager", '\u{E737}', windows),
-        page("search", "Search options", '\u{E721}', search),
+        page("search", "Search options", '\u{E721}', search_page),
         page("dock", "Dock", '\u{E8A9}', |r| dock(r, f)),
         page("topbar", "Top bar", '\u{E7F4}', top_bar),
         page("start", "Start menu", '\u{E700}', start),
@@ -729,6 +729,7 @@ pub fn pages(f: &Facts) -> Vec<Page> {
 }
 
 /// Choices of HeMiDock that are not stored: made of other keys.
+#[cfg(test)]
 const VIRTUAL: [&str; 7] = [
     "OsTheme",
     "LowGraphicsChoice",
@@ -777,8 +778,9 @@ pub fn text(s: &Settings, key: &str) -> String {
 }
 
 /// What else a change asks for, besides the settings.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Default)]
 pub enum Also {
+    #[default]
     Nothing,
     /// Windows light (true) or dark now.
     WindowsTheme(bool),
@@ -824,9 +826,103 @@ pub fn set_value(s: &mut Settings, key: &str, v: f64) -> Also {
     Also::Nothing
 }
 
+/// The rows a search finds: page and row, those starting with the first word first, at most 40. Hidden rows are left
+/// out, those under "More options" are found.
+pub fn search(pages: &[Page], s: &Settings, f: &Facts, query: &str) -> Vec<(usize, usize)> {
+    use logic::search::simple;
+    let words: Vec<String> = simple(query).split_whitespace().map(String::from).collect();
+    let Some(first) = words.first() else {
+        return vec![];
+    };
+    let mut hits = vec![];
+    for (n, page) in pages.iter().enumerate() {
+        let mut section = "";
+        for (i, item) in page.items.iter().enumerate() {
+            if item.row == Row::Header {
+                section = item.title;
+                continue;
+            }
+            if matches!(item.row, Row::Hint) || !item.shown(s, f) {
+                continue;
+            }
+            let note = item.note.map(t).unwrap_or_default();
+            let text = simple(&format!(
+                "{} {note} {} {}",
+                t(item.title),
+                t(page.title),
+                t(section)
+            ));
+            if words.iter().all(|w| text.contains(w.as_str())) {
+                let late = !simple(t(item.title)).starts_with(first.as_str());
+                hits.push((late, n, i));
+            }
+        }
+    }
+    hits.sort_by_key(|h| h.0);
+    hits.into_iter().take(40).map(|(_, n, i)| (n, i)).collect()
+}
+
+/// The shortcut of an action as stored ("id=modifiers:key|…"): modifiers and key; the quick search has Alt + Space
+/// when nothing is stored.
+pub fn shortcut(stored: &str, id: &str) -> Option<(u32, u32)> {
+    let mut found = (id == "spotlight").then_some((1, 0x20));
+    for part in stored.split('|') {
+        let Some((key, value)) = part.split_once('=') else {
+            continue;
+        };
+        if key == id {
+            found = value.split_once(':').and_then(|(m, k)| {
+                let (m, k) = (m.parse().ok()?, k.parse().ok()?);
+                (k != 0).then_some((m, k))
+            });
+        }
+    }
+    found
+}
+
+/// Stores the shortcut of an action (None: none, also for the quick search).
+pub fn set_shortcut(stored: &str, id: &str, combo: Option<(u32, u32)>) -> String {
+    let mut parts: Vec<String> = stored
+        .split('|')
+        .filter(|p| !p.is_empty() && p.split_once('=').is_none_or(|(k, _)| k != id))
+        .map(String::from)
+        .collect();
+    let (m, k) = combo.unwrap_or((0, 0));
+    parts.push(format!("{id}={m}:{k}"));
+    parts.join("|")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_finds_rows() {
+        // magnification shown
+        let s = Settings {
+            hover_effect: 0,
+            ..Settings::default()
+        };
+        let f = Facts::default();
+        let all = pages(&f);
+        let hits = search(&all, &s, &f, "magnif");
+        let titles: Vec<_> = hits.iter().map(|&(n, i)| all[n].items[i].title).collect();
+        assert_eq!(titles[0], "Magnification");
+        assert!(titles.contains(&"Magnify only inside the dock"));
+        assert!(search(&all, &s, &f, "  ").is_empty());
+        // by the page too
+        assert!(!search(&all, &s, &f, "dock icon spacing").is_empty());
+    }
+
+    #[test]
+    fn shortcuts_as_stored() {
+        assert_eq!(shortcut("", "spotlight"), Some((1, 0x20)));
+        assert_eq!(shortcut("spotlight=0:0", "spotlight"), None);
+        assert_eq!(shortcut("start=8:83|x", "start"), Some((8, 83)));
+        let stored = set_shortcut("start=8:83|dnd=2:68", "start", None);
+        assert_eq!(stored, "dnd=2:68|start=0:0");
+        assert_eq!(shortcut(&stored, "dnd"), Some((2, 68)));
+    }
 
     fn facts() -> Facts {
         Facts {

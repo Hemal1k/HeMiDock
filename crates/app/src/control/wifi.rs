@@ -723,7 +723,7 @@ impl Page {
 }
 
 /// A switch: a pill with a knob, filled with the accent when on.
-pub(super) fn paint_switch(p: &Painter, r: Rect, on: bool, hot: bool, c: &Palette) {
+pub(crate) fn paint_switch(p: &Painter, r: Rect, on: bool, hot: bool, c: &Palette) {
     let knob_size = if hot { 14.0 } else { 12.0 };
     if on {
         p.fill(r, r.h / 2.0, c.accent);

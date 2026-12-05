@@ -3,7 +3,7 @@
 
 mod bluetooth;
 mod list;
-mod wifi;
+pub(crate) mod wifi;
 
 use config::Settings;
 use logic::text::{t, t1};
@@ -205,7 +205,7 @@ fn move_to(s: &mut Settings, moved: &str, target: &str) {
 }
 
 /// The card of a part (CardBackgroundFillColorDefault and its stroke).
-fn card_fill(c: &Palette) -> Color {
+pub(crate) fn card_fill(c: &Palette) -> Color {
     if c.light {
         Color(0xB3FF_FFFF)
     } else {
@@ -213,7 +213,7 @@ fn card_fill(c: &Palette) -> Color {
     }
 }
 
-fn card_stroke(c: &Palette) -> Color {
+pub(crate) fn card_stroke(c: &Palette) -> Color {
     if c.light {
         Color(0x0F00_0000)
     } else {
@@ -231,7 +231,7 @@ fn circle_off(c: &Palette) -> Color {
 }
 
 /// Text on the accent colour.
-fn on_accent(c: &Palette) -> Color {
+pub(crate) fn on_accent(c: &Palette) -> Color {
     if c.light {
         Color(0xFFFF_FFFF)
     } else {
@@ -240,7 +240,7 @@ fn on_accent(c: &Palette) -> Color {
 }
 
 /// The empty part of a slider (ControlStrongFillColorDefault).
-fn track(c: &Palette) -> Color {
+pub(crate) fn track(c: &Palette) -> Color {
     if c.light {
         Color(0x7200_0000)
     } else {
@@ -2784,11 +2784,11 @@ impl Control {
 }
 
 /// The track of a slider inside its place: room for the thumb at both ends.
-fn slider_bar(r: Rect) -> Rect {
+pub(crate) fn slider_bar(r: Rect) -> Rect {
     Rect::new(r.x + 10.0, r.y + r.h / 2.0 - 2.0, r.w - 20.0, 4.0)
 }
 
-fn paint_slider(p: &Painter, r: Rect, level: f32, c: &Palette) {
+pub(crate) fn paint_slider(p: &Painter, r: Rect, level: f32, c: &Palette) {
     let bar = slider_bar(r);
     p.fill(bar, 2.0, track(c));
     let done = Rect::new(bar.x, bar.y, bar.w * level.clamp(0.0, 1.0), bar.h);

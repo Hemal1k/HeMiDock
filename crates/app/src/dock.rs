@@ -368,6 +368,7 @@ pub struct Dock {
     menu: Rc<Menu>,
     start: Rc<Start>,
     spotlight: Rc<Spotlight>,
+    settings_window: Rc<crate::settings::window::SettingsWindow>,
     /// Light and dark Windows by the sun or at own times.
     theme: crate::theme_schedule::ThemeSchedule,
     /// The Win key and its shortcuts, while the dock is in place of the taskbar.
@@ -467,6 +468,7 @@ impl Dock {
             menu: Menu::new(ui)?,
             spotlight: Spotlight::new(ui, start.clone())?,
             theme: crate::theme_schedule::ThemeSchedule::start(),
+            settings_window: crate::settings::window::SettingsWindow::new(ui)?,
             start,
             keys,
             look: RefCell::new(Rc::new(Look::new(settings, entries, scale, None))),
@@ -509,6 +511,14 @@ impl Dock {
         });
         let changes = weak.clone();
         dock.control.set_on_change(move |change| {
+            if let Some(d) = changes.upgrade()
+                && let Err(e) = d.change_settings(change)
+            {
+                eprintln!("{e}");
+            }
+        });
+        let changes = weak.clone();
+        dock.settings_window.set_on_change(move |change| {
             if let Some(d) = changes.upgrade()
                 && let Err(e) = d.change_settings(change)
             {
@@ -634,6 +644,9 @@ impl Dock {
         self.apply_zones();
         self.apply_look();
         self.theme.apply(&self.look().settings);
+        if self.settings_window.shown() {
+            self.settings_window.update(&self.look().settings)?;
+        }
         self.build()
     }
 
@@ -1428,9 +1441,13 @@ impl Dock {
             Some("search") => self.spotlight.toggle(),
             Some("control") => self.pressed_key(Key::Control),
             Some("calendar") => self.shortcut("calendar"),
-            // the window of the settings is not written yet
-            _ => Ok(()),
+            _ => self.open_settings(None),
         }
+    }
+
+    /// The window of the settings, at a page when its id is given.
+    pub fn open_settings(&self, page: Option<&str>) -> Result<()> {
+        self.settings_window.open(&self.look().settings, page)
     }
 
     /// An own shortcut of the settings.
@@ -1485,7 +1502,8 @@ impl Dock {
                 shell::zones::preview();
                 Ok(())
             }
-            // the workspaces and the settings come later
+            "settings" => self.open_settings(None),
+            // the workspaces come later
             _ => Ok(()),
         }
     }

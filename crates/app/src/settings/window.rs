@@ -1,0 +1,1097 @@
+//! The window of the settings, as Windows 11 Settings: the pages on the left with a search above them, the cards of the
+//! page on the right. Every change applies and is saved at once (through the dock, into the test copy only).
+
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
+
+use config::Settings;
+use logic::text::t;
+use ui::{
+    Align, Button, Color, Event, Font, Handler, Layer, Menu, MenuItem, Painter, Palette, Rect,
+    Style, TextField, Ui, Window, WindowKind,
+};
+use windows::Win32::Foundation::{POINT, RECT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN};
+use windows::core::Result;
+
+use super::pages::{self, Facts, Page, Row};
+use crate::control::{
+    card_fill, card_stroke, on_accent, paint_slider, slider_bar, wifi::paint_switch,
+};
+
+pub const TITLE: &str = "HeMiDockRs settings";
+
+/// The list of the pages.
+const NAV: f32 = 270.0;
+const NAV_ROW: f32 = 36.0;
+/// Where the cards start, under the title of the page.
+const TOP: f32 = 72.0;
+const EDGE: f32 = 28.0;
+/// The pages stop growing on a very wide window.
+const PAGE_WIDTH: f32 = 1500.0;
+const CARD: f32 = 66.0;
+const GAP: f32 = 3.0;
+const BOX: f32 = 32.0;
+
+const BODY: Style = Style::new(Font::Text, 14.0, Align::Start);
+const BODY_END: Style = Style::new(Font::Text, 14.0, Align::End);
+const SMALL: Style = Style::new(Font::Text, 12.0, Align::Start);
+const HINT: Style = Style::new(Font::Text, 12.5, Align::Start);
+const HEADER: Style = Style::new(Font::Semibold, 14.0, Align::Start);
+const PAGE_TITLE: Style = Style::new(Font::Semibold, 28.0, Align::Start);
+
+/// What the mouse is over.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Spot {
+    Nav(usize),
+    Search,
+    /// The control of a row of the page.
+    Row(usize),
+    /// The left (true) or right button of a row of two.
+    Side(usize, bool),
+    /// The cross beside a shortcut.
+    Clear(usize),
+    More,
+    /// A result of the search.
+    Found(usize),
+}
+
+/// Where the keys go.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Focus {
+    Nothing,
+    Search,
+    Row(usize),
+}
+
+/// A row placed on the page (points from the top of the cards).
+struct Placed {
+    item: usize,
+    card: Rect,
+    control: Rect,
+}
+
+struct View {
+    rows: Vec<Placed>,
+    more: Option<Rect>,
+    found: Vec<(Rect, (usize, usize))>,
+    height: f32,
+}
+
+type Change = Box<dyn Fn(&dyn Fn(&mut Settings))>;
+
+pub struct SettingsWindow {
+    me: RefCell<Weak<SettingsWindow>>,
+    window: Rc<Window>,
+    menu: Rc<Menu>,
+    layer: RefCell<Option<Layer>>,
+    settings: RefCell<Settings>,
+    facts: RefCell<Facts>,
+    pages: RefCell<Vec<Page>>,
+    page: Cell<usize>,
+    more_open: Cell<bool>,
+    scroll: Cell<f32>,
+    hot: Cell<Option<Spot>>,
+    /// The slider dragged now: its row and value.
+    dragged: Cell<Option<(usize, f64)>>,
+    field: RefCell<TextField>,
+    focus: Cell<Focus>,
+    on_change: RefCell<Option<Change>>,
+    windows_light: Cell<bool>,
+}
+
+impl SettingsWindow {
+    pub fn new(ui: &Rc<Ui>) -> Result<Rc<SettingsWindow>> {
+        let window = Window::new(ui, TITLE, WindowKind::Normal)?;
+        let me = Rc::new(SettingsWindow {
+            me: RefCell::default(),
+            window,
+            menu: Menu::new(ui)?,
+            layer: RefCell::default(),
+            settings: RefCell::default(),
+            facts: RefCell::default(),
+            pages: RefCell::default(),
+            page: Cell::default(),
+            more_open: Cell::default(),
+            scroll: Cell::default(),
+            hot: Cell::default(),
+            dragged: Cell::default(),
+            field: RefCell::default(),
+            focus: Cell::new(Focus::Nothing),
+            on_change: RefCell::default(),
+            windows_light: Cell::new(true),
+        });
+        *me.me.borrow_mut() = Rc::downgrade(&me);
+        let weak: Weak<dyn Handler> = Rc::downgrade(&me) as Weak<SettingsWindow>;
+        me.window.set_handler(weak);
+        Ok(me)
+    }
+
+    /// Where the changes go (the dock keeps the settings).
+    pub fn set_on_change(&self, change: impl Fn(&dyn Fn(&mut Settings)) + 'static) {
+        *self.on_change.borrow_mut() = Some(Box::new(change));
+    }
+
+    pub fn shown(&self) -> bool {
+        self.window.visible()
+    }
+
+    /// Opens the window on the monitor under the mouse, at a page when its id is given ("dock", "clock" …).
+    pub fn open(&self, settings: &Settings, page: Option<&str>) -> Result<()> {
+        *self.settings.borrow_mut() = settings.clone();
+        *self.facts.borrow_mut() = facts();
+        self.windows_light.set(system::theme::windows_light());
+        self.rebuild();
+        if let Some(n) = page.and_then(|id| self.pages.borrow().iter().position(|p| p.id == id)) {
+            self.go_to(n);
+        }
+        if !self.window.visible() {
+            let mut at = POINT::default();
+            // SAFETY: a local struct.
+            let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut at) };
+            let (work, scale) = ui::monitor_work_area(Some(at));
+            let (ww, wh) = (work.right - work.left, work.bottom - work.top);
+            let w = ((1035.0 * scale) as i32).min(ww * 9 / 10);
+            let h = ((725.0 * scale) as i32).min(wh * 9 / 10);
+            let (left, top) = (work.left + (ww - w) / 2, work.top + (wh - h) / 2);
+            self.window.place(RECT {
+                left,
+                top,
+                right: left + w,
+                bottom: top + h,
+            });
+        }
+        self.window.show();
+        self.resize()
+    }
+
+    /// The settings changed elsewhere (the dock, the control center).
+    pub fn update(&self, settings: &Settings) -> Result<()> {
+        if *self.settings.borrow() == *settings {
+            return Ok(());
+        }
+        let language = self.settings.borrow().language != settings.language;
+        *self.settings.borrow_mut() = settings.clone();
+        if language {
+            self.rebuild();
+        }
+        self.redraw()
+    }
+
+    fn rebuild(&self) {
+        *self.pages.borrow_mut() = pages::pages(&self.facts.borrow());
+    }
+
+    fn go_to(&self, n: usize) {
+        self.page.set(n);
+        self.scroll.set(0.0);
+        self.more_open.set(false);
+        self.leave_field();
+        self.field.borrow_mut().clear();
+    }
+
+    fn resize(&self) -> Result<()> {
+        let (w, h) = self.window.client_size();
+        let ui = self.window.ui();
+        self.window.clear()?;
+        let layer = Layer::new(ui, w.max(1.0), h.max(1.0), self.window.scale())?;
+        self.window.add(&layer.visual()?)?;
+        *self.layer.borrow_mut() = Some(layer);
+        self.redraw()
+    }
+
+    fn redraw(&self) -> Result<()> {
+        let layer = self.layer.borrow();
+        let Some(layer) = layer.as_ref() else {
+            return Ok(());
+        };
+        let ui = self.window.ui();
+        let c = ui.palette();
+        let (w, h) = self.window.client_size();
+        layer.draw(ui, |p| {
+            p.fill(Rect::new(0.0, 0.0, w, h), 0.0, back(&c));
+            self.paint(p, w, h, &c);
+        })
+    }
+
+    /// The text of the search, None while the field is used for a row.
+    fn query(&self) -> Option<String> {
+        if matches!(self.focus.get(), Focus::Row(_)) {
+            return None;
+        }
+        let field = self.field.borrow();
+        let text = field.text().trim();
+        (!text.is_empty()).then(|| text.to_string())
+    }
+
+    fn content_width(&self, w: f32) -> f32 {
+        (w - NAV - 2.0 * EDGE).clamp(200.0, PAGE_WIDTH)
+    }
+
+    fn view(&self, gfx: &ui::Gfx, w: f32) -> View {
+        let s = self.settings.borrow();
+        let f = self.facts.borrow();
+        let pages = self.pages.borrow();
+        let width = self.content_width(w);
+        let x = NAV + EDGE;
+        let mut y = 0.0;
+        let mut view = View {
+            rows: vec![],
+            more: None,
+            found: vec![],
+            height: 0.0,
+        };
+        if let Some(query) = self.query() {
+            for hit in pages::search(&pages, &s, &f, &query) {
+                view.found.push((Rect::new(x, y, width, 56.0), hit));
+                y += 56.0 + GAP;
+            }
+            view.height = y.max(40.0);
+            return view;
+        }
+        let Some(page) = pages.get(self.page.get()) else {
+            return view;
+        };
+        let shown = |i: usize| page.items[i].shown(&s, &f);
+        let place = |i: usize, y: &mut f32, view: &mut View| {
+            let item = &page.items[i];
+            match &item.row {
+                Row::Header => {
+                    // only over something shown, up to the next header
+                    let any = page.items[i + 1..]
+                        .iter()
+                        .take_while(|x| x.row != Row::Header)
+                        .any(|x| !x.more && x.shown(&s, &f));
+                    if !any {
+                        return;
+                    }
+                    *y += if *y == 0.0 { 0.0 } else { 22.0 };
+                    let r = Rect::new(x + 2.0, *y, width, 20.0);
+                    view.rows.push(Placed {
+                        item: i,
+                        card: r,
+                        control: r,
+                    });
+                    *y += 28.0;
+                }
+                Row::Hint => {
+                    let text = t(item.title);
+                    let h = gfx.wrapped_height(text, HINT, width - 2.0);
+                    let r = Rect::new(x + 2.0, *y + 10.0, width - 2.0, h);
+                    view.rows.push(Placed {
+                        item: i,
+                        card: r,
+                        control: r,
+                    });
+                    *y += h + 10.0 + GAP;
+                }
+                row => {
+                    let h = if matches!(row, Row::Info(_)) {
+                        52.0
+                    } else {
+                        CARD
+                    };
+                    let card = Rect::new(x, *y, width, h);
+                    let control = control_place(gfx, row, card, &s);
+                    view.rows.push(Placed {
+                        item: i,
+                        card,
+                        control,
+                    });
+                    *y += h + GAP;
+                }
+            }
+        };
+        for i in (0..page.items.len()).filter(|&i| !page.items[i].more && shown(i)) {
+            place(i, &mut y, &mut view);
+        }
+        let more: Vec<usize> = (0..page.items.len())
+            .filter(|&i| page.items[i].more && shown(i))
+            .collect();
+        if !more.is_empty() {
+            y += 22.0;
+            view.more = Some(Rect::new(x, y, width, 48.0));
+            y += 48.0 + GAP;
+            if self.more_open.get() {
+                for i in more {
+                    place(i, &mut y, &mut view);
+                }
+            }
+        }
+        view.height = y;
+        view
+    }
+
+    fn paint(&self, p: &Painter, w: f32, h: f32, c: &Palette) {
+        let hot = self.hot.get();
+        // the search
+        let search = search_box();
+        p.fill(search, 6.0, c.control);
+        p.outline(search, 6.0, c.control_stroke);
+        if self.focus.get() == Focus::Search {
+            let line = Rect::new(
+                search.x + 1.0,
+                search.y + search.h - 2.0,
+                search.w - 2.0,
+                2.0,
+            );
+            p.fill(line, 1.0, c.accent);
+        }
+        let inner = Rect::new(search.x + 11.0, search.y, search.w - 44.0, search.h);
+        if matches!(self.focus.get(), Focus::Row(_)) {
+            p.text(t("Search"), inner, BODY, c.text2);
+        } else {
+            self.field.borrow().paint(p, inner, t("Search"), c);
+        }
+        p.glyph(
+            '\u{E721}',
+            Rect::new(search.x + search.w - 32.0, search.y, 24.0, search.h),
+            13.0,
+            c.text2,
+        );
+        // the pages
+        let searching = self.query().is_some();
+        for (n, page) in self.pages.borrow().iter().enumerate() {
+            let r = nav_row(n);
+            let chosen = n == self.page.get() && !searching;
+            if chosen || hot == Some(Spot::Nav(n)) {
+                p.fill(r, 4.0, c.hover);
+            }
+            if chosen {
+                let pill = Rect::new(r.x, r.y + (r.h - 16.0) / 2.0, 3.0, 16.0);
+                p.fill(pill, 1.5, c.accent);
+            }
+            p.glyph(
+                page.glyph,
+                Rect::new(r.x + 14.0, r.y, 18.0, r.h),
+                16.0,
+                c.text,
+            );
+            p.text(
+                t(page.title),
+                Rect::new(r.x + 46.0, r.y, r.w - 52.0, r.h),
+                BODY,
+                c.text,
+            );
+        }
+        // the page
+        let pages = self.pages.borrow();
+        let title = if searching {
+            t("Search results")
+        } else {
+            pages.get(self.page.get()).map_or("", |p| t(p.title))
+        };
+        let width = self.content_width(w);
+        p.text(
+            title,
+            Rect::new(NAV + EDGE, 18.0, width, 40.0),
+            PAGE_TITLE,
+            c.text,
+        );
+        let view = self.view(p.gfx, w);
+        let area = Rect::new(NAV, TOP, w - NAV, h - TOP);
+        let scroll = self
+            .scroll
+            .get()
+            .clamp(0.0, (view.height + 24.0 - area.h).max(0.0));
+        p.clip(area, |p| {
+            p.at(0.0, TOP - scroll, |p| self.paint_page(p, &view, &pages, c));
+        });
+    }
+
+    fn paint_page(&self, p: &Painter, view: &View, pages: &[Page], c: &Palette) {
+        let hot = self.hot.get();
+        let s = self.settings.borrow();
+        let card = |r: Rect| {
+            p.fill(r, 8.0, card_fill(c));
+            p.outline(r, 8.0, card_stroke(c));
+        };
+        if self.query().is_some() {
+            if view.found.is_empty() {
+                let r = Rect::new(NAV + EDGE + 2.0, 10.0, 600.0, 20.0);
+                p.text(t("No setting found"), r, HINT, c.text2);
+            }
+            for (n, (r, (page, item))) in view.found.iter().enumerate() {
+                card(*r);
+                if hot == Some(Spot::Found(n)) {
+                    p.fill(*r, 8.0, c.hover);
+                }
+                let it = &pages[*page].items[*item];
+                let title = Rect::new(r.x + 18.0, r.y + 9.0, r.w - 36.0, 20.0);
+                p.text(t(it.title), title, BODY, c.text);
+                let place = Rect::new(r.x + 18.0, r.y + 30.0, r.w - 36.0, 16.0);
+                p.text(t(pages[*page].title), place, SMALL, c.text2);
+            }
+            return;
+        }
+        let Some(page) = pages.get(self.page.get()) else {
+            return;
+        };
+        if let Some(r) = view.more {
+            card(r);
+            if hot == Some(Spot::More) {
+                p.fill(r, 8.0, c.hover);
+            }
+            p.text(
+                t("More options"),
+                Rect::new(r.x + 18.0, r.y, r.w - 60.0, r.h),
+                BODY,
+                c.text,
+            );
+            let glyph = if self.more_open.get() {
+                '\u{E70E}'
+            } else {
+                '\u{E70D}'
+            };
+            p.glyph(
+                glyph,
+                Rect::new(r.x + r.w - 40.0, r.y, 20.0, r.h),
+                12.0,
+                c.text,
+            );
+        }
+        for placed in &view.rows {
+            let item = &page.items[placed.item];
+            let r = placed.card;
+            match &item.row {
+                Row::Header => {
+                    p.text(t(item.title), r, HEADER, c.text);
+                    continue;
+                }
+                Row::Hint => {
+                    p.text_wrapped(t(item.title), r, HINT, c.text2);
+                    continue;
+                }
+                _ => {}
+            }
+            card(r);
+            let control = placed.control;
+            let title = Rect::new(
+                r.x + 18.0,
+                r.y,
+                (control.x - 16.0 - r.x - 18.0).max(40.0),
+                r.h,
+            );
+            p.text(t(item.title), title, BODY, c.text);
+            let lit = hot == Some(Spot::Row(placed.item));
+            self.paint_control(p, item, placed, lit, &s, c);
+        }
+    }
+
+    fn paint_control(
+        &self,
+        p: &Painter,
+        item: &pages::Item,
+        placed: &Placed,
+        lit: bool,
+        s: &Settings,
+        c: &Palette,
+    ) {
+        let r = placed.control;
+        let i = placed.item;
+        let hot = self.hot.get();
+        let value = |key: &str| pages::value(s, key, self.windows_light.get());
+        let button = |r: Rect, lit: bool| {
+            p.fill(r, 6.0, c.control);
+            p.outline(r, 6.0, c.control_stroke);
+            if lit {
+                p.fill(r, 6.0, c.hover);
+            }
+        };
+        match &item.row {
+            Row::Toggle(key) => {
+                let on = value(key) != 0.0;
+                let switch = Rect::new(r.x, r.y + (r.h - 20.0) / 2.0, 40.0, 20.0);
+                paint_switch(p, switch, on, lit, c);
+                let text = Rect::new(r.x + 52.0, r.y, r.w - 52.0, r.h);
+                p.text(t(if on { "On" } else { "Off" }), text, BODY, c.text);
+            }
+            Row::Choice(key, options) => {
+                button(r, lit);
+                let chosen = value(key) as usize;
+                let text = options.get(chosen).map_or("", String::as_str);
+                p.text(
+                    text,
+                    Rect::new(r.x + 12.0, r.y, r.w - 44.0, r.h),
+                    BODY,
+                    c.text,
+                );
+                p.glyph(
+                    '\u{E70D}',
+                    Rect::new(r.x + r.w - 30.0, r.y, 18.0, r.h),
+                    12.0,
+                    c.text2,
+                );
+            }
+            Row::Slider(key, low, high, _, decimals, unit) => {
+                let v = match self.dragged.get() {
+                    Some((row, v)) if row == i => v,
+                    _ => value(key),
+                };
+                let text = format!("{v:.*}{unit}", decimals);
+                p.text(&text, Rect::new(r.x, r.y, 64.0, r.h), BODY_END, c.text2);
+                let slider = Rect::new(r.x + 78.0, r.y, 220.0, r.h);
+                let level = ((v - low) / (high - low)) as f32;
+                paint_slider(p, slider, level, c);
+            }
+            Row::Text(key) | Row::Time(key) => {
+                p.fill(r, 6.0, c.control);
+                p.outline(r, 6.0, c.control_stroke);
+                let inner = Rect::new(r.x + 11.0, r.y, r.w - 22.0, r.h);
+                if self.focus.get() == Focus::Row(i) {
+                    let line = Rect::new(r.x + 1.0, r.y + r.h - 2.0, r.w - 2.0, 2.0);
+                    p.fill(line, 1.0, c.accent);
+                    p.clip(inner, |p| self.field.borrow().paint(p, inner, "", c));
+                } else {
+                    p.clip(inner, |p| p.text(&pages::text(s, key), inner, BODY, c.text));
+                }
+            }
+            Row::Side(key) => {
+                let left = value(key) != 0.0;
+                for (n, (name, on)) in [("Left", left), ("Right", !left)].into_iter().enumerate() {
+                    let b = Rect::new(r.x + n as f32 * 90.0, r.y, 86.0, r.h);
+                    if on {
+                        p.fill(b, 6.0, c.accent);
+                    } else {
+                        button(b, hot == Some(Spot::Side(i, n == 0)));
+                    }
+                    let ink = if on { on_accent(c) } else { c.text };
+                    p.text(t(name), b, Style::new(Font::Text, 14.0, Align::Middle), ink);
+                }
+            }
+            Row::Key(id) => {
+                let (clear, key) = key_parts(r);
+                button(clear, hot == Some(Spot::Clear(i)));
+                p.glyph('\u{E711}', clear, 10.0, c.text);
+                button(key, lit);
+                let combo = pages::shortcut(&s.hotkeys, id);
+                let name = combo.map_or_else(|| t("Not set").to_string(), combo_name);
+                let ink = if combo.is_some() { c.text } else { c.text2 };
+                p.text(&name, key, Style::new(Font::Text, 14.0, Align::Middle), ink);
+            }
+            Row::Info(text) => p.text(text, r, BODY_END, c.text2),
+            Row::Later => p.text(t("Not in HeMiDockRs yet"), r, BODY_END, c.text2),
+            Row::Header | Row::Hint => {}
+        }
+    }
+
+    fn under(&self, x: f32, y: f32) -> Option<Spot> {
+        if search_box().contains(x, y) {
+            return Some(Spot::Search);
+        }
+        let count = self.pages.borrow().len();
+        if let Some(n) = (0..count).find(|&n| nav_row(n).contains(x, y)) {
+            return Some(Spot::Nav(n));
+        }
+        if y < TOP {
+            return None;
+        }
+        let (w, _) = self.window.client_size();
+        let view = self.view(self.window.ui().gfx(), w);
+        let y = y - TOP + self.scroll.get();
+        if let Some(n) = view.found.iter().position(|(r, _)| r.contains(x, y)) {
+            return Some(Spot::Found(n));
+        }
+        if view.more.is_some_and(|r| r.contains(x, y)) {
+            return Some(Spot::More);
+        }
+        let pages = self.pages.borrow();
+        let page = pages.get(self.page.get())?;
+        for placed in &view.rows {
+            let i = placed.item;
+            match page.items[i].row {
+                Row::Side(_) => {
+                    let r = placed.control;
+                    if Rect::new(r.x, r.y, 86.0, r.h).contains(x, y) {
+                        return Some(Spot::Side(i, true));
+                    }
+                    if Rect::new(r.x + 90.0, r.y, 86.0, r.h).contains(x, y) {
+                        return Some(Spot::Side(i, false));
+                    }
+                }
+                Row::Key(_) => {
+                    let (clear, key) = key_parts(placed.control);
+                    if clear.contains(x, y) {
+                        return Some(Spot::Clear(i));
+                    }
+                    if key.contains(x, y) {
+                        return Some(Spot::Row(i));
+                    }
+                }
+                Row::Toggle(_) | Row::Choice(..) | Row::Text(_) | Row::Time(_) => {
+                    if placed.control.inset(-4.0).contains(x, y) {
+                        return Some(Spot::Row(i));
+                    }
+                }
+                Row::Slider(..) => {
+                    let r = placed.control;
+                    if Rect::new(r.x + 78.0, r.y, 220.0, r.h).contains(x, y) {
+                        return Some(Spot::Row(i));
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// Changes the settings here and where they are kept.
+    fn change(&self, change: impl Fn(&mut Settings)) {
+        change(&mut self.settings.borrow_mut());
+        if let Some(keep) = &*self.on_change.borrow() {
+            keep(&change);
+        }
+    }
+
+    fn set(&self, key: &'static str, v: f64) {
+        let also = std::cell::Cell::new(pages::Also::Nothing);
+        self.change(|s| also.set(pages::set_value(s, key, v)));
+        if let pages::Also::WindowsTheme(light) = also.take() {
+            self.windows_light.set(light);
+            std::thread::spawn(move || system::theme::set_windows(light));
+        }
+        if key == "Language" {
+            self.rebuild();
+        }
+    }
+
+    fn item(&self, i: usize) -> Option<pages::Item> {
+        self.pages
+            .borrow()
+            .get(self.page.get())?
+            .items
+            .get(i)
+            .cloned()
+    }
+
+    /// A slider at this x: its row and value by its steps.
+    fn slider_value(&self, i: usize, x: f32) -> Option<f64> {
+        let Row::Slider(_, low, high, step, ..) = self.item(i)?.row else {
+            return None;
+        };
+        let (w, _) = self.window.client_size();
+        let view = self.view(self.window.ui().gfx(), w);
+        let placed = view.rows.iter().find(|p| p.item == i)?;
+        let bar = slider_bar(Rect::new(
+            placed.control.x + 78.0,
+            placed.control.y,
+            220.0,
+            placed.control.h,
+        ));
+        let level = f64::from(((x - bar.x) / bar.w).clamp(0.0, 1.0));
+        let v = low + (high - low) * level;
+        Some(
+            ((v - low) / step)
+                .round()
+                .mul_add(step, low)
+                .clamp(low, high),
+        )
+    }
+
+    fn click(&self, spot: Spot, x: f32) -> Result<()> {
+        if !matches!(spot, Spot::Row(_)) || !matches!(self.focus.get(), Focus::Row(_)) {
+            self.leave_field();
+        }
+        match spot {
+            Spot::Nav(n) => self.go_to(n),
+            Spot::Search => {
+                if self.focus.get() != Focus::Search {
+                    self.focus.set(Focus::Search);
+                }
+                let gfx = self.window.ui().gfx();
+                let inner_x = x - search_box().x - 11.0;
+                self.field.borrow_mut().click(gfx, inner_x, false);
+            }
+            Spot::Found(n) => {
+                let s = self.settings.borrow().clone();
+                let hits = pages::search(
+                    &self.pages.borrow(),
+                    &s,
+                    &self.facts.borrow(),
+                    &self.query().unwrap_or_default(),
+                );
+                if let Some(&(page, item)) = hits.get(n) {
+                    self.go_to(page);
+                    let more = self.pages.borrow()[page].items[item].more;
+                    self.more_open.set(more);
+                    self.show_row(item);
+                }
+            }
+            Spot::More => self.more_open.set(!self.more_open.get()),
+            Spot::Side(i, left) => {
+                if let Some(Row::Side(key)) = self.item(i).map(|it| it.row) {
+                    self.set(key, f64::from(u8::from(left)));
+                }
+            }
+            Spot::Clear(i) => {
+                if let Some(Row::Key(id)) = self.item(i).map(|it| it.row) {
+                    self.change(|s| s.hotkeys = pages::set_shortcut(&s.hotkeys, id, None));
+                }
+            }
+            Spot::Row(i) => self.click_row(i, x)?,
+        }
+        self.redraw()
+    }
+
+    fn click_row(&self, i: usize, x: f32) -> Result<()> {
+        let Some(item) = self.item(i) else {
+            return Ok(());
+        };
+        let s = self.settings.borrow().clone();
+        let light = self.windows_light.get();
+        match item.row {
+            Row::Toggle(key) => self.set(
+                key,
+                f64::from(u8::from(pages::value(&s, key, light) == 0.0)),
+            ),
+            Row::Choice(key, options) => {
+                let chosen = pages::value(&s, key, light) as usize;
+                let me = self.me.borrow().clone();
+                let items = options
+                    .into_iter()
+                    .enumerate()
+                    .map(|(n, text)| {
+                        let me = me.clone();
+                        let glyph = if n == chosen { '\u{E73E}' } else { ' ' };
+                        MenuItem::new(glyph, text, move || {
+                            if let Some(me) = me.upgrade() {
+                                me.set(key, n as f64);
+                                let _ = me.redraw();
+                            }
+                        })
+                    })
+                    .collect();
+                let (w, _) = self.window.client_size();
+                let view = self.view(self.window.ui().gfx(), w);
+                if let Some(placed) = view.rows.iter().find(|p| p.item == i) {
+                    let r = placed.control;
+                    let on_screen = Rect::new(r.x, r.y + TOP - self.scroll.get(), r.w, r.h);
+                    let screen = self.window.to_screen(on_screen);
+                    let at = POINT {
+                        x: (screen.left + screen.right) / 2,
+                        y: screen.bottom,
+                    };
+                    self.menu.open(items, at)?;
+                }
+            }
+            Row::Slider(..) => {
+                if let Some(v) = self.slider_value(i, x) {
+                    self.dragged.set(Some((i, v)));
+                    self.window.capture();
+                }
+            }
+            Row::Text(key) | Row::Time(key) if self.focus.get() != Focus::Row(i) => {
+                let mut field = self.field.borrow_mut();
+                field.clear();
+                field.insert(&pages::text(&s, key));
+                self.focus.set(Focus::Row(i));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Scrolls a row of the page into the middle third of the window.
+    fn show_row(&self, i: usize) {
+        let (w, h) = self.window.client_size();
+        let view = self.view(self.window.ui().gfx(), w);
+        if let Some(placed) = view.rows.iter().find(|p| p.item == i) {
+            self.scroll.set((placed.card.y - (h - TOP) * 0.3).max(0.0));
+        }
+    }
+
+    /// The text of a row is kept when the field is left.
+    fn leave_field(&self) {
+        let Focus::Row(i) = self.focus.get() else {
+            if self.focus.get() == Focus::Search {
+                self.focus.set(Focus::Nothing);
+            }
+            return;
+        };
+        self.focus.set(Focus::Nothing);
+        let text = self.field.borrow().text().trim().to_string();
+        self.field.borrow_mut().clear();
+        match self.item(i).map(|it| it.row) {
+            Some(Row::Text(key)) => {
+                let value = serde_json::Value::String(text);
+                self.change(|s| {
+                    s.set(key, &value);
+                });
+            }
+            Some(Row::Time(key)) => {
+                if let Some(time) = time_of(&text) {
+                    let value = serde_json::Value::String(time);
+                    self.change(|s| {
+                        s.set(key, &value);
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn handle(&self, e: Event) -> Result<()> {
+        match e {
+            Event::Size | Event::Scale => self.resize()?,
+            Event::Theme => {
+                self.windows_light.set(system::theme::windows_light());
+                self.redraw()?;
+            }
+            Event::Close => {
+                self.leave_field();
+                self.menu.hide();
+                self.window.hide();
+            }
+            Event::Active(false) => {
+                if matches!(self.focus.get(), Focus::Row(_)) {
+                    self.leave_field();
+                    self.redraw()?;
+                }
+            }
+            Event::Move(x, _) if self.dragged.get().is_some() => {
+                if let Some((i, _)) = self.dragged.get()
+                    && let Some(v) = self.slider_value(i, x)
+                {
+                    self.dragged.set(Some((i, v)));
+                    self.redraw()?;
+                }
+            }
+            Event::Move(x, y) => {
+                let spot = self.under(x, y);
+                if spot != self.hot.get() {
+                    self.hot.set(spot);
+                    self.redraw()?;
+                }
+            }
+            Event::Leave => {
+                if self.hot.take().is_some() {
+                    self.redraw()?;
+                }
+            }
+            Event::Down(Button::Left, x, y) => match self.under(x, y) {
+                Some(spot) => self.click(spot, x)?,
+                None => {
+                    self.leave_field();
+                    self.redraw()?;
+                }
+            },
+            Event::Up(Button::Left, _, _) => {
+                if let Some((i, v)) = self.dragged.take() {
+                    self.window.release_capture();
+                    if let Some(Row::Slider(key, ..)) = self.item(i).map(|it| it.row) {
+                        self.set(key, v);
+                    }
+                    self.redraw()?;
+                }
+            }
+            Event::Wheel(notches) => {
+                let (w, h) = self.window.client_size();
+                let view = self.view(self.window.ui().gfx(), w);
+                let most = (view.height + 24.0 - (h - TOP)).max(0.0);
+                let to = (self.scroll.get() - notches * 60.0).clamp(0.0, most);
+                if to != self.scroll.get() {
+                    self.scroll.set(to);
+                    self.redraw()?;
+                }
+            }
+            Event::Key(VK_ESCAPE, _) if matches!(self.focus.get(), Focus::Row(_)) => {
+                // the text as it was
+                self.focus.set(Focus::Nothing);
+                self.field.borrow_mut().clear();
+                self.redraw()?;
+            }
+            Event::Key(VK_RETURN, _) if matches!(self.focus.get(), Focus::Row(_)) => {
+                self.leave_field();
+                self.redraw()?;
+            }
+            Event::Key(VK_ESCAPE, _) if self.focus.get() == Focus::Search => {
+                self.field.borrow_mut().clear();
+                self.focus.set(Focus::Nothing);
+                self.redraw()?;
+            }
+            Event::Key(key, mods) if self.focus.get() != Focus::Nothing => {
+                if self.field.borrow_mut().key(self.window.hwnd(), key, mods) {
+                    self.scroll.set(0.0);
+                    self.redraw()?;
+                }
+            }
+            Event::Char(ch) if self.focus.get() != Focus::Nothing => {
+                self.field.borrow_mut().insert(ch.encode_utf8(&mut [0; 4]));
+                if self.focus.get() == Focus::Search {
+                    self.scroll.set(0.0);
+                }
+                self.redraw()?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// A picture of a page, to look at without the window.
+    #[cfg(test)]
+    pub fn picture(
+        &self,
+        settings: &Settings,
+        page: &str,
+        query: &str,
+        c: &Palette,
+    ) -> Result<ui::Pixels> {
+        *self.settings.borrow_mut() = settings.clone();
+        *self.facts.borrow_mut() = Facts {
+            monitors: vec![
+                format!("{} (2560 × 1440)", t("Main monitor")),
+                format!("{} (1920 × 1080)", logic::text::t1("Monitor {0}", 2)),
+            ],
+            battery: true,
+            bluetooth: true,
+            keyboards: true,
+            ..Facts::default()
+        };
+        self.rebuild();
+        let n = self
+            .pages
+            .borrow()
+            .iter()
+            .position(|p| p.id == page)
+            .unwrap_or(0);
+        self.go_to(n);
+        self.more_open.set(true);
+        if !query.is_empty() {
+            self.field.borrow_mut().insert(query);
+            self.focus.set(Focus::Search);
+        }
+        let (w, h) = (1035.0, 725.0);
+        let gfx = self.window.ui().gfx();
+        let pixels = gfx.off_screen(w, h, 1.0, back(c), |p| self.paint(p, w, h, c));
+        self.field.borrow_mut().clear();
+        self.focus.set(Focus::Nothing);
+        pixels
+    }
+}
+
+impl Handler for SettingsWindow {
+    fn event(&self, e: Event) {
+        if let Err(err) = self.handle(e) {
+            eprintln!("settings: {err}");
+        }
+    }
+}
+
+/// The background of the window, as Windows Settings without its Mica.
+fn back(c: &Palette) -> Color {
+    if c.light {
+        Color(0xFFF3_F3F3)
+    } else {
+        Color(0xFF20_2020)
+    }
+}
+
+fn search_box() -> Rect {
+    Rect::new(16.0, 12.0, NAV - 32.0, BOX)
+}
+
+fn nav_row(n: usize) -> Rect {
+    Rect::new(12.0, 60.0 + n as f32 * (NAV_ROW + 4.0), NAV - 24.0, NAV_ROW)
+}
+
+/// The cross and the button of a shortcut.
+fn key_parts(r: Rect) -> (Rect, Rect) {
+    let clear = Rect::new(r.x, r.y, BOX, BOX);
+    (clear, Rect::new(r.x + BOX + 6.0, r.y, r.w - BOX - 6.0, BOX))
+}
+
+/// The control of a row at the right of its card.
+fn control_place(gfx: &ui::Gfx, row: &Row, card: Rect, s: &Settings) -> Rect {
+    let right = card.x + card.w - 18.0;
+    let middle = |w: f32, h: f32| Rect::new(right - w, card.y + (card.h - h) / 2.0, w, h);
+    match row {
+        Row::Toggle(_) => {
+            let text = gfx.measure(t("On"), BODY).max(gfx.measure(t("Off"), BODY));
+            middle(52.0 + text, BOX)
+        }
+        Row::Choice(_, options) => {
+            let widest = options
+                .iter()
+                .map(|o| gfx.measure(o, BODY))
+                .fold(0.0, f32::max);
+            middle((widest + 56.0).max(220.0), BOX)
+        }
+        Row::Slider(..) => middle(298.0, BOX),
+        Row::Text(_) => middle(260.0, BOX),
+        Row::Time(_) => middle(120.0, BOX),
+        Row::Side(_) => middle(176.0, BOX),
+        Row::Key(id) => {
+            let name = pages::shortcut(&s.hotkeys, id)
+                .map_or_else(|| t("Not set").to_string(), combo_name);
+            let key = (gfx.measure(&name, BODY) + 32.0).max(160.0);
+            middle(BOX + 6.0 + key, BOX)
+        }
+        Row::Info(text) => middle(gfx.measure(text, BODY) + 2.0, 20.0),
+        Row::Later => middle(gfx.measure(t("Not in HeMiDockRs yet"), BODY) + 2.0, 20.0),
+        Row::Header | Row::Hint => card,
+    }
+}
+
+/// "Win + Shift + S", as HeMiDock writes a shortcut.
+fn combo_name((mods, key): (u32, u32)) -> String {
+    use shell::keys::{ALT, CTRL, SHIFT, WIN};
+    let mut parts: Vec<String> = [(WIN, "Win"), (CTRL, "Ctrl"), (ALT, "Alt"), (SHIFT, "Shift")]
+        .into_iter()
+        .filter(|(m, _)| mods & m != 0)
+        .map(|(_, name)| name.to_string())
+        .collect();
+    parts.push(key_name(key));
+    parts.join(" + ")
+}
+
+fn key_name(vk: u32) -> String {
+    match vk {
+        0x20 => t("Space").into(),
+        0x30..=0x39 | 0x41..=0x5A => char::from_u32(vk).unwrap_or('?').to_string(),
+        0x70..=0x87 => format!("F{}", vk - 0x6F),
+        _ => ui::key_name(vk),
+    }
+}
+
+/// "7:5" or "07:05" as "07:05"; None when it is not a time.
+fn time_of(text: &str) -> Option<String> {
+    let (h, m) = text.trim().split_once(':')?;
+    let (h, m): (u32, u32) = (h.trim().parse().ok()?, m.trim().parse().ok()?);
+    (h < 24 && m < 60).then(|| format!("{h:02}:{m:02}"))
+}
+
+/// What the PC has, for the rows only for it.
+fn facts() -> Facts {
+    let monitors = ui::monitor_sizes().into_iter().enumerate();
+    let name = |n: usize| match n {
+        0 => t("Main monitor").to_string(),
+        n => logic::text::t1("Monitor {0}", n + 1),
+    };
+    Facts {
+        monitors: monitors
+            .map(|(n, (w, h))| format!("{} ({w} × {h})", name(n)))
+            .collect(),
+        battery: system::has_battery(),
+        bluetooth: system::radios::state(system::radios::Kind::Bluetooth).is_some(),
+        keyboards: system::keyboard::all().len() > 1,
+        outlook: false,
+        launcher: false,
+        legacy_gpu: system::quick::legacy_gpu(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn times() {
+        assert_eq!(super::time_of("7:5").as_deref(), Some("07:05"));
+        assert_eq!(super::time_of("24:00"), None);
+        assert_eq!(super::time_of("x"), None);
+    }
+
+    #[test]
+    fn names_of_shortcuts() {
+        assert_eq!(super::combo_name((8 | 4, 0x53)), "Win + Shift + S");
+        assert_eq!(super::combo_name((2, 0x71)), "Ctrl + F2");
+    }
+}

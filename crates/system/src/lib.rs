@@ -37,6 +37,11 @@ pub struct Battery {
     pub seconds_left: Option<u32>,
 }
 
+/// The PC has a battery.
+pub fn has_battery() -> bool {
+    battery().is_some()
+}
+
 /// Runs on battery now.
 pub(crate) fn on_battery() -> bool {
     battery().is_some_and(|b| !b.plugged)
