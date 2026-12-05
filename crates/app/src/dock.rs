@@ -5,7 +5,7 @@ use crate::clock;
 use crate::layout::{Content, Places, Sizes, places};
 use crate::preview::{self, Preview};
 use crate::search::Search;
-use crate::status::{self, Signs};
+use crate::status::{self, Language, Signs};
 use crate::tray::{Clicks, Items, Overflow, cursor};
 use config::{Pin, Settings};
 use logic::text::{t, t1};
@@ -37,6 +37,7 @@ pub enum Part {
     Tray(usize),
     Arrow,
     Status,
+    Lang,
     Clock,
 }
 
@@ -94,7 +95,7 @@ impl Look {
         ]
     }
 
-    pub fn places(&self, gfx: &Gfx, tray: usize, arrow: bool, status: f32) -> Places {
+    pub fn places(&self, gfx: &Gfx, tray: usize, arrow: bool, status: f32, lang: f32) -> Places {
         let time = self.time.borrow();
         let [a, b] = self.clock_styles();
         let clock = gfx.measure(&time.0, a).max(gfx.measure(&time.1, b)) + 16.0;
@@ -110,6 +111,7 @@ impl Look {
             tray,
             arrow,
             status,
+            lang,
             clock,
         };
         places(&self.settings, &self.sizes, content)
@@ -246,6 +248,7 @@ fn place_of(p: &Places, part: Part) -> Option<Rect> {
         Part::Tray(i) => p.tray.get(i).copied(),
         Part::Arrow => p.arrow,
         Part::Status => p.status,
+        Part::Lang => p.lang,
         Part::Clock => p.clock,
     }
 }
@@ -278,6 +281,7 @@ struct Layers {
     /// The tray icons and the arrow.
     tray: Layer,
     status: Option<Layer>,
+    lang: Option<Layer>,
     clock: Option<Layer>,
 }
 
@@ -295,6 +299,7 @@ pub struct Dock {
     preview: Rc<Preview>,
     watch: Watch,
     signs: RefCell<Signs>,
+    language: RefCell<Option<Language>>,
     tray: RefCell<Option<Rc<TrayParts>>>,
     items: RefCell<Rc<Items>>,
     tip: Rc<Tooltip>,
@@ -363,6 +368,7 @@ impl Dock {
             preview: Preview::new(ui)?,
             watch,
             signs: RefCell::default(),
+            language: RefCell::default(),
             tray: RefCell::default(),
             items: RefCell::default(),
             tip: Tooltip::new(ui)?,
@@ -504,6 +510,70 @@ impl Dock {
         }
     }
 
+    fn language_width(&self) -> f32 {
+        let (look, gfx) = (self.look(), self.window.ui().gfx());
+        let lang = self.language.borrow();
+        lang.as_ref().map_or(0.0, |l| l.width(&look.settings, gfx))
+    }
+
+    fn update_language(&self) -> Result<()> {
+        let old_width = self.language_width();
+        let new = Language::now(&self.look().settings);
+        if self.language.replace(new.clone()) == new {
+            return Ok(());
+        }
+        if self.language_width() == old_width {
+            self.draw_language()
+        } else {
+            self.build()
+        }
+    }
+
+    fn draw_language(&self) -> Result<()> {
+        let Some(l) = self.layers() else {
+            return Ok(());
+        };
+        let (Some(layer), Some(r)) = (&l.lang, l.places.lang) else {
+            return Ok(());
+        };
+        let (ui, r) = (self.window.ui(), Rect::new(0.0, 0.0, r.w, r.h));
+        let (colors, look) = (ui.palette(), self.look());
+        layer.draw(ui, |p| {
+            if self.hot.get() == Some(Part::Lang) {
+                p.fill(r, 4.0, colors.hover);
+            }
+            if let Some(lang) = &*self.language.borrow() {
+                lang.paint(p, &look.settings, r, &colors);
+            }
+        })
+    }
+
+    /// The keyboards to choose from; the window typed into keeps the focus.
+    fn language_menu(&self) -> Vec<MenuItem> {
+        use system::keyboard;
+        // SAFETY: a plain call.
+        let target = unsafe { GetForegroundWindow() };
+        let current = keyboard::current();
+        let mut items: Vec<MenuItem> = keyboard::all()
+            .into_iter()
+            .map(|l| {
+                let glyph = if l == current { '\u{E73E}' } else { ' ' };
+                let me = self.me.get().cloned();
+                MenuItem::new(glyph, format!("{}   {}", l.short(), l.name()), move || {
+                    l.switch(target);
+                    if let Some(d) = me.as_ref().and_then(Weak::upgrade) {
+                        let _ = d.update_language();
+                    }
+                })
+            })
+            .collect();
+        items.push(MenuItem::line());
+        items.push(MenuItem::new('\u{E774}', t("Language settings"), || {
+            programs::open("ms-settings:regionlanguage", "", false);
+        }));
+        items
+    }
+
     fn draw_status(&self) -> Result<()> {
         let Some(l) = self.layers() else {
             return Ok(());
@@ -576,6 +646,7 @@ impl Dock {
             items.pinned.len(),
             !items.hidden.is_empty(),
             self.signs.borrow().width(ui.gfx()),
+            self.language_width(),
         );
         let px = |points: f32| (points * scale).round() as i32;
         let (w, h) = (px(places.width), px(look.sizes.height()));
@@ -642,6 +713,7 @@ impl Dock {
         line.visual()?.SetOpacity(0.0)?;
         let tray = add(whole)?;
         let status = places.status.map(add).transpose()?;
+        let lang = places.lang.map(add).transpose()?;
         let clock = places.clock.map(add).transpose()?;
         *self.layers.borrow_mut() = Some(Rc::new(Layers {
             places,
@@ -653,12 +725,14 @@ impl Dock {
             line,
             tray,
             status,
+            lang,
             clock,
         }));
         self.point(None)?;
         self.draw_marks()?;
         self.draw_tray()?;
         self.draw_status()?;
+        self.draw_language()?;
         self.draw_clock()
     }
 
@@ -685,7 +759,14 @@ impl Dock {
         let p = &layers.places;
         let apps = (0..p.apps.len()).map(Part::App);
         let tray = (0..p.tray.len()).map(Part::Tray);
-        let single = [Part::Start, Part::Arrow, Part::Status, Part::Clock].into_iter();
+        let single = [
+            Part::Start,
+            Part::Arrow,
+            Part::Status,
+            Part::Lang,
+            Part::Clock,
+        ]
+        .into_iter();
         let mut parts = single.chain(apps).chain(tray);
         parts.find(|part| place_of(p, *part).is_some_and(|r| r.contains(x, y)))
     }
@@ -727,6 +808,7 @@ impl Dock {
         if changed {
             self.draw_tray()?;
             self.draw_status()?;
+            self.draw_language()?;
             self.draw_clock()?;
         }
         Ok(())
@@ -752,6 +834,12 @@ impl Dock {
             let mut at = self.above(0.0);
             at.x = (place.left + place.right) / 2;
             self.tip.show(&icon.title, at);
+        }
+        if new == Some(Part::Lang)
+            && let Some(r) = self.layers().and_then(|l| l.places.lang)
+            && let Some(lang) = &*self.language.borrow()
+        {
+            self.tip.show(&lang.name, self.above(r.x + r.w / 2.0));
         }
         if new == Some(Part::Status)
             && let Some(r) = self.layers().and_then(|l| l.places.status)
@@ -868,6 +956,9 @@ impl Dock {
                 programs::open("ms-actioncenter:controlcenter/&showFooter=true", "", false);
                 Ok(())
             }
+            Part::Lang => self
+                .menu
+                .open(self.language_menu(), self.above(r.x + r.w / 2.0)),
             Part::Start => self.search.toggle(self.above(r.x + r.w / 2.0)),
             Part::App(i) => {
                 let look = self.look();
@@ -1256,7 +1347,8 @@ impl Dock {
             Event::Wake => {
                 self.soon();
                 // the foreground changed, or a window moved
-                self.check_full_screen()
+                self.check_full_screen()?;
+                self.update_language()
             }
             // nothing moves under a pressed button, the click would be lost
             Event::Timer(SOON) if self.pressed.get().is_none() && self.drag.get().is_none() => {
@@ -1285,6 +1377,7 @@ impl Dock {
                 // some windows come and go without a word
                 self.soon();
                 self.check_full_screen()?;
+                self.update_language()?;
                 if !self.look().tick() {
                     return Ok(());
                 }
@@ -1294,7 +1387,13 @@ impl Dock {
                 let gfx = self.window.ui().gfx();
                 let width = self
                     .look()
-                    .places(gfx, tray, arrow, self.signs.borrow().width(gfx))
+                    .places(
+                        gfx,
+                        tray,
+                        arrow,
+                        self.signs.borrow().width(gfx),
+                        self.language_width(),
+                    )
                     .width;
                 if self.layers().is_some_and(|l| l.places.width == width) {
                     self.draw_clock()

@@ -197,6 +197,40 @@ impl Signs {
     }
 }
 
+/// The keyboard language: shown only with more than one.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Language {
+    pub short: String,
+    pub name: String,
+}
+
+impl Language {
+    pub fn now(s: &Settings) -> Option<Language> {
+        use system::keyboard;
+        if !s.show_input_language || keyboard::all().len() < 2 {
+            return None;
+        }
+        let l = keyboard::current();
+        Some(Language {
+            short: l.short(),
+            name: l.name(),
+        })
+    }
+
+    fn style(s: &Settings) -> Style {
+        let size = (s.status_icon_size as f32 - 3.0).max(11.0);
+        Style::new(Font::Semibold, size, Align::Middle)
+    }
+
+    pub fn width(&self, s: &Settings, gfx: &Gfx) -> f32 {
+        gfx.measure(&self.short, Language::style(s)).ceil() + 16.0
+    }
+
+    pub fn paint(&self, p: &Painter, s: &Settings, r: Rect, c: &Palette) {
+        p.text(&self.short, r, Language::style(s), c.text);
+    }
+}
+
 /// What the icons mean, in lines.
 pub fn explain(now: &Status) -> String {
     let n = &now.network;
