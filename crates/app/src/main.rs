@@ -134,7 +134,15 @@ fn start(o: Options) -> Result<ExitCode> {
         watchdog::start(before)?;
     }
     let taskbar = o.hide_taskbar.then(|| HiddenTaskbar::new(before));
+    // what game mode slowed down is written beside the test copy, else into the temporary folder: never among the
+    // files of the original
+    let game_file = match &save {
+        Some(folder) => folder.join("gamemode.txt"),
+        None => std::env::temp_dir().join("HeMiDockRs-gamemode.txt"),
+    };
     let dock = Dock::new(&ui, settings, pins, &folder, save, o.monitor, taskbar)?;
+    // busy background programs slowed down during full screen; they get their speed back at the end
+    let _game = shell::game_mode::GameMode::start(game_file);
     if o.tray {
         let pins = std::fs::read_to_string(folder.join("tray.json"));
         let pins = pins.ok().and_then(|t| config::tray::read(&t));
