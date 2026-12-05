@@ -2,10 +2,11 @@
 //! battery, the apps using the microphone, camera or location on top, and the settings of Windows at the bottom.
 
 mod bluetooth;
+mod list;
 mod wifi;
 
 use config::Settings;
-use logic::text::t;
+use logic::text::{t, t1};
 use shell::programs;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -35,6 +36,8 @@ const MEDIA_TITLE: Style = Style::new(Font::Semibold, 14.0, Align::Start);
 const MEDIA_SUB: Style = Style::new(Font::Text, 12.5, Align::Start);
 /// The brightness is set after the slider settles: the monitor is slow.
 const LIGHT_TIMER: usize = 1;
+/// Every second while the window is shown: the time left to a planned shutdown.
+const SECOND_TIMER: usize = 3;
 const FOOTER: f32 = 32.0;
 /// The head of a page: the arrow back and the title.
 const PAGE_HEAD: f32 = 36.0;
@@ -206,6 +209,8 @@ fn wifi_name(now: &Status) -> Option<String> {
 struct State {
     status: Status,
     awake: bool,
+    /// A planned shutdown.
+    shutdown_at: Option<std::time::SystemTime>,
     sticky: bool,
     filter: bool,
     /// The brightness of the displays, when it can be set.
@@ -319,7 +324,14 @@ fn tile(id: &str, st: &State, s: &Settings) -> Option<Tile> {
             ..simple('\u{E705}', "", t("Settings").into(), false)
         },
         "display" => simple('\u{E7F4}', "Monitors", t("Settings").into(), false),
-        "awake" => simple('\u{E7E8}', "Sleep and shutdown", on_off(st.awake), st.awake),
+        "awake" => {
+            let state = match st.shutdown_at {
+                Some(at) => t1("Shut down in {0}", list::left(at)),
+                None => on_off(st.awake),
+            };
+            let on = st.awake || st.shutdown_at.is_some();
+            simple('\u{E7E8}', "Sleep and shutdown", state, on)
+        }
         _ => return None,
     })
 }
@@ -344,6 +356,7 @@ enum Spot {
     MicVolume,
     Wifi(wifi::Spot),
     Bluetooth(bluetooth::Spot),
+    List(list::Spot),
     Microphone,
     SoundSettings,
     BatterySettings,
@@ -726,6 +739,8 @@ pub struct Control {
     bluetooth: RefCell<Option<bluetooth::Page>>,
     devices_came: Arc<Mutex<Option<SoundPage>>>,
     awake: Cell<bool>,
+    shutdown_at: Cell<Option<std::time::SystemTime>>,
+    list: RefCell<Option<list::Page>>,
     /// The last place of the mouse.
     mouse: Cell<(f32, f32)>,
 }
@@ -751,6 +766,8 @@ impl Control {
             bluetooth: RefCell::default(),
             devices_came: Arc::default(),
             awake: Cell::default(),
+            shutdown_at: Cell::default(),
+            list: RefCell::default(),
             mouse: Cell::default(),
         });
         *control.me.borrow_mut() = Rc::downgrade(&control);
@@ -767,6 +784,7 @@ impl Control {
         *self.state.borrow_mut() = State {
             status: self.watch.last(),
             awake: self.awake.get(),
+            shutdown_at: self.shutdown_at.get(),
             sticky: system::access::sticky_keys(),
             filter: system::access::filter_keys(),
             light,
@@ -877,6 +895,8 @@ impl Control {
         *self.page.borrow_mut() = None;
         *self.wifi.borrow_mut() = None;
         *self.bluetooth.borrow_mut() = None;
+        *self.list.borrow_mut() = None;
+        self.window.timer(SECOND_TIMER, 1000);
         self.read();
         self.read_light();
         self.read_media();
@@ -953,6 +973,9 @@ impl Control {
     }
 
     fn height(&self) -> f32 {
+        if let Some(page) = &*self.list.borrow() {
+            return page.height(self.window.ui().gfx());
+        }
         if let Some(page) = &*self.bluetooth.borrow() {
             return page.height(self.window.ui().gfx());
         }
@@ -1000,6 +1023,89 @@ impl Control {
         let radio = self.state.borrow().status.wifi_radio;
         *self.wifi.borrow_mut() = on.then(|| wifi::Page::new(self.window.waker(), radio));
         self.hot.set(None);
+        if let Err(err) = self.place() {
+            eprintln!("control center: {err}");
+        }
+    }
+
+    fn list_now(&self) -> list::Now {
+        list::Now {
+            awake: self.awake.get(),
+            shutdown_at: self.shutdown_at.get(),
+            topology: system::display::topology(),
+        }
+    }
+
+    fn show_list(&self, kind: Option<list::Kind>) {
+        let page = kind.map(|k| list::Page::new(k, self.list_now(), self.window.waker()));
+        *self.list.borrow_mut() = page;
+        self.hot.set(None);
+        if let Err(err) = self.place() {
+            eprintln!("control center: {err}");
+        }
+    }
+
+    fn list_click(&self, spot: list::Spot) {
+        match spot {
+            list::Spot::Back => return self.show_list(None),
+            list::Spot::Footer => {
+                let page = self
+                    .list
+                    .borrow()
+                    .as_ref()
+                    .and_then(list::Page::footer_page);
+                if let Some(page) = page {
+                    self.open(page);
+                }
+                return;
+            }
+            _ => {}
+        }
+        let ask = match self.list.borrow_mut().as_mut() {
+            Some(page) => page.click(spot),
+            None => return,
+        };
+        let act = match ask {
+            list::Ask::Nothing => return,
+            list::Ask::Again => return self.place().unwrap_or_default(),
+            list::Ask::Act(act) => act,
+        };
+        match act {
+            list::Act::Topology(top) => {
+                system::display::set_topology(top);
+                // the screens need a moment to switch
+                let waker = self.window.waker();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(2500));
+                    waker.wake();
+                });
+            }
+            list::Act::Awake(on) => {
+                self.awake.set(on);
+                system::power::keep_awake(on);
+            }
+            list::Act::ShutdownIn(minutes) => {
+                system::power::shutdown_in(u64::from(minutes) * 60);
+                let at = std::time::SystemTime::now()
+                    + std::time::Duration::from_secs(u64::from(minutes) * 60);
+                self.shutdown_at.set(Some(at));
+            }
+            list::Act::CancelShutdown => {
+                system::power::cancel_shutdown();
+                self.shutdown_at.set(None);
+            }
+            list::Act::Cast => {
+                self.close();
+                shell::keys::tap(&[VK_LWIN, VK_K]);
+                return;
+            }
+            list::Act::Custom => {}
+        }
+        self.read();
+        let now = self.list_now();
+        if let Some(page) = self.list.borrow_mut().as_mut() {
+            page.set_now(now);
+        }
         if let Err(err) = self.place() {
             eprintln!("control center: {err}");
         }
@@ -1262,6 +1368,17 @@ impl Control {
         };
         let ui = self.window.ui();
         let c = ui.palette();
+        if let Some(page) = &*self.list.borrow() {
+            let hot = match self.hot.get() {
+                Some(Spot::List(s)) => Some(s),
+                _ => None,
+            };
+            let dragged = match self.dragged.get() {
+                Some((Spot::List(_), v)) => Some(v),
+                _ => None,
+            };
+            return back.draw(ui, |p| page.paint(p, &c, hot, dragged));
+        }
         if let Some(page) = &*self.bluetooth.borrow() {
             let hot = match self.hot.get() {
                 Some(Spot::Bluetooth(s)) => Some(s),
@@ -1326,6 +1443,21 @@ impl Control {
         let h = page.height(gfx);
         let hot = Some(wifi::Spot::Row(1));
         gfx.off_screen(WIDTH, h, 1.5, back, |p| page.paint(p, c, hot))
+    }
+
+    /// A picture of a list page with a sample state.
+    #[cfg(test)]
+    pub fn list_picture(&self, awake: bool, c: &Palette, back: Color) -> Result<Pixels> {
+        let kind = if awake {
+            list::Kind::Awake
+        } else {
+            list::Kind::Monitors
+        };
+        let page = list::Page::sample(kind, self.window.waker());
+        let gfx = self.window.ui().gfx();
+        let h = page.height(gfx);
+        let hot = Some(list::Spot::Row(2));
+        gfx.off_screen(WIDTH, h, 1.5, back, |p| page.paint(p, c, hot, None))
     }
 
     /// A picture of the page of Bluetooth with sample devices.
@@ -1631,6 +1763,9 @@ impl Control {
     }
 
     fn under(&self, x: f32, y: f32) -> Option<Spot> {
+        if let Some(page) = &*self.list.borrow() {
+            return page.under(self.window.ui().gfx(), x, y).map(Spot::List);
+        }
         if let Some(page) = &*self.bluetooth.borrow() {
             return page
                 .under(self.window.ui().gfx(), x, y)
@@ -1694,6 +1829,7 @@ impl Control {
     }
 
     fn close(&self) {
+        self.window.stop_timer(SECOND_TIMER);
         self.window.release_capture();
         self.dragged.set(None);
         self.window.hide();
@@ -1720,6 +1856,7 @@ impl Control {
             Spot::Wifi(spot) => self.wifi_click(spot),
             Spot::Arrow("bt") if now.bluetooth_radio.is_some() => self.show_bluetooth(true),
             Spot::Bluetooth(spot) => self.bluetooth_click(spot),
+            Spot::List(spot) => self.list_click(spot),
             Spot::Arrow(id) => {
                 let s = self.settings.borrow().clone();
                 if let Some(page) = tile(id, &st, &s).and_then(|t| t.arrow) {
@@ -1803,26 +1940,14 @@ impl Control {
                 self.watch.read();
             }
             "night" => self.open("ms-settings:nightlight"),
-            // Win+K: only Windows can connect a wireless display
-            "cast" => {
-                self.close();
-                shell::keys::tap(&[VK_LWIN, VK_K]);
-            }
+            "cast" => return self.show_list(Some(list::Kind::Cast)),
             "access" => self.open("ms-settings:easeofaccess"),
             "keyboard" => self.open("osk.exe"),
             "sticky" => system::access::set_sticky_keys(!st.sticky),
             "filter" => system::access::set_filter_keys(!st.filter),
             "vpn" => self.open("ms-settings:network-vpn"),
-            // Win+P: PC screen only, duplicate, extend, second screen only
-            "display" => {
-                self.close();
-                shell::keys::tap(&[VK_LWIN, VK_P]);
-            }
-            "awake" => {
-                let on = !self.awake.get();
-                self.awake.set(on);
-                system::power::keep_awake(on);
-            }
+            "display" => return self.show_list(Some(list::Kind::Monitors)),
+            "awake" => return self.show_list(Some(list::Kind::Awake)),
             _ => {}
         }
         self.read();
@@ -1830,6 +1955,18 @@ impl Control {
 
     /// The level under `x` of the slider being dragged.
     fn slide(&self, spot: Spot, x: f32) {
+        if let Spot::List(_) = spot {
+            let gfx = self.window.ui().gfx();
+            let level = self
+                .list
+                .borrow_mut()
+                .as_mut()
+                .and_then(|p| p.slide(gfx, x));
+            if let Some(level) = level {
+                self.dragged.set(Some((spot, level)));
+            }
+            return;
+        }
         let page = self.page.borrow().clone();
         let slider = match (&page, spot) {
             (Some(page), Spot::AppVolume(n)) => page_frame(page).apps.get(n).map(|a| a.slider),
@@ -1890,6 +2027,9 @@ fn paint_slider(p: &Painter, r: Rect, level: f32, c: &Palette) {
 impl Handler for Control {
     fn event(&self, e: Event) {
         match e {
+            Event::Key(VK_ESCAPE, _) if self.list.borrow().is_some() => {
+                return self.show_list(None);
+            }
             Event::Key(VK_ESCAPE, _) if self.bluetooth.borrow().is_some() => {
                 return self.show_bluetooth(false);
             }
@@ -1942,7 +2082,11 @@ impl Handler for Control {
                 let sliders = |s: &Spot| {
                     matches!(
                         s,
-                        Spot::Slider | Spot::Light | Spot::AppVolume(_) | Spot::MicVolume
+                        Spot::Slider
+                            | Spot::Light
+                            | Spot::AppVolume(_)
+                            | Spot::MicVolume
+                            | Spot::List(list::Spot::Slider)
                     )
                 };
                 let Some(spot) = spot.filter(sliders) else {
@@ -1978,6 +2122,12 @@ impl Handler for Control {
                 return;
             }
             Event::Timer(LIGHT_TIMER) => self.set_light(),
+            Event::Timer(SECOND_TIMER) => {
+                if self.shutdown_at.get().is_none() {
+                    return;
+                }
+                self.read();
+            }
             Event::Wake => {
                 let light = self.take_light();
                 let media = self.take_media();
@@ -1988,12 +2138,22 @@ impl Handler for Control {
                     .borrow_mut()
                     .as_mut()
                     .is_some_and(wifi::Page::take);
+                let listed = self
+                    .list
+                    .borrow_mut()
+                    .as_mut()
+                    .is_some_and(list::Page::take);
+                let now = self.list_now();
+                if let Some(page) = self.list.borrow_mut().as_mut() {
+                    page.set_now(now);
+                }
                 let bt = self
                     .bluetooth
                     .borrow_mut()
                     .as_mut()
                     .is_some_and(bluetooth::Page::take);
-                if (light || media || power || devices || wifi || bt) && self.window.visible() {
+                let any = light || media || power || devices || wifi || bt || listed;
+                if (any || self.list.borrow().is_some()) && self.window.visible() {
                     let _ = self.place();
                 }
                 return;

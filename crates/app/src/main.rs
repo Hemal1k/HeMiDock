@@ -294,6 +294,10 @@ mod tests {
             wifi.save_png(&folder.join(format!("control-wifi-{name}.png")))?;
             let bt = control.bluetooth_picture(&colors, back)?;
             bt.save_png(&folder.join(format!("control-bluetooth-{name}.png")))?;
+            let monitors = control.list_picture(false, &colors, back)?;
+            monitors.save_png(&folder.join(format!("control-monitors-{name}.png")))?;
+            let awake = control.list_picture(true, &colors, back)?;
+            awake.save_png(&folder.join(format!("control-awake-{name}.png")))?;
             let calendar = calendar::Calendar::new(ui, &config::test_folder(), None)?;
             let today = logic::date::Date::new(2026, 12, 5).days();
             let mut view = calendar::View::new(today, 0);

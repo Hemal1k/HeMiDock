@@ -4,6 +4,7 @@ pub mod access;
 pub mod account;
 pub mod bluetooth;
 pub mod brightness;
+pub mod display;
 pub mod keyboard;
 pub mod locale;
 pub mod media;

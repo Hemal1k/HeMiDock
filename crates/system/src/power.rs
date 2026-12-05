@@ -103,6 +103,28 @@ pub fn sleep() {
     });
 }
 
+/// Runs `shutdown.exe` of Windows without a window of its own.
+fn shutdown_exe(args: &[&str]) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let run = std::process::Command::new("shutdown.exe")
+        .args(args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+    if let Err(err) = run {
+        eprintln!("shutdown.exe: {err}");
+    }
+}
+
+/// Windows shuts the PC down after this many seconds (it warns before).
+pub fn shutdown_in(seconds: u64) {
+    shutdown_exe(&["/s", "/t", &seconds.to_string()]);
+}
+
+pub fn cancel_shutdown() {
+    shutdown_exe(&["/a"]);
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

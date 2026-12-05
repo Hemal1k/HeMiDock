@@ -447,6 +447,21 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// A straight line between two points.
+    pub fn line(&self, from: (f32, f32), to: (f32, f32), width: f32, c: Color) {
+        if let Some(b) = self.brush(c) {
+            let (a, z) = (
+                Vector2 {
+                    X: from.0,
+                    Y: from.1,
+                },
+                Vector2 { X: to.0, Y: to.1 },
+            );
+            // SAFETY: a COM call on live objects.
+            unsafe { self.ctx.DrawLine(a, z, &b, width, None) };
+        }
+    }
+
     /// One line, cut with "…" when it does not fit.
     pub fn text(&self, text: &str, r: Rect, style: Style, c: Color) {
         let Ok(l) = self.gfx.layout(text, style, r.w.max(0.0), r.h) else {

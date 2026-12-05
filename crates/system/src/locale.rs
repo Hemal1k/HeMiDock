@@ -17,12 +17,9 @@ pub fn number_signs() -> (String, String) {
     (decimal, group)
 }
 
-/// A time as Windows writes it shortly: "5. 12. 2026 14:05".
-pub fn short_date_time(at: std::time::SystemTime) -> String {
+/// The local time of a moment.
+fn local(at: std::time::SystemTime) -> Option<windows::Win32::Foundation::SYSTEMTIME> {
     use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
-    use windows::Win32::Globalization::{
-        DATE_SHORTDATE, GetDateFormatEx, GetTimeFormatEx, TIME_NOSECONDS,
-    };
     use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
     let since = at.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
     let ticks = since.as_nanos() as u64 / 100 + 116_444_736_000_000_000;
@@ -31,32 +28,54 @@ pub fn short_date_time(at: std::time::SystemTime) -> String {
         dwHighDateTime: (ticks >> 32) as u32,
     };
     let (mut utc, mut local) = (SYSTEMTIME::default(), SYSTEMTIME::default());
-    let (mut date, mut time) = ([0u16; 64], [0u16; 64]);
-    // SAFETY: local structs and buffers with their lengths.
+    // SAFETY: local structs.
     unsafe {
-        if FileTimeToSystemTime(&file, &mut utc).is_err()
-            || SystemTimeToTzSpecificLocalTime(None, &utc, &mut local).is_err()
-        {
-            return String::new();
-        }
-        let d = GetDateFormatEx(
+        FileTimeToSystemTime(&file, &mut utc).ok()?;
+        SystemTimeToTzSpecificLocalTime(None, &utc, &mut local).ok()?;
+    }
+    Some(local)
+}
+
+/// The hour and minute as Windows writes them: "14:05".
+pub fn short_time(at: std::time::SystemTime) -> String {
+    use windows::Win32::Globalization::{GetTimeFormatEx, TIME_NOSECONDS};
+    let Some(local) = local(at) else {
+        return String::new();
+    };
+    let mut time = [0u16; 64];
+    // SAFETY: a local struct and a buffer with its length.
+    let n = unsafe {
+        GetTimeFormatEx(
+            PCWSTR::null(),
+            TIME_NOSECONDS,
+            Some(&local),
+            PCWSTR::null(),
+            Some(&mut time),
+        )
+    };
+    String::from_utf16_lossy(&time[..(n - 1).max(0) as usize])
+}
+
+/// A time as Windows writes it shortly: "5. 12. 2026 14:05".
+pub fn short_date_time(at: std::time::SystemTime) -> String {
+    use windows::Win32::Globalization::{DATE_SHORTDATE, GetDateFormatEx};
+    let Some(local) = local(at) else {
+        return String::new();
+    };
+    let mut date = [0u16; 64];
+    // SAFETY: a local struct and a buffer with its length.
+    let n = unsafe {
+        GetDateFormatEx(
             PCWSTR::null(),
             DATE_SHORTDATE,
             Some(&local),
             PCWSTR::null(),
             Some(&mut date),
             PCWSTR::null(),
-        );
-        let t = GetTimeFormatEx(
-            PCWSTR::null(),
-            TIME_NOSECONDS,
-            Some(&local),
-            PCWSTR::null(),
-            Some(&mut time),
-        );
-        let part = |b: &[u16], n: i32| String::from_utf16_lossy(&b[..(n - 1).max(0) as usize]);
-        format!("{} {}", part(&date, d), part(&time, t))
-    }
+        )
+    };
+    let date = String::from_utf16_lossy(&date[..(n - 1).max(0) as usize]);
+    format!("{date} {}", short_time(at))
 }
 
 #[cfg(test)]
