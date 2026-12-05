@@ -5,6 +5,7 @@ pub mod account;
 pub mod brightness;
 pub mod keyboard;
 pub mod locale;
+pub mod media;
 mod network;
 pub mod notifications;
 pub mod power;

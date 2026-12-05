@@ -285,6 +285,37 @@ impl Pixels {
         }
     }
 
+    /// A picture from the bytes of an image file (PNG, JPEG, …).
+    pub fn decode(bytes: &[u8]) -> Result<Pixels> {
+        // SAFETY: COM calls on live objects; the buffer has the size of the picture.
+        unsafe {
+            let wic: IWICImagingFactory =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+            let stream = wic.CreateStream()?;
+            stream.InitializeFromMemory(bytes)?;
+            let decoder = wic.CreateDecoderFromStream(
+                &stream,
+                std::ptr::null(),
+                WICDecodeMetadataCacheOnDemand,
+            )?;
+            let frame = decoder.GetFrame(0)?;
+            let converter = wic.CreateFormatConverter()?;
+            converter.Initialize(
+                &frame,
+                &GUID_WICPixelFormat32bppPBGRA,
+                WICBitmapDitherTypeNone,
+                None,
+                0.0,
+                WICBitmapPaletteTypeCustom,
+            )?;
+            let (mut w, mut h) = (0, 0);
+            converter.GetSize(&mut w, &mut h)?;
+            let mut data = vec![0u8; (w * h * 4) as usize];
+            converter.CopyPixels(std::ptr::null(), w * 4, &mut data)?;
+            Ok(Pixels { w, h, data })
+        }
+    }
+
     pub fn save_png(&self, file: &std::path::Path) -> Result<()> {
         // SAFETY: COM calls on live objects; the stride and the length match the pixels.
         unsafe {

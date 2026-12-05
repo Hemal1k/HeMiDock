@@ -24,6 +24,9 @@ const PRIVACY_ROW: f32 = 20.0;
 const SOUND: f32 = 104.0;
 const BATTERY: f32 = 84.0;
 const LIGHT: f32 = 78.0;
+const MEDIA: f32 = 122.0;
+const MEDIA_TITLE: Style = Style::new(Font::Semibold, 14.0, Align::Start);
+const MEDIA_SUB: Style = Style::new(Font::Text, 12.5, Align::Start);
 /// The brightness is set after the slider settles: the monitor is slow.
 const LIGHT_TIMER: usize = 1;
 const FOOTER: f32 = 32.0;
@@ -196,6 +199,47 @@ struct State {
     filter: bool,
     /// The brightness of the displays, when it can be set.
     light: Option<u8>,
+    /// What plays, with its picture and the name and icon of its app.
+    media: Option<Playing>,
+}
+
+#[derive(Clone)]
+struct Playing {
+    media: system::media::Media,
+    picture: Option<Rc<Pixels>>,
+    /// The name of the app that plays.
+    app: String,
+    /// Its icon big (without a picture of what plays) and small.
+    icons: (Option<Rc<Pixels>>, Option<Rc<Pixels>>),
+}
+
+/// The app behind a media session by the id Windows gives it: a program ("Spotify.exe") or an app id.
+fn media_app(id: &str) -> (String, Option<String>) {
+    if id.to_lowercase().ends_with(".exe") {
+        let stem = id[..id.len() - 4].to_string();
+        let program = shell::programs::running_program(id);
+        let name = program.as_deref().and_then(programs::name).unwrap_or(stem);
+        return (name, program);
+    }
+    let key = format!(r"shell:AppsFolder\{id}");
+    match programs::name(&key) {
+        Some(name) => (name, Some(key)),
+        None => {
+            let name = match id {
+                "MSEdge" => "Microsoft Edge".to_string(),
+                "Chrome" => "Google Chrome".to_string(),
+                _ => id
+                    .split('!')
+                    .next()
+                    .unwrap_or(id)
+                    .split('_')
+                    .next()
+                    .unwrap_or(id)
+                    .to_string(),
+            };
+            (name, None)
+        }
+    }
 }
 
 fn tile(id: &str, st: &State, s: &Settings) -> Option<Tile> {
@@ -276,6 +320,7 @@ enum Spot {
     Mute,
     Slider,
     Light,
+    Media(system::media::Command),
     Device,
     Microphone,
     SoundSettings,
@@ -290,6 +335,7 @@ struct Frame {
     tiles: Vec<(&'static str, Tile, Rect)>,
     sound: Option<Rect>,
     light: Option<Rect>,
+    media: Option<Rect>,
     battery: Option<Rect>,
     settings: Rect,
 }
@@ -333,6 +379,35 @@ fn light_parts(card: Rect) -> (Rect, Rect, Rect) {
     )
 }
 
+/// The picture, the texts, the icon of the app and the three buttons of the media card.
+struct MediaParts {
+    picture: Rect,
+    text: Rect,
+    app: Rect,
+    buttons: [(system::media::Command, Rect); 3],
+}
+
+fn media_parts(card: Rect) -> MediaParts {
+    use system::media::Command;
+    let inner = Rect::new(card.x + 12.0, card.y + 12.0, card.w - 24.0, card.h - 20.0);
+    let picture = Rect::new(inner.x, inner.y, 52.0, 52.0);
+    let text = Rect::new(picture.x + 64.0, inner.y, inner.w - 64.0 - 24.0, 52.0);
+    let app = Rect::new(inner.x + inner.w - 18.0, inner.y + 2.0, 16.0, 16.0);
+    let row = inner.y + 52.0 + 8.0;
+    let third = inner.w / 3.0;
+    let button = |i: f32| Rect::new(inner.x + third * i + (third - 40.0) / 2.0, row, 40.0, 34.0);
+    MediaParts {
+        picture,
+        text,
+        app,
+        buttons: [
+            (Command::Previous, button(0.0)),
+            (Command::PlayPause, button(1.0)),
+            (Command::Next, button(2.0)),
+        ],
+    }
+}
+
 fn battery_settings(card: Rect) -> Rect {
     Rect::new(card.x + card.w - 12.0 - 24.0, card.y + 6.0, 24.0, 24.0)
 }
@@ -371,6 +446,7 @@ fn frame(s: &Settings, st: &State) -> Frame {
         .filter_map(|id| tile(id, st, s).map(|tile| (id, tile)))
         .collect();
     let (mut tiles, mut sound, mut light, mut battery) = (vec![], None, None, None);
+    let mut media = None;
     for section in sections {
         match section {
             "tiles" if !all.is_empty() => {
@@ -394,7 +470,8 @@ fn frame(s: &Settings, st: &State) -> Frame {
             "brightness" if st.light.is_some() && !on_bar(s, "brightness") => {
                 light = Some(next(LIGHT))
             }
-            // media and the power mode come later
+            "media" if st.media.is_some() => media = Some(next(MEDIA)),
+            // the power mode comes later
             _ => {}
         }
     }
@@ -405,6 +482,7 @@ fn frame(s: &Settings, st: &State) -> Frame {
         tiles,
         sound,
         light,
+        media,
         battery,
         settings,
     }
@@ -436,6 +514,7 @@ pub struct Control {
     light_came: Arc<Mutex<Option<Option<u8>>>>,
     /// The brightness to set when the slider settles.
     light_wish: Cell<Option<u8>>,
+    media_came: Arc<Mutex<Option<Option<system::media::Media>>>>,
     awake: Cell<bool>,
     /// The last place of the mouse.
     mouse: Cell<(f32, f32)>,
@@ -455,6 +534,7 @@ impl Control {
             dragged: Cell::default(),
             light_came: Arc::default(),
             light_wish: Cell::default(),
+            media_came: Arc::default(),
             awake: Cell::default(),
             mouse: Cell::default(),
         });
@@ -465,14 +545,61 @@ impl Control {
     }
 
     fn read(&self) {
-        let light = self.state.borrow().light;
+        let (light, media) = {
+            let st = self.state.borrow();
+            (st.light, st.media.clone())
+        };
         *self.state.borrow_mut() = State {
             status: self.watch.last(),
             awake: self.awake.get(),
             sticky: system::access::sticky_keys(),
             filter: system::access::filter_keys(),
             light,
+            media,
         };
+    }
+
+    /// What plays, slow to ask: the card comes when it is known.
+    fn read_media(&self) {
+        let (into, waker) = (self.media_came.clone(), self.window.waker());
+        std::thread::spawn(move || {
+            let media = system::media::now();
+            *into.lock().unwrap_or_else(PoisonError::into_inner) = Some(media);
+            waker.wake();
+        });
+    }
+
+    fn take_media(&self) -> bool {
+        let came = self
+            .media_came
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let Some(media) = came else { return false };
+        let scale = self.window.scale();
+        let icon = |key: &Option<String>, size: f32| {
+            let px = (size * scale).round() as u32;
+            key.as_deref()
+                .and_then(|k| shell_icon(k, px).ok())
+                .map(Rc::new)
+        };
+        let playing = media.map(|media| {
+            let (app, key) = media_app(&media.app);
+            Playing {
+                picture: media
+                    .picture
+                    .as_deref()
+                    .and_then(|b| Pixels::decode(b).ok())
+                    .map(Rc::new),
+                icons: (icon(&key, 32.0), icon(&key, 16.0)),
+                app,
+                media,
+            }
+        });
+        let mut st = self.state.borrow_mut();
+        let changed = st.media.as_ref().map(|p| &p.media) != playing.as_ref().map(|p| &p.media);
+        st.media = playing;
+        changed
     }
 
     /// The brightness, slow to read: the window comes at once, the card when it is known.
@@ -510,6 +637,7 @@ impl Control {
         self.dragged.set(None);
         self.read();
         self.read_light();
+        self.read_media();
         self.place()?;
         let ui = self.window.ui();
         let scale = self.window.scale();
@@ -591,6 +719,18 @@ impl Control {
         *self.state.borrow_mut() = State {
             status,
             light: Some(70),
+            media: Some(Playing {
+                media: system::media::Media {
+                    title: "Bohemian Rhapsody".into(),
+                    artist: "Queen".into(),
+                    app: "Spotify.exe".into(),
+                    playing: true,
+                    picture: None,
+                },
+                picture: None,
+                app: "Spotify".into(),
+                icons: (None, None),
+            }),
             ..State::default()
         };
         self.hot.set(Some(Spot::Tile("net")));
@@ -726,6 +866,51 @@ impl Control {
                 c.text,
             );
         }
+        if let (Some(r), Some(playing)) = (f.media, &self.state.borrow().media) {
+            card(r);
+            let m = media_parts(r);
+            match &playing.picture {
+                Some(picture) => p.picture_round(picture, m.picture, 6.0),
+                None => {
+                    p.fill(m.picture, 6.0, c.control);
+                    match &playing.icons.0 {
+                        Some(icon) => p.picture(icon, m.picture.inset(10.0)),
+                        None => p.glyph('\u{E8D6}', m.picture, 22.0, c.text2),
+                    }
+                }
+            }
+            let sub = if playing.media.artist.is_empty() {
+                &playing.app
+            } else {
+                &playing.media.artist
+            };
+            let mid = m.text.y + m.text.h / 2.0;
+            p.text(
+                &playing.media.title,
+                Rect::new(m.text.x, mid - 20.0, m.text.w, 20.0),
+                MEDIA_TITLE,
+                c.text,
+            );
+            p.text(
+                sub,
+                Rect::new(m.text.x, mid + 1.0, m.text.w, 18.0),
+                MEDIA_SUB,
+                c.text2,
+            );
+            if let Some(icon) = &playing.icons.1 {
+                p.picture(icon, m.app);
+            }
+            for (command, b) in m.buttons {
+                lit(Spot::Media(command), b);
+                let glyph = match command {
+                    system::media::Command::Previous => '\u{E892}',
+                    system::media::Command::Next => '\u{E893}',
+                    _ if playing.media.playing => '\u{E769}',
+                    _ => '\u{E768}',
+                };
+                p.glyph(glyph, b, 16.0, c.text);
+            }
+        }
         if let (Some(r), Some(b)) = (f.battery, now.battery) {
             card(r);
             p.text(
@@ -806,6 +991,12 @@ impl Control {
                 return Some(Spot::Microphone);
             }
         }
+        if let Some(r) = f.media {
+            let at = media_parts(r).buttons.into_iter().find(|(_, b)| inside(b));
+            if let Some((command, _)) = at {
+                return Some(Spot::Media(command));
+            }
+        }
         if f.light.is_some_and(|r| inside(&light_parts(r).1)) {
             return Some(Spot::Light);
         }
@@ -850,6 +1041,17 @@ impl Control {
             Spot::Microphone => self.watch.toggle_microphone(),
             Spot::BatterySettings => self.open("ms-settings:powersleep"),
             Spot::Settings => self.open("ms-settings:"),
+            Spot::Media(command) => {
+                // Windows tells the new state a moment later
+                let (into, waker) = (self.media_came.clone(), self.window.waker());
+                std::thread::spawn(move || {
+                    system::media::command(command);
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    *into.lock().unwrap_or_else(PoisonError::into_inner) =
+                        Some(system::media::now());
+                    waker.wake();
+                });
+            }
             Spot::Slider | Spot::Light => {}
         }
     }
@@ -988,7 +1190,9 @@ impl Handler for Control {
             }
             Event::Timer(LIGHT_TIMER) => self.set_light(),
             Event::Wake => {
-                if self.take_light() && self.window.visible() {
+                let light = self.take_light();
+                let media = self.take_media();
+                if (light || media) && self.window.visible() {
                     let _ = self.place();
                 }
                 return;

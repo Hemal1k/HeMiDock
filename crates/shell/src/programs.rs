@@ -75,6 +75,20 @@ pub fn runs(file: &str) -> bool {
     find(fits).is_some()
 }
 
+/// The program file of a running process with this file name ("Spotify.exe").
+pub fn running_program(name: &str) -> Option<String> {
+    let name = name.to_lowercase();
+    find(|e| {
+        let end = e.szExeFile.iter().position(|&c| c == 0);
+        let exe = String::from_utf16_lossy(&e.szExeFile[..end.unwrap_or(0)]);
+        if exe.to_lowercase() == name {
+            program(e.th32ProcessID)
+        } else {
+            None
+        }
+    })
+}
+
 /// The first process that gives an answer.
 fn find<T>(answer: impl Fn(&PROCESSENTRY32W) -> Option<T>) -> Option<T> {
     let mut e = PROCESSENTRY32W {
