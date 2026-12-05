@@ -8,4 +8,5 @@ pub mod search;
 pub mod sound;
 pub mod sun;
 pub mod text;
+pub mod zone_edit;
 pub mod zones;

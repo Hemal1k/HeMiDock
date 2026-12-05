@@ -25,6 +25,8 @@ pub struct Facts {
     pub rules: Vec<String>,
     /// The names of the saved workspaces.
     pub spaces: Vec<String>,
+    /// The names of the own zone layouts ("Custom" for one without a name), after the ready-made ones.
+    pub zone_names: Vec<String>,
 }
 
 pub type When = fn(&Settings, &Facts) -> bool;
@@ -70,6 +72,8 @@ pub enum Row {
     Rule(usize),
     /// "Save…": the open apps as a new workspace.
     NewSpace,
+    /// New, Edit and Remove of the own zone layouts.
+    OwnZones,
     /// The workspace of `Facts::spaces` at this place: Load, Save, Remove.
     Space(usize),
 }
@@ -523,9 +527,16 @@ fn windows(r: &mut Rows, f: &Facts) {
         &["Shift", "Ctrl", "Alt"],
     )
     .when(on);
-    r.choice("Zone layout", "ZoneLayoutChoice", &logic::zones::NAMES)
-        .when(on);
-    r.later("Custom zone layouts").when(on);
+    let mut layouts = options(&logic::zones::NAMES);
+    layouts.extend(f.zone_names.iter().cloned());
+    r.add(
+        "Zone layout",
+        None,
+        Row::Choice("ZoneLayoutChoice", layouts),
+    )
+    .when(on);
+    let note = Some("Edit and Remove change the layout chosen above");
+    r.add("Custom zone layouts", note, Row::OwnZones).when(on);
     r.header("List of workspaces");
     r.add("Save the open apps and their places", None, Row::NewSpace);
     for n in 0..f.spaces.len() {
@@ -968,10 +979,7 @@ pub fn value(s: &Settings, key: &str, windows_light: bool) -> f64 {
             (false, true) => 2.0,
             _ => 0.0,
         },
-        "ZoneLayoutChoice" => match s.zone_layout {
-            5 => 4.0,
-            n => f64::from(n),
-        },
+        "ZoneLayoutChoice" => logic::zones::choice_of(s.zone_layout) as f64,
         "NoOutline" => f64::from(u8::from(!s.dock_outline)),
         "Transparency" => 100.0 - s.background_opacity,
         "SysIconsPlace" => f64::from(u8::from(s.sys_icons_on_bar)),
@@ -1017,9 +1025,8 @@ pub fn set_value(s: &mut Settings, key: &str, v: f64) -> Also {
             s.low_graphics_on = n == 1;
             s.low_graphics_on_battery = n == 2;
         }
-        // the ready-made layouts only: the own ones (10 and more) come with their editor
         "ZoneLayoutChoice" => {
-            s.set("ZoneLayout", &number(if n == 4 { 5 } else { n }));
+            s.set("ZoneLayout", &number(logic::zones::layout_of(n as usize)));
         }
         "NoOutline" => s.dock_outline = v == 0.0,
         "Transparency" => {

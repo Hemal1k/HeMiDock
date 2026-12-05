@@ -24,7 +24,7 @@ pub use theme::{Color, Palette};
 pub use thumbnail::Thumbnail;
 pub use tooltip::Tooltip;
 pub use window::{
-    Button, Event, Handler, Mods, Ui, Waker, Window, WindowKind, ask_window, close_window,
+    Button, Cursor, Event, Handler, Mods, Ui, Waker, Window, WindowKind, ask_window, close_window,
     key_name, monitor_bounds, monitor_points, monitor_sizes, monitor_work_area, quit, quit_after,
     run,
 };

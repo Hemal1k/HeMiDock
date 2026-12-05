@@ -148,6 +148,7 @@ pub struct SettingsWindow {
     apps_source: RefCell<Option<AppsSource>>,
     spaces_source: RefCell<Option<SpacesSource>>,
     on_space: RefCell<Option<OnSpace>>,
+    zone_editor: Rc<crate::zone_editor::ZoneEditor>,
     /// The folder of the settings, for the own picture of Start.
     folder: RefCell<Option<std::path::PathBuf>>,
     /// The preview of the own picture of Start, with its file.
@@ -186,6 +187,7 @@ impl SettingsWindow {
             apps_source: RefCell::default(),
             spaces_source: RefCell::default(),
             on_space: RefCell::default(),
+            zone_editor: crate::zone_editor::ZoneEditor::new(ui)?,
             on_file: RefCell::default(),
             folder: RefCell::default(),
             preview: RefCell::default(),
@@ -290,6 +292,70 @@ impl SettingsWindow {
         self.rebuild();
     }
 
+    /// New (0), Edit (1) or Remove (2) of an own zone layout; the last two change the layout chosen now.
+    fn own_zones(&self, k: usize) -> Result<()> {
+        use logic::zones::{NAMES, choice_of, own_layouts};
+        let (custom, layout) = {
+            let s = self.settings.borrow();
+            (s.zone_custom.clone(), s.zone_layout)
+        };
+        let layouts = own_layouts(&custom);
+        let own = choice_of(layout)
+            .checked_sub(NAMES.len())
+            .filter(|&n| n < layouts.len());
+        let me = self.me.borrow().clone();
+        let save = move |index: Option<usize>, fallback: String| {
+            move |name: String, zones: String| {
+                let Some(w) = me.upgrade() else {
+                    return;
+                };
+                let name = if name.is_empty() { fallback } else { name };
+                let custom = w.settings.borrow().zone_custom.clone();
+                let (custom, layout) = logic::zone_edit::put(&custom, index, &name, &zones);
+                w.change(|s| {
+                    s.set("ZoneCustom", &serde_json::Value::from(custom.clone()));
+                    s.set("ZoneLayout", &serde_json::Value::from(layout));
+                });
+                w.read_facts();
+                w.rebuild();
+            }
+        };
+        match (k, own) {
+            (0, _) => {
+                let name = logic::text::t1("My layout {0}", layouts.len() + 1);
+                let answer = save(None, name.clone());
+                self.zone_editor
+                    .ask(t("New zone layout"), &name, "", answer)?;
+            }
+            (1, Some(n)) => {
+                let (name, zones) = &layouts[n];
+                let name = if name.is_empty() {
+                    t("Custom").to_string()
+                } else {
+                    name.clone()
+                };
+                let answer = save(Some(n), name.clone());
+                self.zone_editor
+                    .ask(t("Edit zone layout"), &name, zones, answer)?;
+            }
+            (_, Some(n)) => {
+                let name = zone_names(&custom).swap_remove(n);
+                let question = logic::text::t1("Remove the layout {0}?", name);
+                if crate::dialogs::confirm(self.window.hwnd(), t("Remove the layout"), &question) {
+                    let (custom, layout) = logic::zone_edit::remove(&custom, layout, n);
+                    self.change(|s| {
+                        s.set("ZoneCustom", &serde_json::Value::from(custom.clone()));
+                        s.set("ZoneLayout", &serde_json::Value::from(layout));
+                    });
+                    self.read_facts();
+                    self.rebuild();
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     pub fn set_apps_source(&self, source: impl Fn() -> Vec<String> + 'static) {
         *self.apps_source.borrow_mut() = Some(Box::new(source));
     }
@@ -305,6 +371,7 @@ impl SettingsWindow {
         if let Some(source) = &*self.spaces_source.borrow() {
             f.spaces = source();
         }
+        f.zone_names = zone_names(&self.settings.borrow().zone_custom);
         *self.facts.borrow_mut() = f;
     }
 
@@ -911,15 +978,19 @@ impl SettingsWindow {
                 let middle = Style::new(Font::Text, 14.0, Align::Middle);
                 p.text(t("Save"), r, middle, c.text);
             }
-            Row::Space(_) => {
+            Row::Space(_) | Row::OwnZones => {
                 let middle = Style::new(Font::Text, 14.0, Align::Middle);
-                for (k, (b, name)) in space_parts(p.gfx, r)
+                let names = buttons_of(&item.row);
+                // Edit and Remove only for an own layout
+                let own = logic::zones::choice_of(s.zone_layout) >= logic::zones::NAMES.len();
+                for (k, (b, name)) in space_parts(p.gfx, r, names)
                     .into_iter()
-                    .zip(SPACE_BUTTONS)
+                    .zip(names)
                     .enumerate()
                 {
-                    button(b, hot == Some(Spot::Button(i, k)));
-                    p.text(t(name), b, middle, c.text);
+                    let off = item.row == Row::OwnZones && k > 0 && !own;
+                    button(b, !off && hot == Some(Spot::Button(i, k)));
+                    p.text(t(name), b, middle, if off { c.text3 } else { c.text });
                 }
             }
             Row::Rule(n) => {
@@ -1116,8 +1187,9 @@ impl SettingsWindow {
                         return Some(Spot::Row(i));
                     }
                 }
-                Row::Space(_) => {
-                    let parts = space_parts(self.window.ui().gfx(), placed.control);
+                Row::Space(_) | Row::OwnZones => {
+                    let names = buttons_of(&page.items[i].row);
+                    let parts = space_parts(self.window.ui().gfx(), placed.control, names);
                     if let Some(k) = parts.iter().position(|b| b.contains(x, y)) {
                         return Some(Spot::Button(i, k));
                     }
@@ -1312,6 +1384,9 @@ impl SettingsWindow {
         match spot {
             Spot::Nav(n) => self.go_to(n),
             Spot::Back => self.go_to(self.back.get()),
+            Spot::Button(i, k) if self.item(i).is_some_and(|it| it.row == Row::OwnZones) => {
+                self.own_zones(k)?;
+            }
             Spot::Button(i, k) => {
                 let name = match self.item(i).map(|it| it.row) {
                     Some(Row::Space(n)) => self.facts.borrow().spaces.get(n).cloned(),
@@ -1765,6 +1840,7 @@ impl SettingsWindow {
                 .map(|r| r.0)
                 .collect(),
             spaces: vec!["Práce".into(), "Hry".into()],
+            zone_names: zone_names(&settings.zone_custom),
             ..Facts::default()
         };
         self.rebuild();
@@ -1852,13 +1928,32 @@ fn hex_color(hex: &str) -> Color {
     Color(0xFF00_0000 | rgb.unwrap_or(0x80_8080) & 0xFF_FFFF)
 }
 
-/// The buttons of a workspace.
-const SPACE_BUTTONS: [&str; 3] = ["Load", "Save", "Remove"];
+/// The buttons of a row of buttons: a workspace or the own zone layouts.
+fn buttons_of(row: &Row) -> [&'static str; 3] {
+    match row {
+        Row::OwnZones => ["New…", "Edit…", "Remove"],
+        _ => ["Load", "Save", "Remove"],
+    }
+}
 
-/// The buttons of a workspace side by side from the left of `r`.
-fn space_parts(gfx: &ui::Gfx, r: Rect) -> [Rect; 3] {
+/// The names of the own zone layouts as chosen in the settings.
+fn zone_names(custom: &str) -> Vec<String> {
+    let own = logic::zones::own_layouts(custom);
+    own.into_iter()
+        .map(|(name, _)| {
+            if name.is_empty() {
+                t("Custom").to_string()
+            } else {
+                name
+            }
+        })
+        .collect()
+}
+
+/// The buttons of a row side by side from the left of `r`.
+fn space_parts(gfx: &ui::Gfx, r: Rect, names: [&'static str; 3]) -> [Rect; 3] {
     let mut x = r.x;
-    SPACE_BUTTONS.map(|name| {
+    names.map(|name| {
         let w = (gfx.measure(t(name), BODY) + 32.0).max(80.0);
         let b = Rect::new(x, r.y, w, BOX);
         x += w + 6.0;
@@ -1989,8 +2084,8 @@ fn control_place(gfx: &ui::Gfx, row: &Row, card: Rect, s: &Settings) -> Rect {
         Row::Item(..) => middle(100.0 + 2.0 * BOX + 8.0, BOX),
         Row::AddRule => middle((gfx.measure(t("Add…"), BODY) + 32.0).max(100.0), BOX),
         Row::NewSpace => middle((gfx.measure(t("Save"), BODY) + 32.0).max(100.0), BOX),
-        Row::Space(_) => {
-            let parts = space_parts(gfx, Rect::default());
+        Row::Space(_) | Row::OwnZones => {
+            let parts = space_parts(gfx, Rect::default(), buttons_of(row));
             let w = parts[2].x + parts[2].w;
             middle(w, BOX)
         }
@@ -2075,6 +2170,7 @@ fn facts() -> Facts {
         tray_apps: vec![],
         rules: vec![],
         spaces: vec![],
+        zone_names: vec![],
     }
 }
 

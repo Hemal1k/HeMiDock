@@ -21,6 +21,7 @@ mod start;
 mod status;
 mod theme_schedule;
 mod tray;
+mod zone_editor;
 
 use config::{Pin, Settings};
 use dock::Dock;
@@ -455,6 +456,15 @@ mod tests {
             (rules.zones_on, rules.app_rules) = (true, "chrome.exe=1|Code.exe=max".into());
             let shot = window.picture(&rules, "windows", "#List of workspaces", &colors)?;
             shot.save_png(&folder.join(format!("settings-rules-{name}.png")))?;
+            rules.zone_custom = "Práce	0,0,40,100;40,0,60,100".into();
+            rules.zone_layout = 10;
+            let shot = window.picture(&rules, "windows", "#Zones", &colors)?;
+            shot.save_png(&folder.join(format!("settings-zones-{name}.png")))?;
+            let editor = zone_editor::ZoneEditor::new(ui)?;
+            let zones = "0,0,40,100;40,0,60,50;40,50,30,50;70,50,30,50";
+            let shot =
+                editor.picture(logic::text::t("Edit zone layout"), "Práce", zones, &colors)?;
+            shot.save_png(&folder.join(format!("zone-editor-{name}.png")))?;
             let picture = control.picture(settings, status, &colors, back)?;
             picture.save_png(&folder.join(format!("control-{name}.png")))?;
             let page = control.page_picture(&colors, back)?;

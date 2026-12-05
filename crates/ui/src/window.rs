@@ -224,8 +224,20 @@ pub struct Window {
     _target: DesktopWindowTarget,
     handler: RefCell<Option<Weak<dyn Handler>>>,
     tracking: Cell<bool>,
+    /// The shape of the mouse pointer over the window.
+    cursor: Cell<Cursor>,
     /// The first half of a character outside the basic plane (an emoji).
     half: Cell<Option<u16>>,
+}
+
+/// Shapes of the mouse pointer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Cursor {
+    #[default]
+    Arrow,
+    Cross,
+    SizeWestEast,
+    SizeNorthSouth,
 }
 
 /// Sends `Event::Wake` to a window, from any thread.
@@ -336,6 +348,7 @@ impl Window {
                 _target: target,
                 handler: RefCell::default(),
                 tracking: Cell::default(),
+                cursor: Cell::default(),
                 half: Cell::default(),
             });
             window.apply_theme()?;
@@ -512,6 +525,18 @@ impl Window {
         let _ = unsafe { SetForegroundWindow(self.hwnd) };
     }
 
+    /// The shape of the mouse pointer over the window from now on (at once when it is over it).
+    pub fn set_cursor(&self, cursor: Cursor) {
+        if self.cursor.replace(cursor) != cursor {
+            // SAFETY: a system cursor, shared and never freed.
+            unsafe {
+                if let Ok(c) = LoadCursorW(None, cursor_id(cursor)) {
+                    SetCursor(Some(c));
+                }
+            }
+        }
+    }
+
     /// The mouse goes on coming here when it leaves the window.
     pub fn capture(&self) {
         // SAFETY: a plain call.
@@ -576,6 +601,16 @@ impl Window {
             _ => Button::Middle,
         };
         match m {
+            // HTCLIENT: over the content, with the own shape
+            WM_SETCURSOR if lp.0 & 0xFFFF == 1 && self.cursor.get() != Cursor::Arrow => {
+                // SAFETY: a system cursor, shared and never freed.
+                unsafe {
+                    if let Ok(c) = LoadCursorW(None, cursor_id(self.cursor.get())) {
+                        SetCursor(Some(c));
+                    }
+                }
+                return Some(LRESULT(1));
+            }
             WM_MOUSEMOVE => {
                 if !self.tracking.replace(true) {
                     let mut t = TRACKMOUSEEVENT {
@@ -696,6 +731,15 @@ impl Drop for Window {
             SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
             let _ = DestroyWindow(self.hwnd);
         }
+    }
+}
+
+fn cursor_id(cursor: Cursor) -> PCWSTR {
+    match cursor {
+        Cursor::Arrow => IDC_ARROW,
+        Cursor::Cross => IDC_CROSS,
+        Cursor::SizeWestEast => IDC_SIZEWE,
+        Cursor::SizeNorthSouth => IDC_SIZENS,
     }
 }
 
