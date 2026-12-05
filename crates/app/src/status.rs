@@ -62,6 +62,8 @@ pub(crate) fn wifi_glyph(bars: u8) -> char {
 impl Signs {
     pub fn new(s: &Settings, now: &Status) -> Signs {
         let mut all = vec![];
+        // its temperature goes after its sign, once the signs are all there
+        let mut weather = None;
         let mut add = |glyph, size, tone| all.push(Sign::Glyph { glyph, size, tone });
         let listens = s.show_privacy && !now.listening.is_empty();
         let watches = s.show_camera_use && !now.watching.is_empty();
@@ -77,6 +79,10 @@ impl Signs {
         }
         if s.show_status_signs && now.microphone.is_some_and(|m| m.muted) {
             add('\u{F781}', 1.0, Tone::Normal);
+        }
+        if let Some((glyph, text)) = now.weather.as_ref().filter(|_| s.weather_on) {
+            add(*glyph, 1.0, Tone::Normal);
+            weather = Some((*glyph, text.clone()));
         }
         let n = &now.network;
         if s.show_wifi {
@@ -106,6 +112,14 @@ impl Signs {
             all.push(Sign::Battery(b));
             if s.show_battery_percent {
                 all.push(Sign::Number(format!("{} %", b.percent)));
+            }
+        }
+        if let Some((glyph, text)) = weather {
+            let at = all
+                .iter()
+                .position(|a| matches!(a, Sign::Glyph { glyph: g, .. } if *g == glyph));
+            if let Some(at) = at {
+                all.insert(at + 1, Sign::Number(text));
             }
         }
         Signs {

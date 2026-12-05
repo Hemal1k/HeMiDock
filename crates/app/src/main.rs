@@ -21,6 +21,7 @@ mod start;
 mod status;
 mod theme_schedule;
 mod tray;
+mod weather;
 mod zone_editor;
 
 use config::{Pin, Settings};

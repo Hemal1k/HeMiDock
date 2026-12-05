@@ -91,6 +91,8 @@ pub struct Status {
     pub mobile_radio: Option<bool>,
     /// The ids and times of the notifications of Windows, when it allows reading them.
     pub notifications: Vec<(u32, i64)>,
+    /// The weather among the status icons: its sign and "12 °C" (the dock fills it in).
+    pub weather: Option<(char, String)>,
 }
 
 /// What the thread of `Watch` is asked for.
@@ -189,6 +191,7 @@ fn read_again(
             battery_saver: battery().and(quick::battery_saver()),
             mobile_radio: radios::state(radios::Kind::Mobile),
             notifications: notifications::list_if_allowed().unwrap_or_default(),
+            weather: None,
         };
         let mut last = store.lock().unwrap_or_else(PoisonError::into_inner);
         let other = *last != new;

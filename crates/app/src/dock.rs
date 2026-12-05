@@ -40,6 +40,28 @@ use windows::core::Result;
 /// When the notifications were looked at last, as the original keeps it: .NET ticks (100 ns since the year 1).
 pub(crate) mod top_bar;
 
+/// The weather: for which city it was read, where that is, what it was, when; a reading on its way; a new city waiting
+/// for the typing to end.
+#[derive(Default)]
+struct WeatherState {
+    city: String,
+    place: Option<crate::weather::Place>,
+    now: Option<crate::weather::Weather>,
+    at: Option<Instant>,
+    busy: bool,
+    waiting: Option<(String, Instant)>,
+}
+
+type WeatherCame = std::sync::Arc<
+    std::sync::Mutex<
+        Option<(
+            String,
+            Option<crate::weather::Place>,
+            crate::weather::Weather,
+        )>,
+    >,
+>;
+
 const SEEN_FILE: &str = "notifications-seen.txt";
 /// From the year 1 to 1601 in 100 ns.
 const DOTNET_1601: i64 = 504_911_232_000_000_000;
@@ -495,6 +517,9 @@ pub struct Dock {
     top_bar: RefCell<Option<Rc<top_bar::TopBar>>>,
     /// The virtual desktops.
     desks: RefCell<shell::virtual_desktops::Desktops>,
+    /// The weather among the status icons, and what a reading brings (from its thread).
+    weather: RefCell<WeatherState>,
+    weather_came: WeatherCame,
     /// The system monitor: its readings, the last one, and the texts in the dock with Caps / Num Lock.
     monitor_sampler: RefCell<system::monitor::Monitor>,
     sample: Cell<system::monitor::Sample>,
@@ -604,6 +629,8 @@ impl Dock {
             folder: folder.to_path_buf(),
             top_bar: RefCell::default(),
             desks: RefCell::new(shell::virtual_desktops::read()),
+            weather: RefCell::default(),
+            weather_came: WeatherCame::default(),
             monitor_sampler: RefCell::default(),
             sample: Cell::default(),
             monitor_text: RefCell::default(),
@@ -1042,7 +1069,14 @@ impl Dock {
 
     fn update_status(&self) -> Result<()> {
         self.update_badge()?;
-        let new = Signs::new(&self.look().settings, &self.watch.last());
+        let mut now = self.watch.last();
+        now.weather = self
+            .weather
+            .borrow()
+            .now
+            .as_ref()
+            .and_then(|w| Some((w.glyph?, w.text.clone())));
+        let new = Signs::new(&self.look().settings, &now);
         let old = self.signs.replace(new);
         let (gfx, new) = (self.window.ui().gfx(), self.signs.borrow().clone());
         if new == old {
@@ -1429,6 +1463,82 @@ impl Dock {
         } else {
             self.build()
         }
+    }
+
+    /// Every second: the weather is read when the city changed (and stayed for 1.5 s: it changes letter by letter) and
+    /// every 30 minutes; off, it goes away.
+    fn tick_weather(&self) {
+        let s = self.look().settings.clone();
+        let city = s.weather_city.trim().to_string();
+        let mut w = self.weather.borrow_mut();
+        if !s.weather_on || city.is_empty() {
+            let had = w.now.take().is_some();
+            *w = WeatherState::default();
+            drop(w);
+            if had && let Err(e) = self.update_status() {
+                eprintln!("weather: {e}");
+            }
+            return;
+        }
+        if w.busy {
+            return;
+        }
+        let place = if w.city == city {
+            let due =
+                w.at.is_none_or(|at| at.elapsed() >= Duration::from_secs(30 * 60));
+            if !due {
+                return;
+            }
+            w.place.clone()
+        } else {
+            match &w.waiting {
+                Some((c, since)) if *c == city => {
+                    if since.elapsed() < Duration::from_millis(1500) {
+                        return;
+                    }
+                }
+                _ => {
+                    w.waiting = Some((city, Instant::now()));
+                    return;
+                }
+            }
+            None
+        };
+        w.busy = true;
+        let (into, waker) = (self.weather_came.clone(), self.window.waker());
+        std::thread::spawn(move || {
+            let place = place.or_else(|| crate::weather::place_of(&city));
+            let now = match &place {
+                Some(p) => crate::weather::now(&city, p),
+                None => crate::weather::not_found(&city),
+            };
+            *into
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((city, place, now));
+            waker.wake();
+        });
+    }
+
+    /// The weather came from its thread.
+    fn take_weather(&self) -> Result<()> {
+        let came = self
+            .weather_came
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        let Some((city, place, now)) = came else {
+            return Ok(());
+        };
+        {
+            let mut w = self.weather.borrow_mut();
+            w.busy = false;
+            w.waiting = None;
+            w.city = city;
+            w.place = place;
+            w.now = Some(now);
+            w.at = Some(Instant::now());
+        }
+        self.update_status()
     }
 
     /// The number of desktops in the dock, 0 when they are not there.
@@ -2929,6 +3039,7 @@ impl Dock {
                 self.soon();
                 // the foreground changed, or a window moved
                 self.check_full_screen()?;
+                self.take_weather()?;
                 self.update_desks()?;
                 self.update_language()
             }
@@ -2967,6 +3078,7 @@ impl Dock {
                 self.check_full_screen()?;
                 self.update_language()?;
                 self.update_texts()?;
+                self.tick_weather();
                 if !self.look().tick() {
                     return Ok(());
                 }
