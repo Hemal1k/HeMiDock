@@ -15,7 +15,7 @@ use system::power::Mode as PowerMode;
 use system::radios::Kind as Radio;
 use system::{Status, Watch};
 use ui::*;
-use windows::Win32::Foundation::{POINT, RECT};
+use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::core::{Interface, Result};
 use windows_numerics::Vector2;
@@ -1095,6 +1095,8 @@ impl Clone for Tile {
 pub struct Control {
     me: RefCell<Weak<Control>>,
     window: Rc<Window>,
+    /// The side of its point it opens to (the side of the dock).
+    side: std::cell::Cell<ui::anchor::Side>,
     watch: Rc<Watch>,
     settings: RefCell<Settings>,
     state: RefCell<State>,
@@ -1138,6 +1140,11 @@ pub struct Control {
 }
 
 impl Control {
+    /// The side of its point it opens to: away from the dock.
+    pub fn set_side(&self, side: ui::anchor::Side) {
+        self.side.set(side);
+    }
+
     /// Where `PlannedShutdown` goes, and the shutdown planned before the dock started (`PlannedShutdown`): one from
     /// before the start of Windows or already past is forgotten.
     pub fn restore_shutdown(&self, text: &str, save: impl Fn(String) + 'static) {
@@ -1165,6 +1172,7 @@ impl Control {
         let control = Rc::new(Control {
             me: RefCell::default(),
             window: Window::new(ui, "Control center", WindowKind::Popup)?,
+            side: Default::default(),
             watch,
             settings: RefCell::default(),
             state: RefCell::default(),
@@ -1360,10 +1368,7 @@ impl Control {
         self.place()?;
         let ui = self.window.ui();
         let scale = self.window.scale();
-        let from = Vector2 {
-            X: 0.0,
-            Y: 14.0 * scale,
-        };
+        let from = self.side.get().come_from(14.0 * scale);
         let content = self.window.content().cast()?;
         motion::come_in(&content, from, Vector2::default(), 190.0 * ui.speed())?;
         self.window.show();
@@ -1403,9 +1408,9 @@ impl Control {
         let at = self.at.get();
         let (work, scale) = monitor_work_area(Some(at));
         let gap = (10.0 * scale) as i32;
-        let bottom = at.y.min(work.bottom - gap);
+        let side = self.side.get();
         // taller than the monitor: it scrolls
-        let room = ((bottom - work.top - gap) as f32 / scale).max(120.0);
+        let room = (side.room(at, work, gap) as f32 / scale).max(120.0);
         let height = self.height().min(room);
         self.visible.set(height);
         let most = (self.height() - height).max(0.0);
@@ -1414,13 +1419,7 @@ impl Control {
             (WIDTH * scale).round() as i32,
             (height * scale).round() as i32,
         );
-        let left = (at.x - w / 2).clamp(work.left + gap, (work.right - w - gap).max(work.left));
-        self.window.place(RECT {
-            left,
-            top: bottom - h,
-            right: left + w,
-            bottom,
-        });
+        self.window.place(side.rect(at, w, h, work, gap));
         let ui = self.window.ui();
         self.window.clear()?;
         let back = Layer::new(ui, WIDTH, height, self.window.scale())?;

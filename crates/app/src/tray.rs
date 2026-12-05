@@ -137,6 +137,8 @@ fn kind(b: Button) -> MouseButton {
 /// The window with the hidden icons.
 pub struct Overflow {
     window: Rc<Window>,
+    /// The side of its point it opens to (the side of the dock).
+    side: std::cell::Cell<ui::anchor::Side>,
     tip: Rc<Tooltip>,
     tray: Rc<Tray>,
     clicks: Clicks,
@@ -152,9 +154,15 @@ const PAD: f32 = 6.0;
 const HOLD: usize = 1;
 
 impl Overflow {
+    /// The side of its point it opens to: away from the dock.
+    pub fn set_side(&self, side: ui::anchor::Side) {
+        self.side.set(side);
+    }
+
     pub fn new(ui: &Rc<Ui>, tray: Rc<Tray>) -> Result<Rc<Overflow>> {
         let o = Rc::new(Overflow {
             window: Window::new(ui, "Hidden icons", WindowKind::Popup)?,
+            side: Default::default(),
             tip: Tooltip::new(ui)?,
             tray,
             clicks: Clicks::default(),
@@ -190,13 +198,7 @@ impl Overflow {
         self.hot.set(None);
         let (work, scale) = monitor_work_area(Some(at));
         let (pw, ph) = ((w * scale).round() as i32, (h * scale).round() as i32);
-        let left = (at.x - pw / 2).clamp(work.left, (work.right - pw).max(work.left));
-        self.window.place(RECT {
-            left,
-            top: at.y - ph,
-            right: left + pw,
-            bottom: at.y,
-        });
+        self.window.place(self.side.get().rect(at, pw, ph, work, 0));
         let layer = Layer::new(self.window.ui(), w, h, scale)?;
         self.window.clear()?;
         self.window.add(&layer.visual()?)?;

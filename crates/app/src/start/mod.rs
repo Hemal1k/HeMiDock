@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex, PoisonError};
 use ui::*;
-use windows::Win32::Foundation::{POINT, RECT};
+use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::core::{Interface, Result};
 use windows_numerics::Vector2;
@@ -439,6 +439,8 @@ type Loaded = Arc<Mutex<Option<(Vec<catalog::App>, Vec<catalog::Folder>)>>>;
 pub struct Start {
     me: RefCell<Weak<Start>>,
     window: Rc<Window>,
+    /// The side of its point it opens to (the side of the dock).
+    side: std::cell::Cell<ui::anchor::Side>,
     menu: Rc<Menu>,
     /// Opens the page of Start in the settings.
     on_settings: RefCell<Option<Box<dyn Fn()>>>,
@@ -466,6 +468,11 @@ pub struct Start {
 }
 
 impl Start {
+    /// The side of its point it opens to: away from the dock.
+    pub fn set_side(&self, side: ui::anchor::Side) {
+        self.side.set(side);
+    }
+
     /// `folder` holds `startpins.json` and `app-usage.json`.
     pub fn new(
         ui: &Rc<Ui>,
@@ -490,6 +497,7 @@ impl Start {
         let start = Rc::new(Start {
             me: RefCell::default(),
             window,
+            side: Default::default(),
             menu: Menu::new(ui)?,
             on_settings: RefCell::default(),
             prompt: crate::prompt::Prompt::new(ui)?,
@@ -576,14 +584,27 @@ impl Start {
             (WIDTH * scale).round() as i32,
             (height * scale).round() as i32,
         );
-        let left = (at.x - w / 2).clamp(work.left, (work.right - w).max(work.left));
-        let bottom = at.y - (2.0 * scale) as i32;
-        self.window.place(RECT {
-            left,
-            top: bottom - h,
-            right: left + w,
-            bottom,
-        });
+        let side = self.side.get();
+        let away = (2.0 * scale) as i32;
+        let at = match side {
+            ui::anchor::Side::Above => POINT {
+                x: at.x,
+                y: at.y - away,
+            },
+            ui::anchor::Side::Below => POINT {
+                x: at.x,
+                y: at.y + away,
+            },
+            ui::anchor::Side::Right => POINT {
+                x: at.x + away,
+                y: at.y,
+            },
+            ui::anchor::Side::Left => POINT {
+                x: at.x - away,
+                y: at.y,
+            },
+        };
+        self.window.place(side.rect(at, w, h, work, 0));
         let ui = self.window.ui();
         self.window.clear()?;
         let back = Layer::new(ui, WIDTH, height, scale)?;
@@ -594,10 +615,7 @@ impl Start {
         *self.caret.borrow_mut() = Some(caret);
         self.take_loaded();
         self.redraw()?;
-        let from = Vector2 {
-            X: 0.0,
-            Y: 14.0 * scale,
-        };
+        let from = self.side.get().come_from(14.0 * scale);
         let content = self.window.content().cast()?;
         motion::come_in(&content, from, Vector2::default(), 190.0 * ui.speed())?;
         self.window.show();

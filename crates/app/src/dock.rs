@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 use system::Watch;
+use ui::anchor::Side;
 use ui::*;
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
@@ -230,7 +231,13 @@ impl Look {
     ) {
         for (r, e) in places.apps.iter().zip(&self.entries) {
             let mark = |w: f32, color| {
-                let place = Rect::new(r.x + (r.w - w) / 2.0, r.y + r.h - 4.0, w, 3.0);
+                // at the edge of the screen: under the icon, over it at the top
+                let y = if self.settings.dock_position == 3 {
+                    r.y + 1.0
+                } else {
+                    r.y + r.h - 4.0
+                };
+                let place = Rect::new(r.x + (r.w - w) / 2.0, y, w, 3.0);
                 p.fill(place, 1.5, color);
                 place
             };
@@ -1033,6 +1040,12 @@ impl Dock {
         };
         let (ui, items, hot) = (self.window.ui(), self.items(), self.hot.get());
         let (colors, size) = (ui.palette(), self.look().sizes.tray_icon);
+        // the arrow points to where the hidden icons open: down from a dock at the top
+        let arrow = if self.look().settings.dock_position == 3 {
+            '\u{E70D}'
+        } else {
+            '\u{E70E}'
+        };
         l.tray.draw(ui, |p| {
             for (i, (r, item)) in l.places.tray.iter().zip(&items.pinned).enumerate() {
                 item.paint(p, *r, size, hot == Some(Part::Tray(i)), &colors);
@@ -1041,7 +1054,7 @@ impl Dock {
                 if hot == Some(Part::Arrow) {
                     p.fill(r, 4.0, colors.hover);
                 }
-                p.glyph('\u{E70E}', r, 10.0, colors.text);
+                p.glyph(arrow, r, 10.0, colors.text);
             }
         })
     }
@@ -1090,13 +1103,15 @@ impl Dock {
             _ => 2,
         };
         self.window.set_frame(round, look.settings.dock_outline);
-        // the prototype is always at the bottom
+        // at the bottom or at the top (the side edges are not in HeMiDockRs yet)
+        let top = look.settings.dock_position == 3;
+        let edge = if top { Edge::Top } else { Edge::Bottom };
         let auto_hide = look.settings.auto_hide;
         let area = if auto_hide {
             self.bar.release();
             screen
         } else {
-            self.bar.reserve(h + gap, Edge::Bottom, screen)
+            self.bar.reserve(h + gap, edge, screen)
         };
         if auto_hide {
             self.window.timer(AUTO_HIDE, AUTO_HIDE_MS);
@@ -1105,19 +1120,20 @@ impl Dock {
             self.away_hidden.set(false);
         }
         // full width: from edge to edge of the monitor, at its very edge (the area of an AppBar can be a few pixels smaller)
-        let (left, bottom) = if full {
-            (screen.left, screen.bottom)
-        } else {
-            (
+        let (left, y) = match (full, top) {
+            (true, false) => (screen.left, screen.bottom - h),
+            (true, true) => (screen.left, screen.top),
+            (false, false) => (
                 area.left + (area.right - area.left - w) / 2,
-                area.bottom - gap,
-            )
+                area.bottom - gap - h,
+            ),
+            (false, true) => (area.left + (area.right - area.left - w) / 2, area.top + gap),
         };
         self.window.place(RECT {
             left,
-            top: bottom - h,
+            top: y,
             right: left + w,
-            bottom,
+            bottom: y + h,
         });
         self.window.clear()?;
         let slot = Rect::new(0.0, 0.0, look.sizes.slot, look.sizes.slot);
@@ -1440,11 +1456,24 @@ impl Dock {
     }
 
     /// The point of the screen above the dock, over `x` in it.
+    /// The point a popup of the dock opens from, over `x` of the dock on its inner side; the popups learn that side.
     fn above(&self, x: f32) -> POINT {
         let (b, scale) = (self.window.bounds(), self.window.scale());
+        let top = self.look().settings.dock_position == 3;
+        let side = if top { Side::Below } else { Side::Above };
+        self.menu.set_side(side);
+        self.tip.set_side(side);
+        self.preview.set_side(side);
+        self.start.set_side(side);
+        self.calendar.set_side(side);
+        self.control.set_side(side);
+        if let Some(t) = self.tray() {
+            t.overflow.set_side(side);
+        }
+        let away = (8.0 * scale) as i32;
         POINT {
             x: b.left + (x * scale) as i32,
-            y: b.top - (8.0 * scale) as i32,
+            y: if top { b.bottom + away } else { b.top - away },
         }
     }
 
@@ -2242,7 +2271,12 @@ impl Dock {
         }
         let (screen, _) = monitor_bounds(self.monitor);
         let b = self.window.bounds();
-        let at_edge = c.y >= screen.bottom - 2 && c.x >= b.left && c.x < b.right;
+        let at_edge = if self.look().settings.dock_position == 3 {
+            c.y <= screen.top + 1
+        } else {
+            c.y >= screen.bottom - 2
+        };
+        let at_edge = at_edge && c.x >= b.left && c.x < b.right;
         let stays = self.busy() || s.auto_hide_dodge && !self.covered();
         if self.away_hidden.get() {
             if at_edge || stays {

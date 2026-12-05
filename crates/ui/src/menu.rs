@@ -3,7 +3,7 @@
 use crate::*;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
-use windows::Win32::Foundation::{POINT, RECT};
+use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::core::{Interface, Result};
 use windows_numerics::Vector2;
@@ -61,6 +61,8 @@ const MOST: f32 = 400.0;
 
 pub struct Menu {
     window: Rc<Window>,
+    /// The side of its point it opens to (the side of the dock).
+    side: std::cell::Cell<crate::anchor::Side>,
     layer: RefCell<Option<Layer>>,
     items: RefCell<Vec<MenuItem>>,
     hot: Cell<Option<usize>>,
@@ -68,10 +70,16 @@ pub struct Menu {
 }
 
 impl Menu {
+    /// The side of its point it opens to: away from the dock.
+    pub fn set_side(&self, side: crate::anchor::Side) {
+        self.side.set(side);
+    }
+
     /// One menu is enough for an app: it gets new items each time it opens.
     pub fn new(ui: &Rc<Ui>) -> Result<Rc<Menu>> {
         let menu = Rc::new(Menu {
             window: Window::new(ui, "Menu", WindowKind::Popup)?,
+            side: Default::default(),
             layer: RefCell::default(),
             items: RefCell::default(),
             hot: Cell::default(),
@@ -90,7 +98,7 @@ impl Menu {
         self.window.visible()
     }
 
-    /// Above the point of the screen (pixels), in the middle over it.
+    /// Above the point of the screen (pixels), in the middle over it (or on the side `set_side` says).
     pub fn open(&self, items: Vec<MenuItem>, at: POINT) -> Result<()> {
         let (work, scale) = monitor_work_area(Some(at));
         let ui = self.window.ui();
@@ -99,23 +107,13 @@ impl Menu {
         *self.items.borrow_mut() = items;
         self.hot.set(None);
         let (pw, ph) = ((w * scale) as i32, (h * scale) as i32);
-        let left = (at.x - pw / 2).clamp(work.left, (work.right - pw).max(work.left));
-        let top = (at.y - ph).max(work.top);
-        self.window.place(RECT {
-            left,
-            top,
-            right: left + pw,
-            bottom: top + ph,
-        });
+        self.window.place(self.side.get().rect(at, pw, ph, work, 0));
         let layer = Layer::new(ui, w, h, scale)?;
         self.window.clear()?;
         self.window.add(&layer.visual()?)?;
         *self.layer.borrow_mut() = Some(layer);
         self.redraw();
-        let from = Vector2 {
-            X: 0.0,
-            Y: 14.0 * scale,
-        };
+        let from = self.side.get().come_from(14.0 * scale);
         let content = self.window.content().cast()?;
         motion::come_in(&content, from, Vector2::default(), 190.0 * ui.speed())?;
         self.window.show();

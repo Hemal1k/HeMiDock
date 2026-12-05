@@ -4,7 +4,7 @@ use crate::*;
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
-use windows::Win32::Foundation::{POINT, RECT};
+use windows::Win32::Foundation::POINT;
 use windows::core::Result;
 
 const TEXT: Style = Style::new(Font::Text, 12.0, Align::Start);
@@ -16,6 +16,8 @@ const DELAY: Duration = Duration::from_millis(500);
 /// One is enough for a window.
 pub struct Tooltip {
     window: Rc<Window>,
+    /// The side of its point it opens to (the side of the dock).
+    side: std::cell::Cell<crate::anchor::Side>,
     next: RefCell<Option<(String, POINT)>>,
     layer: RefCell<Option<Layer>>,
 }
@@ -39,9 +41,15 @@ fn paint(p: &Painter, text: &str, width: f32, c: &Palette) {
 }
 
 impl Tooltip {
+    /// The side of its point it opens to: away from the dock.
+    pub fn set_side(&self, side: crate::anchor::Side) {
+        self.side.set(side);
+    }
+
     pub fn new(ui: &Rc<Ui>) -> Result<Rc<Tooltip>> {
         let tip = Rc::new(Tooltip {
             window: Window::new(ui, "Tooltip", WindowKind::Tip)?,
+            side: Default::default(),
             next: RefCell::default(),
             layer: RefCell::default(),
         });
@@ -71,13 +79,7 @@ impl Tooltip {
         let ui = self.window.ui();
         let (w, h) = size(ui.gfx(), text);
         let (pw, ph) = ((w * scale).ceil() as i32, (h * scale).ceil() as i32);
-        let left = (at.x - pw / 2).clamp(work.left, (work.right - pw).max(work.left));
-        self.window.place(RECT {
-            left,
-            top: at.y - ph,
-            right: left + pw,
-            bottom: at.y,
-        });
+        self.window.place(self.side.get().rect(at, pw, ph, work, 0));
         let layer = Layer::new(ui, w, h, scale)?;
         layer.draw(ui, |p| paint(p, text, w, &ui.palette()))?;
         self.window.clear()?;

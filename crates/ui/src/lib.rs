@@ -1,6 +1,7 @@
 //! The interface of the dock: windows without a frame on the compositor of Windows, drawn with Direct2D and DirectWrite.
 
 mod acrylic;
+pub mod anchor;
 mod gfx;
 mod icons;
 mod info;

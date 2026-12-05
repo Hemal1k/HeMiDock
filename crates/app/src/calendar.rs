@@ -13,7 +13,7 @@ use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex, PoisonError};
 use system::notifications::{self, Note};
 use ui::*;
-use windows::Win32::Foundation::{POINT, RECT, SYSTEMTIME};
+use windows::Win32::Foundation::{POINT, SYSTEMTIME};
 use windows::Win32::Globalization::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::core::{HSTRING, Interface, PCWSTR, Result};
@@ -502,6 +502,8 @@ impl Body {
 pub struct Calendar {
     me: RefCell<Weak<Calendar>>,
     window: Rc<Window>,
+    /// The side of its point it opens to (the side of the dock).
+    side: std::cell::Cell<ui::anchor::Side>,
     settings: RefCell<Settings>,
     view: Cell<View>,
     folded: Cell<bool>,
@@ -531,6 +533,11 @@ pub struct Calendar {
 }
 
 impl Calendar {
+    /// The side of its point it opens to: away from the dock.
+    pub fn set_side(&self, side: ui::anchor::Side) {
+        self.side.set(side);
+    }
+
     /// `folder` holds `dismissed-notifications.json`; it is written only into `save` (the test copy).
     pub fn new(
         ui: &Rc<Ui>,
@@ -543,6 +550,7 @@ impl Calendar {
         let calendar = Rc::new(Calendar {
             me: RefCell::default(),
             window: Window::new(ui, "Calendar", WindowKind::Popup)?,
+            side: Default::default(),
             settings: RefCell::default(),
             view: Cell::new(View::new(today(), 0)),
             folded: Cell::default(),
@@ -592,10 +600,7 @@ impl Calendar {
         self.load_events();
         self.place()?;
         let ui = self.window.ui();
-        let from = Vector2 {
-            X: 0.0,
-            Y: 14.0 * self.window.scale(),
-        };
+        let from = self.side.get().come_from(14.0 * self.window.scale());
         let content = self.window.content().cast()?;
         motion::come_in(&content, from, Vector2::default(), 190.0 * ui.speed())?;
         self.window.show();
@@ -1009,14 +1014,7 @@ impl Calendar {
             (f.height * scale).round() as i32,
         );
         let gap = (10.0 * scale) as i32;
-        let left = (at.x - w / 2).clamp(work.left + gap, (work.right - w - gap).max(work.left));
-        let bottom = at.y.min(work.bottom - gap);
-        self.window.place(RECT {
-            left,
-            top: bottom - h,
-            right: left + w,
-            bottom,
-        });
+        self.window.place(self.side.get().rect(at, w, h, work, gap));
         let ui = self.window.ui();
         self.window.clear()?;
         let back = Layer::new(ui, f.width, f.height, self.window.scale())?;

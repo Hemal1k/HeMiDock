@@ -6,7 +6,7 @@ use shell::tasks::TaskWindow;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use ui::*;
-use windows::Win32::Foundation::{POINT, RECT};
+use windows::Win32::Foundation::POINT;
 use windows::core::Result;
 
 const THUMB: f32 = 128.0;
@@ -121,6 +121,8 @@ pub fn paint(
 
 pub struct Preview {
     window: Rc<Window>,
+    /// The side of its point it opens to (the side of the dock).
+    side: std::cell::Cell<ui::anchor::Side>,
     entry: RefCell<Option<(Entry, Option<Rc<Pixels>>)>>,
     cards: RefCell<Cards>,
     thumbs: RefCell<Vec<Option<Thumbnail>>>,
@@ -130,9 +132,15 @@ pub struct Preview {
 }
 
 impl Preview {
+    /// The side of its point it opens to: away from the dock.
+    pub fn set_side(&self, side: ui::anchor::Side) {
+        self.side.set(side);
+    }
+
     pub fn new(ui: &Rc<Ui>) -> Result<Rc<Preview>> {
         let preview = Rc::new(Preview {
             window: Window::new(ui, "Preview", WindowKind::Tip)?,
+            side: Default::default(),
             entry: RefCell::default(),
             cards: RefCell::default(),
             thumbs: RefCell::default(),
@@ -178,14 +186,8 @@ impl Preview {
             (cards.width * scale).ceil() as i32,
             (cards.height * scale).ceil() as i32,
         );
-        let last = (work.right - w - edge).max(work.left + edge);
-        let left = (at.x - w / 2).clamp(work.left + edge, last);
-        self.window.place(RECT {
-            left,
-            top: at.y - h,
-            right: left + w,
-            bottom: at.y,
-        });
+        self.window
+            .place(self.side.get().rect(at, w, h, work, edge));
         let layer = Layer::new(self.window.ui(), cards.width, cards.height, scale)?;
         self.window.clear()?;
         self.window.add(&layer.visual()?)?;
