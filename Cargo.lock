@@ -9,6 +9,7 @@ dependencies = [
  "config",
  "logic",
  "shell",
+ "system",
  "ui",
  "windows",
  "windows-numerics",
@@ -154,6 +155,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
+]
+
+[[package]]
+name = "system"
+version = "0.1.0"
+dependencies = [
+ "shell",
+ "windows",
+ "windows-core",
 ]
 
 [[package]]

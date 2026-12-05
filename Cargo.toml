@@ -11,6 +11,7 @@ authors = ["Richard Hemala"]
 config = { path = "crates/config" }
 logic = { path = "crates/logic" }
 shell = { path = "crates/shell" }
+system = { path = "crates/system" }
 ui = { path = "crates/ui" }
 windows = "0.62"
 windows-core = "0.62"

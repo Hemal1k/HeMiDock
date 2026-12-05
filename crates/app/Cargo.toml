@@ -11,6 +11,7 @@ path = "src/main.rs"
 config.workspace = true
 logic.workspace = true
 shell.workspace = true
+system.workspace = true
 ui.workspace = true
 windows-numerics.workspace = true
 

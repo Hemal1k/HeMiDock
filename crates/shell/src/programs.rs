@@ -59,6 +59,24 @@ pub fn package_app(process: u32) -> Option<String> {
 
 /// The process that started this one.
 pub(crate) fn parent(process: u32) -> Option<u32> {
+    find(|e| (e.th32ProcessID == process).then_some(e.th32ParentProcessID))
+}
+
+/// Does a process run from exactly this file?
+pub fn runs(file: &str) -> bool {
+    let name = file.rsplit('\\').next().unwrap_or(file).to_lowercase();
+    let fits = |e: &PROCESSENTRY32W| {
+        let end = e.szExeFile.iter().position(|&c| c == 0);
+        let exe = String::from_utf16_lossy(&e.szExeFile[..end.unwrap_or(0)]);
+        // one that does not let the dock look counts too
+        let same = || program(e.th32ProcessID).is_none_or(|p| p.eq_ignore_ascii_case(file));
+        (exe.to_lowercase() == name && same()).then_some(())
+    };
+    find(fits).is_some()
+}
+
+/// The first process that gives an answer.
+fn find<T>(answer: impl Fn(&PROCESSENTRY32W) -> Option<T>) -> Option<T> {
     let mut e = PROCESSENTRY32W {
         dwSize: size_of::<PROCESSENTRY32W>() as u32,
         ..Default::default()
@@ -68,8 +86,8 @@ pub(crate) fn parent(process: u32) -> Option<u32> {
         let all = Process(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?);
         let mut next = Process32FirstW(all.0, &mut e);
         while next.is_ok() {
-            if e.th32ProcessID == process {
-                return Some(e.th32ParentProcessID);
+            if let Some(found) = answer(&e) {
+                return Some(found);
             }
             next = Process32NextW(all.0, &mut e);
         }
@@ -255,6 +273,7 @@ mod tests {
         let me = program(std::process::id()).unwrap();
         assert!(me.ends_with(".exe"));
         assert!(parent(std::process::id()).is_some());
+        assert!(runs(&me) && !runs(r"C:\nothing.exe"));
         assert_eq!(package_app(std::process::id()), None);
         // SAFETY: the apartment of the test thread.
         let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };

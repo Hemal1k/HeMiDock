@@ -62,6 +62,7 @@ pub struct Places {
     pub tray: Vec<Rect>,
     /// Opens the hidden tray icons.
     pub arrow: Option<Rect>,
+    pub status: Option<Rect>,
     pub clock: Option<Rect>,
     pub width: f32,
 }
@@ -73,6 +74,8 @@ pub struct Content<'a> {
     pub apps: &'a [f32],
     pub tray: usize,
     pub arrow: bool,
+    /// The width of the status icons, 0 without any.
+    pub status: f32,
     /// The width of the clock.
     pub clock: f32,
 }
@@ -82,6 +85,7 @@ pub fn places(s: &Settings, sizes: &Sizes, content: Content<'_>) -> Places {
         apps,
         tray,
         arrow,
+        status,
         clock,
     } = content;
     // between the parts of the row
@@ -102,7 +106,7 @@ pub fn places(s: &Settings, sizes: &Sizes, content: Content<'_>) -> Places {
     if !apps.is_empty() {
         x -= sizes.spacing;
     }
-    if tray > 0 || arrow || s.show_clock {
+    if tray > 0 || arrow || status > 0.0 || s.show_clock {
         x += GAP + DIVIDER;
     }
     let cell = |x: f32, w: f32| {
@@ -120,6 +124,14 @@ pub fn places(s: &Settings, sizes: &Sizes, content: Content<'_>) -> Places {
         x += GAP + r.w;
         r
     });
+    let status = (status > 0.0).then(|| {
+        let r = Rect {
+            w: status,
+            ..cell(x + GAP, status)
+        };
+        x += GAP + status;
+        r
+    });
     let clock = s.show_clock.then(|| {
         let r = Rect::new(x + GAP, 3.0, clock, sizes.slot);
         x += GAP + clock;
@@ -130,6 +142,7 @@ pub fn places(s: &Settings, sizes: &Sizes, content: Content<'_>) -> Places {
         apps: places,
         tray: icons,
         arrow,
+        status,
         clock,
         width: x + 1.5 + sizes.pad,
     }
@@ -162,15 +175,16 @@ mod tests {
             apps: &[z.slot; 3],
             tray: 2,
             arrow: true,
+            status: 50.0,
             clock: 60.0,
         };
         let p = places(&s, &z, content);
         let mut all = vec![p.start.unwrap()];
         all.extend(&p.apps);
         all.extend(&p.tray);
-        all.extend([p.arrow.unwrap(), p.clock.unwrap()]);
+        all.extend([p.arrow.unwrap(), p.status.unwrap(), p.clock.unwrap()]);
         assert!(all.windows(2).all(|w| w[0].x + w[0].w <= w[1].x));
-        assert!(all[7].x + all[7].w < p.width);
+        assert!(all[8].x + all[8].w < p.width);
         assert_eq!(p.apps[1].x - p.apps[0].x, z.slot + z.spacing);
         assert_eq!(places(&s, &z, Content::default()).apps, vec![]);
     }

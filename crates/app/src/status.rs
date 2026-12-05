@@ -1,0 +1,250 @@
+//! The status icons of the dock: the network, the volume, the battery and the signs that come only sometimes.
+
+use config::Settings;
+use logic::text::t;
+use system::{Battery, Status};
+use ui::*;
+
+/// Between the icons, and between an icon and its number.
+const GAP: f32 = 10.0;
+const NEAR: f32 = 5.0;
+const PAD: f32 = 8.0;
+const NUMBER: Style = Style::new(Font::Text, 12.0, Align::Start);
+
+#[derive(Clone, Debug, PartialEq)]
+enum Sign {
+    Glyph {
+        glyph: char,
+        /// Its part of the size from the settings.
+        size: f32,
+        tone: Tone,
+    },
+    Battery(Battery),
+    /// Belongs to the icon before it.
+    Number(String),
+    /// A cable and Wi-Fi at once, with the sign of the Wi-Fi.
+    Both(char),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Tone {
+    Normal,
+    Dim,
+    Caution,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Signs {
+    all: Vec<Sign>,
+    size: f32,
+}
+
+fn volume_glyph(volume: f32, muted: bool) -> char {
+    match volume {
+        v if muted || v <= 0.001 => '\u{E74F}',
+        v if v < 0.34 => '\u{E993}',
+        v if v < 0.67 => '\u{E994}',
+        _ => '\u{E995}',
+    }
+}
+
+fn wifi_glyph(bars: u8) -> char {
+    match bars {
+        0 | 1 => '\u{E872}',
+        2 => '\u{E873}',
+        3 => '\u{E874}',
+        _ => '\u{E701}',
+    }
+}
+
+impl Signs {
+    pub fn new(s: &Settings, now: &Status) -> Signs {
+        let mut all = vec![];
+        let mut add = |glyph, size, tone| all.push(Sign::Glyph { glyph, size, tone });
+        let listens = s.show_privacy && !now.listening.is_empty();
+        let watches = s.show_camera_use && !now.watching.is_empty();
+        if listens || watches {
+            let glyph = if listens { '\u{E720}' } else { '\u{E714}' };
+            add(glyph, 1.0, Tone::Caution);
+        }
+        if s.show_location_use && !now.locating.is_empty() {
+            add('\u{E81D}', 1.0, Tone::Caution);
+        }
+        if s.show_status_signs && now.quiet {
+            add('\u{E708}', 1.0, Tone::Normal);
+        }
+        if s.show_status_signs && now.microphone.is_some_and(|m| m.muted) {
+            add('\u{F781}', 1.0, Tone::Normal);
+        }
+        let n = &now.network;
+        if s.show_wifi {
+            match (n.wifi, n.cable) {
+                (Some(bars), true) => all.push(Sign::Both(wifi_glyph(bars))),
+                (Some(bars), false) => add(wifi_glyph(bars), 1.1, Tone::Normal),
+                (None, true) => add('\u{E839}', 1.0, Tone::Normal),
+                (None, false) if n.has_wifi => add('\u{E701}', 1.0, Tone::Dim),
+                (None, false) => add('\u{E839}', 1.0, Tone::Dim),
+            }
+        }
+        if let Some(v) = now.sound.filter(|_| s.show_volume) {
+            all.push(Sign::Glyph {
+                glyph: volume_glyph(v.volume, v.muted),
+                size: 1.1,
+                tone: Tone::Normal,
+            });
+            if s.show_volume_percent {
+                all.push(Sign::Number(format!("{:.0}", v.volume * 100.0)));
+            }
+        }
+        if let Some(b) = now.battery.filter(|_| s.show_battery) {
+            all.push(Sign::Battery(b));
+            if s.show_battery_percent {
+                all.push(Sign::Number(format!("{} %", b.percent)));
+            }
+        }
+        Signs {
+            all,
+            size: s.status_icon_size as f32,
+        }
+    }
+
+    fn width_of(&self, sign: &Sign, gfx: &Gfx) -> f32 {
+        match sign {
+            Sign::Glyph { size, .. } => (self.size * size).round(),
+            Sign::Battery(_) => ((self.size + 1.0) * 1.5).round() + 2.5,
+            Sign::Number(text) => gfx.measure(text, NUMBER).ceil(),
+            Sign::Both(_) => self.size + (self.size * 0.45).round(),
+        }
+    }
+
+    /// 0 = nothing to show.
+    pub fn width(&self, gfx: &Gfx) -> f32 {
+        let end = self.places(gfx).last().map(|(x, w)| x + w);
+        end.map_or(0.0, |end| end + PAD)
+    }
+
+    /// Where each one begins, and its width.
+    fn places(&self, gfx: &Gfx) -> Vec<(f32, f32)> {
+        let mut x = PAD;
+        let mut all = vec![];
+        for (i, sign) in self.all.iter().enumerate() {
+            if i > 0 {
+                x += if matches!(sign, Sign::Number(_)) {
+                    NEAR
+                } else {
+                    GAP
+                };
+            }
+            let w = self.width_of(sign, gfx);
+            all.push((x, w));
+            x += w;
+        }
+        all
+    }
+
+    pub fn paint(&self, p: &Painter, gfx: &Gfx, r: Rect, c: &Palette) {
+        let middle = r.y + r.h / 2.0;
+        for (sign, (x, w)) in self.all.iter().zip(self.places(gfx)) {
+            let x = r.x + x;
+            let square = Rect::new(x, middle - w / 2.0, w, w);
+            match sign {
+                Sign::Glyph { glyph, tone, .. } => {
+                    let color = match tone {
+                        Tone::Normal => c.text,
+                        Tone::Dim => c.text3,
+                        Tone::Caution => c.caution,
+                    };
+                    p.glyph(*glyph, square, w, color);
+                }
+                Sign::Number(text) => {
+                    p.text(text, Rect::new(x, r.y, w + 1.0, r.h), NUMBER, c.text);
+                }
+                Sign::Both(wifi) => {
+                    let s = self.size;
+                    p.glyph('\u{E839}', Rect::new(x, middle - s / 2.0, s, s), s, c.text);
+                    let small = (s * 0.6).round();
+                    let at = Rect::new(x + w - small, middle + s / 2.0 - small, small, small);
+                    p.glyph(*wifi, at, small, c.text);
+                }
+                Sign::Battery(b) => self.battery(p, *b, x, middle, c),
+            }
+        }
+    }
+
+    fn battery(&self, p: &Painter, b: Battery, x: f32, middle: f32, c: &Palette) {
+        let size = self.size + 1.0;
+        let (w, h) = ((size * 1.5).round(), (size * 0.72).round());
+        let body = Rect::new(x, middle - h / 2.0, w, h);
+        p.outline(body, 3.0, c.text);
+        let cap = (h * 0.42).round();
+        p.fill(
+            Rect::new(x + w + 0.5, middle - cap / 2.0, 2.0, cap),
+            1.0,
+            c.text2,
+        );
+        let mut inner = body.inset(2.7);
+        inner.w = (inner.w * b.percent as f32 / 100.0).max(1.5);
+        let color = match (b.plugged, b.percent < 20, c.light) {
+            (true, _, true) => Color(0xFF0F_7B0F),
+            (true, _, false) => Color(0xFF6C_CB5F),
+            (false, true, true) => Color(0xFFC4_2B1C),
+            (false, true, false) => Color(0xFFFF_99A4),
+            _ => c.text,
+        };
+        if b.percent > 0 {
+            p.fill(inner, 1.5, color);
+        }
+    }
+}
+
+/// What the icons mean, in lines.
+pub fn explain(now: &Status) -> String {
+    let n = &now.network;
+    let mut lines = vec![match (n.connected(), n.has_wifi) {
+        (true, _) => n.name.clone(),
+        (false, true) => t("Wi-Fi: not connected").into(),
+        (false, false) => t("No connection").into(),
+    }];
+    for (what, apps) in [
+        ("Microphone", &now.listening),
+        ("Camera", &now.watching),
+        ("Location", &now.locating),
+    ] {
+        if !apps.is_empty() {
+            lines.push(format!("{}: {}", t(what), apps.join(", ")));
+        }
+    }
+    lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use system::Network;
+
+    #[test]
+    fn only_what_there_is() {
+        let s = Settings::default();
+        let gfx = Gfx::new().unwrap();
+        // without a network there is still its dim sign
+        assert_eq!(Signs::new(&s, &Status::default()).all.len(), 1);
+        let now = Status {
+            network: Network {
+                wifi: Some(2),
+                cable: true,
+                ..Default::default()
+            },
+            battery: Some(Battery {
+                percent: 50,
+                plugged: false,
+            }),
+            quiet: true,
+            ..Default::default()
+        };
+        let signs = Signs::new(&s, &now);
+        assert_eq!(signs.all.len(), 4);
+        assert!(signs.width(&gfx) > 80.0);
+        assert_eq!(Signs::default().width(&gfx), 0.0);
+        assert_eq!(volume_glyph(0.5, true), volume_glyph(0.0, false));
+    }
+}

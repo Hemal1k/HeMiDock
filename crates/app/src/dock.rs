@@ -5,6 +5,7 @@ use crate::clock;
 use crate::layout::{Content, Places, Sizes, places};
 use crate::preview::{self, Preview};
 use crate::search::Search;
+use crate::status::{self, Signs};
 use crate::tray::{Clicks, Items, Overflow, cursor};
 use config::{Pin, Settings};
 use logic::text::{t, t1};
@@ -17,6 +18,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
+use system::Watch;
 use ui::*;
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_SHIFT};
@@ -29,6 +31,7 @@ pub enum Part {
     App(usize),
     Tray(usize),
     Arrow,
+    Status,
     Clock,
 }
 
@@ -86,7 +89,7 @@ impl Look {
         ]
     }
 
-    pub fn places(&self, gfx: &Gfx, tray: usize, arrow: bool) -> Places {
+    pub fn places(&self, gfx: &Gfx, tray: usize, arrow: bool, status: f32) -> Places {
         let time = self.time.borrow();
         let [a, b] = self.clock_styles();
         let clock = gfx.measure(&time.0, a).max(gfx.measure(&time.1, b)) + 16.0;
@@ -101,6 +104,7 @@ impl Look {
             apps: &apps,
             tray,
             arrow,
+            status,
             clock,
         };
         places(&self.settings, &self.sizes, content)
@@ -201,7 +205,15 @@ impl Look {
 
     /// The whole dock in one picture.
     #[cfg(test)]
-    pub fn paint(&self, p: &Painter, places: &Places, hot: Option<Part>, c: &Palette) {
+    pub fn paint(
+        &self,
+        p: &Painter,
+        places: &Places,
+        hot: Option<Part>,
+        signs: &Signs,
+        gfx: &Gfx,
+        c: &Palette,
+    ) {
         if let Some(r) = hot.and_then(|h| place_of(places, h)) {
             p.fill(r, 6.0, c.hover);
         }
@@ -213,6 +225,9 @@ impl Look {
             p.at(r.x, r.y, |p| self.app(p, i, r.w, c));
         }
         self.marks(p, places, &HashMap::new(), c);
+        if let Some(r) = places.status {
+            signs.paint(p, gfx, r, c);
+        }
         if let Some(r) = places.clock {
             self.clock(p, r, c);
         }
@@ -225,6 +240,7 @@ fn place_of(p: &Places, part: Part) -> Option<Rect> {
         Part::App(i) => p.apps.get(i).copied(),
         Part::Tray(i) => p.tray.get(i).copied(),
         Part::Arrow => p.arrow,
+        Part::Status => p.status,
         Part::Clock => p.clock,
     }
 }
@@ -240,6 +256,7 @@ struct Layers {
     marks: Layer,
     /// The tray icons and the arrow.
     tray: Layer,
+    status: Option<Layer>,
     clock: Option<Layer>,
 }
 
@@ -255,6 +272,8 @@ pub struct TrayParts {
 pub struct Dock {
     me: OnceCell<Weak<Dock>>,
     preview: Rc<Preview>,
+    watch: Watch,
+    signs: RefCell<Signs>,
     tray: RefCell<Option<Rc<TrayParts>>>,
     items: RefCell<Rc<Items>>,
     tip: Rc<Tooltip>,
@@ -305,11 +324,14 @@ impl Dock {
         let window = Window::new(ui, crate::TITLE, WindowKind::Bar)?;
         let waker = window.waker();
         let tasks = Tasks::new(move || waker.wake())?;
+        let watch = Watch::new(move || waker.wake());
         let known = Known::default();
         let entries = apps::entries(&pins, tasks.list(), &known);
         let dock = Rc::new(Dock {
             me: OnceCell::new(),
             preview: Preview::new(ui)?,
+            watch,
+            signs: RefCell::default(),
             tray: RefCell::default(),
             items: RefCell::default(),
             tip: Tooltip::new(ui)?,
@@ -433,6 +455,36 @@ impl Dock {
         layer.draw(ui, |p| look.app(p, i, r.w, &ui.palette()))
     }
 
+    fn update_status(&self) -> Result<()> {
+        let new = Signs::new(&self.look().settings, &self.watch.last());
+        let old = self.signs.replace(new);
+        let (gfx, new) = (self.window.ui().gfx(), self.signs.borrow().clone());
+        if new == old {
+            Ok(())
+        } else if new.width(gfx) == old.width(gfx) {
+            self.draw_status()
+        } else {
+            self.build()
+        }
+    }
+
+    fn draw_status(&self) -> Result<()> {
+        let Some(l) = self.layers() else {
+            return Ok(());
+        };
+        let (Some(layer), Some(r)) = (&l.status, l.places.status) else {
+            return Ok(());
+        };
+        let (ui, r) = (self.window.ui(), Rect::new(0.0, 0.0, r.w, r.h));
+        let colors = ui.palette();
+        layer.draw(ui, |p| {
+            if self.hot.get() == Some(Part::Status) {
+                p.fill(r, 4.0, colors.hover);
+            }
+            self.signs.borrow().paint(p, ui.gfx(), r, &colors);
+        })
+    }
+
     fn draw_marks(&self) -> Result<()> {
         let Some(l) = self.layers() else {
             return Ok(());
@@ -483,7 +535,12 @@ impl Dock {
         let (screen, scale) = monitor_bounds(self.monitor);
         let (look, ui) = (self.look(), self.window.ui());
         let items = self.items();
-        let places = look.places(ui.gfx(), items.pinned.len(), !items.hidden.is_empty());
+        let places = look.places(
+            ui.gfx(),
+            items.pinned.len(),
+            !items.hidden.is_empty(),
+            self.signs.borrow().width(ui.gfx()),
+        );
         let px = |points: f32| (points * scale).round() as i32;
         let (w, h) = (px(places.width), px(look.sizes.height()));
         let gap = px(look.settings.bottom_margin as f32);
@@ -527,6 +584,7 @@ impl Dock {
             }
         }
         let tray = add(whole)?;
+        let status = places.status.map(add).transpose()?;
         let clock = places.clock.map(add).transpose()?;
         *self.layers.borrow_mut() = Some(Rc::new(Layers {
             places,
@@ -536,11 +594,13 @@ impl Dock {
             apps,
             marks,
             tray,
+            status,
             clock,
         }));
         self.point(None)?;
         self.draw_marks()?;
         self.draw_tray()?;
+        self.draw_status()?;
         self.draw_clock()
     }
 
@@ -567,7 +627,7 @@ impl Dock {
         let p = &layers.places;
         let apps = (0..p.apps.len()).map(Part::App);
         let tray = (0..p.tray.len()).map(Part::Tray);
-        let single = [Part::Start, Part::Arrow, Part::Clock].into_iter();
+        let single = [Part::Start, Part::Arrow, Part::Status, Part::Clock].into_iter();
         let mut parts = single.chain(apps).chain(tray);
         parts.find(|part| place_of(p, *part).is_some_and(|r| r.contains(x, y)))
     }
@@ -608,6 +668,7 @@ impl Dock {
         l.highlight.visual()?.SetOpacity(opacity)?;
         if changed {
             self.draw_tray()?;
+            self.draw_status()?;
             self.draw_clock()?;
         }
         Ok(())
@@ -633,6 +694,12 @@ impl Dock {
             let mut at = self.above(0.0);
             at.x = (place.left + place.right) / 2;
             self.tip.show(&icon.title, at);
+        }
+        if new == Some(Part::Status)
+            && let Some(r) = self.layers().and_then(|l| l.places.status)
+        {
+            let text = status::explain(&self.watch.last());
+            self.tip.show(&text, self.above(r.x + r.w / 2.0));
         }
         if let Some(Part::App(i)) = new
             && let Some(l) = self.layers()
@@ -738,6 +805,11 @@ impl Dock {
                 let at = self.above(r.x + r.w / 2.0);
                 t.overflow.toggle(self.items().hidden.clone(), size, at)
             }),
+            // the own control center comes later
+            Part::Status => {
+                programs::open("ms-actioncenter:controlcenter/&showFooter=true", "", false);
+                Ok(())
+            }
             Part::Start => self.search.toggle(self.above(r.x + r.w / 2.0)),
             Part::App(i) => {
                 let look = self.look();
@@ -943,6 +1015,9 @@ impl Dock {
             }
             Event::Wheel(wheel) => {
                 let look = self.look();
+                if self.hot.get() == Some(Part::Status) {
+                    self.watch.change_volume(wheel.signum() * 0.02);
+                }
                 if let Some(Part::App(i)) = self.hot.get()
                     && let Some(w) = preview::next(&look.entries[i], wheel)
                 {
@@ -959,6 +1034,7 @@ impl Dock {
                 self.window.stop_timer(SOON);
                 self.waiting.set(false);
                 self.update_apps()?;
+                self.update_status()?;
                 self.update_tray()
             }
             Event::Timer(TICK) => {
@@ -986,7 +1062,10 @@ impl Dock {
                 let items = self.items();
                 let (tray, arrow) = (items.pinned.len(), !items.hidden.is_empty());
                 let gfx = self.window.ui().gfx();
-                let width = self.look().places(gfx, tray, arrow).width;
+                let width = self
+                    .look()
+                    .places(gfx, tray, arrow, self.signs.borrow().width(gfx))
+                    .width;
                 if self.layers().is_some_and(|l| l.places.width == width) {
                     self.draw_clock()
                 } else {

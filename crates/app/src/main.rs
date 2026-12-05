@@ -7,6 +7,7 @@ mod dock;
 mod layout;
 mod preview;
 mod search;
+mod status;
 mod tray;
 
 use config::{Pin, Settings};
@@ -196,15 +197,32 @@ mod tests {
             window(r"C:\nothing.exe", false, None),
         ];
         let entries = apps::entries(pins, windows, &apps::Known::default());
+        let now = system::Status {
+            network: system::Network {
+                wifi: Some(3),
+                ..Default::default()
+            },
+            sound: Some(system::sound::Level {
+                volume: 0.5,
+                muted: false,
+            }),
+            battery: Some(system::Battery {
+                percent: 64,
+                plugged: true,
+            }),
+            listening: vec!["Teams".into()],
+            ..Default::default()
+        };
+        let signs = status::Signs::new(settings, &now);
         for (light, name, back) in [(false, "dark", 0xFF20_2020), (true, "light", 0xFFF3_F3F3)] {
             let colors = Palette::new(light, ui.palette().accent);
             let back = Color(back);
             for scale in [1.0, 1.5] {
                 let look = Look::new(settings.clone(), entries.clone(), scale, None);
-                let places = look.places(gfx, 0, false);
+                let places = look.places(gfx, 0, false, signs.width(gfx));
                 let (w, h) = (places.width, look.sizes.height());
                 let hot = Some(Part::App(0));
-                let draw = |p: &ui::Painter| look.paint(p, &places, hot, &colors);
+                let draw = |p: &ui::Painter| look.paint(p, &places, hot, &signs, gfx, &colors);
                 let dock = gfx.off_screen(w, h, scale, back, draw)?;
                 dock.save_png(&folder.join(format!("dock-{name}-{scale}.png")))?;
             }
