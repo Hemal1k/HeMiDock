@@ -257,7 +257,7 @@ mod tests {
             let draw = |p: &ui::Painter| Menu::paint(p, &items, Some(0), w, &colors);
             let menu = gfx.off_screen(w, h, 1.5, back, draw)?;
             menu.save_png(&folder.join(format!("menu-{name}.png")))?;
-            let start = start::Start::new(ui, &config::test_folder())?;
+            let start = start::Start::new(ui, &config::test_folder(), None)?;
             let spotlight = spotlight::Spotlight::new(ui, start.clone())?;
             for (page, all, query) in [
                 ("pinned", false, ""),

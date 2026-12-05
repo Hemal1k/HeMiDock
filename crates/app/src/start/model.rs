@@ -148,6 +148,33 @@ const MOST_APPS: usize = 8;
 
 impl Model {
     /// The name of a pinned app: from the list of apps, else as the shell calls it.
+    /// Pinned to Start, alone or in a group.
+    pub fn is_pinned(&self, key: &str) -> bool {
+        let same = |k: &String| k.eq_ignore_ascii_case(key);
+        self.pins.iter().any(same) || self.own.values().any(|o| o.items.iter().any(same))
+    }
+
+    /// Out of Start, also out of its group; a group of one app is no group any more.
+    pub fn unpin(&mut self, key: &str) {
+        let same = |k: &String| k.eq_ignore_ascii_case(key);
+        self.pins.retain(|k| !same(k));
+        let groups: Vec<String> = self.own.keys().filter(|k| is_group(k)).cloned().collect();
+        for g in groups {
+            let Some(own) = self.own.get_mut(&g) else {
+                continue;
+            };
+            own.items.retain(|k| !same(k));
+            if own.items.len() < 2 {
+                let rest = std::mem::take(&mut own.items);
+                self.own.remove(&g);
+                if let Some(at) = self.pins.iter().position(|k| k.eq_ignore_ascii_case(&g)) {
+                    self.pins.splice(at..=at, rest);
+                }
+            }
+        }
+        self.own.remove(&key.to_lowercase());
+    }
+
     pub fn own(&self, key: &str) -> Option<&Own> {
         self.own.get(&key.to_lowercase())
     }
@@ -355,6 +382,20 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unpinning_dissolves_a_small_group() {
+        let own = read_own(r#"{"group:ab":{"Name":"G","Items":["a","b"]}}"#);
+        let mut m = Model {
+            pins: vec!["x".into(), "group:ab".into()],
+            own,
+            ..Model::default()
+        };
+        assert!(m.is_pinned("A") && m.is_pinned("x"));
+        m.unpin("a");
+        assert_eq!(m.pins, ["x", "b"]);
+        assert!(m.own.is_empty() && !m.is_pinned("a"));
+    }
 
     #[test]
     fn groups_and_own_names() {

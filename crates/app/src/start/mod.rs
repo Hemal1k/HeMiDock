@@ -408,6 +408,18 @@ fn user_picture(px: u32) -> Option<Pixels> {
         .and_then(|p| shell_photo(&p, px).ok())
 }
 
+/// Pins a program or app of Start to the dock, or takes it away.
+type SetPin = dyn Fn(&str, bool);
+
+/// The name and picture of the account.
+type User = (String, Option<Rc<Pixels>>);
+
+/// The pins of the dock, for the menu of an app in Start: whether a program or app is there, and pinning it or not.
+pub struct TaskbarPins {
+    pub has: Box<dyn Fn(&str) -> bool>,
+    pub set: Box<SetPin>,
+}
+
 /// Loads the apps on a thread of its own, the window learns it by its waker.
 type Loaded = Arc<Mutex<Option<(Vec<catalog::App>, Vec<catalog::Folder>)>>>;
 
@@ -429,13 +441,20 @@ pub struct Start {
     icons: RefCell<HashMap<String, Option<Rc<Pixels>>>>,
     /// The letter index is shown instead of the list.
     letters: Cell<bool>,
+    /// Where the pins are written: only into the test copy.
+    save: Option<std::path::PathBuf>,
+    taskbar: RefCell<Option<Rc<TaskbarPins>>>,
     /// The name and picture of the account, read once.
-    user: RefCell<Option<(String, Option<Rc<Pixels>>)>>,
+    user: RefCell<Option<User>>,
 }
 
 impl Start {
     /// `folder` holds `startpins.json` and `app-usage.json`.
-    pub fn new(ui: &Rc<Ui>, folder: &std::path::Path) -> Result<Rc<Start>> {
+    pub fn new(
+        ui: &Rc<Ui>,
+        folder: &std::path::Path,
+        save: Option<&std::path::Path>,
+    ) -> Result<Rc<Start>> {
         let read = |name: &str| std::fs::read_to_string(folder.join(name)).unwrap_or_default();
         let pins = config::tray::read(&read("startpins.json")).unwrap_or_default();
         let own = model::read_own(&read("startpins-own.json"));
@@ -474,6 +493,8 @@ impl Start {
             icons: RefCell::default(),
             letters: Cell::default(),
             user: RefCell::default(),
+            save: save.map(std::path::Path::to_path_buf),
+            taskbar: RefCell::default(),
         });
         *start.me.borrow_mut() = Rc::downgrade(&start);
         let weak: Weak<Start> = Rc::downgrade(&start);
@@ -483,6 +504,28 @@ impl Start {
 
     pub fn shown(&self) -> bool {
         self.window.visible()
+    }
+
+    pub fn set_taskbar(&self, pins: TaskbarPins) {
+        *self.taskbar.borrow_mut() = Some(Rc::new(pins));
+    }
+
+    /// Pinned or not, written into `startpins.json` of the test copy.
+    fn pin(&self, key: &str, on: bool) {
+        let mut m = self.model.borrow_mut();
+        if on {
+            if !m.is_pinned(key) {
+                m.pins.push(key.to_string());
+            }
+        } else {
+            m.unpin(key);
+        }
+        if let Some(folder) = &self.save {
+            let text = config::tray::write(&m.pins);
+            if let Err(e) = std::fs::write(folder.join("startpins.json"), text) {
+                eprintln!("startpins.json: {e}");
+            }
+        }
     }
 
     /// Over the point of the screen (pixels), as a fresh Start: pinned apps, empty search.
@@ -1119,6 +1162,7 @@ impl Start {
         let mut items = vec![
             MenuItem::new('\u{E8A7}', t("Open"), run(false)),
             MenuItem::new('\u{E7EF}', t("Run as administrator"), run(true)),
+            MenuItem::line(),
         ];
         let model = self.model.borrow();
         let exe = model
@@ -1126,6 +1170,39 @@ impl Start {
             .iter()
             .find(|a| a.key == item.key)
             .and_then(|a| a.exe.clone());
+        // Start
+        let pinned = model.is_pinned(&item.key);
+        let (me, key) = (self.me.borrow().clone(), item.key.clone());
+        let text = if pinned {
+            "Unpin from Start"
+        } else {
+            "Pin to Start"
+        };
+        let glyph = if pinned { '\u{E77A}' } else { '\u{E718}' };
+        let program = exe.clone();
+        items.push(MenuItem::new(glyph, t(text), move || {
+            if let Some(start) = me.upgrade() {
+                start.pin(&key, !pinned);
+                if let Some(p) = &program {
+                    start.pin(p, !pinned);
+                }
+                let _ = start.redraw();
+            }
+        }));
+        // the dock, by the program when there is one
+        if let Some(taskbar) = self.taskbar.borrow().clone() {
+            let key = exe.clone().unwrap_or_else(|| item.key.clone());
+            let on = (taskbar.has)(&key);
+            let text = if on {
+                "Unpin from taskbar"
+            } else {
+                "Pin to taskbar"
+            };
+            let glyph = if on { '\u{E77A}' } else { '\u{E718}' };
+            items.push(MenuItem::new(glyph, t(text), move || {
+                (taskbar.set)(&key, !on)
+            }));
+        }
         let exe = exe.or_else(|| (!item.key.starts_with("shell:")).then(|| item.key.clone()));
         if let Some(exe) = exe {
             items.push(MenuItem::new(

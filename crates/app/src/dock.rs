@@ -422,7 +422,7 @@ impl Dock {
         let waker = window.waker();
         let tasks = Tasks::new(move || waker.wake())?;
         let watch = Rc::new(Watch::new(move || waker.wake()));
-        let start = Start::new(ui, folder)?;
+        let start = Start::new(ui, folder, save.as_deref())?;
         let s = &settings;
         keys::set_shortcuts(&s.hotkeys);
         // the quick search has a shortcut by default, so the hook is always on, as in the original; only in place of
@@ -484,6 +484,15 @@ impl Dock {
         });
         let weak: Weak<Dock> = Rc::downgrade(&dock);
         let _ = dock.me.set(weak.clone());
+        let (has, set) = (weak.clone(), weak.clone());
+        dock.start.set_taskbar(crate::start::TaskbarPins {
+            has: Box::new(move |key| has.upgrade().is_some_and(|d| d.has_pin(key))),
+            set: Box::new(move |key, on| {
+                if let Some(Err(e)) = set.upgrade().map(|d| d.pin_from_start(key, on)) {
+                    eprintln!("{e}");
+                }
+            }),
+        });
         dock.window.set_handler(weak);
         dock.build()?;
         dock.window.show();
@@ -1158,6 +1167,66 @@ impl Dock {
             if let Some(Err(e)) = me.upgrade().map(|d| run(&d)) {
                 eprintln!("{e}");
             }
+        }
+    }
+
+    /// A program or app of Start is in the dock: by its path, its app id or the program of a pinned shortcut.
+    fn has_pin(&self, key: &str) -> bool {
+        !self.pins_of(key).is_empty()
+    }
+
+    /// The places of the pins of a program or app of Start.
+    fn pins_of(&self, key: &str) -> Vec<usize> {
+        let look = self.look();
+        let pins = self.pins.borrow();
+        let by_program = |i: usize| {
+            let program = |e: &&Entry| e.pin == Some(i) && e.program.is_some();
+            let program = look
+                .entries
+                .iter()
+                .find(program)
+                .and_then(|e| e.program.as_deref());
+            program.is_some_and(|x| x.eq_ignore_ascii_case(key))
+        };
+        let path = |p: &Pin| {
+            p.path
+                .as_deref()
+                .is_some_and(|x| x.eq_ignore_ascii_case(key))
+        };
+        let lower = key.to_lowercase();
+        let id = |p: &Pin| {
+            p.app_id
+                .as_deref()
+                .is_some_and(|id| lower.ends_with(&id.to_lowercase()))
+        };
+        (0..pins.len())
+            .filter(|&i| path(&pins[i]) || id(&pins[i]) || by_program(i))
+            .collect()
+    }
+
+    fn pin_from_start(&self, key: &str, on: bool) -> Result<()> {
+        if on == self.has_pin(key) {
+            return Ok(());
+        }
+        let key = key.to_string();
+        if on {
+            let name = programs::name(&key).or_else(|| {
+                let file = Path::new(&key).file_stem()?;
+                Some(file.to_string_lossy().into_owned())
+            });
+            let pin = Pin {
+                path: Some(key),
+                name,
+                ..Default::default()
+            };
+            self.change_pins(|pins| pins.push(pin))
+        } else {
+            let gone = self.pins_of(&key);
+            self.change_pins(|pins| {
+                for i in gone.into_iter().rev() {
+                    pins.remove(i);
+                }
+            })
         }
     }
 
