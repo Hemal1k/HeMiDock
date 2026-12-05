@@ -19,6 +19,8 @@ pub struct Facts {
     pub legacy_gpu: bool,
     /// A modem for mobile data.
     pub mobile: bool,
+    /// The apps with icons in the notification area now: program and name, by the name.
+    pub tray_apps: Vec<(String, String)>,
 }
 
 pub type When = fn(&Settings, &Facts) -> bool;
@@ -50,6 +52,26 @@ pub enum Row {
     Item(List, usize, usize),
     /// Room between the groups of a list.
     Gap,
+    /// The app of `Facts::tray_apps` at this place: shown or hidden for good.
+    Tray(usize),
+}
+
+/// The icons of the program are not hidden for good (the paths are compared without case, as Windows does).
+pub fn tray_shown(s: &Settings, path: &str) -> bool {
+    !items::split(&s.tray_hidden)
+        .iter()
+        .any(|h| h.eq_ignore_ascii_case(path))
+}
+
+pub fn set_tray_shown(s: &mut Settings, path: &str, shown: bool) {
+    let mut hidden: Vec<&str> = items::split(&s.tray_hidden)
+        .into_iter()
+        .filter(|h| !h.eq_ignore_ascii_case(path))
+        .collect();
+    if !shown {
+        hidden.push(path);
+    }
+    s.tray_hidden = hidden.join("|");
 }
 
 /// The lists of items of the sub-pages.
@@ -375,6 +397,17 @@ fn side_page(r: &mut Rows) {
     list_rows(r, List::Places, &groups, 0);
 }
 
+fn icons_page(r: &mut Rows, f: &Facts) {
+    r.hint("Apps that show an icon in the notification area now. Turned off, the app has no icon there at all (not under the arrow either).");
+    if f.tray_apps.is_empty() {
+        r.hint("No app shows an icon there now.");
+    }
+    r.add("", None, Row::Gap);
+    for n in 0..f.tray_apps.len() {
+        r.add("", None, Row::Tray(n));
+    }
+}
+
 fn power_page(r: &mut Rows) {
     r.hint("Shut down, restart, lock…");
     list_rows(r, List::Power, &crate::start::POWER_ITEMS, 0);
@@ -673,7 +706,9 @@ fn status(r: &mut Rows, f: &Facts) {
     );
     r.header("System tray");
     r.toggle("System tray icons", None, "ShowTrayArea");
-    r.later("Choice of icons").when(|s, _| s.show_tray_area);
+    let icons = Row::Nav("icons");
+    r.add("Choice of icons", Some("Apps that can show an icon"), icons)
+        .when(|s, _| s.show_tray_area);
     r.hint("Drag an icon onto the arrow or back to hide or show it (or Ctrl + click).");
     r.header("Status icons");
     r.hint("A click on them opens the control center.");
@@ -863,6 +898,7 @@ pub fn pages(f: &Facts) -> Vec<Page> {
         sub("menu", "dock", "Start button menu", menu_page),
         sub("side", "start", "Start menu side column", side_page),
         sub("power", "start", "Items of the power button", power_page),
+        sub("icons", "status", "Choice of icons", |r| icons_page(r, f)),
     ]
 }
 
@@ -980,7 +1016,11 @@ pub fn search(pages: &[Page], s: &Settings, f: &Facts, query: &str) -> Vec<(usiz
                 section = item.title;
                 continue;
             }
-            if matches!(item.row, Row::Hint | Row::Quick(..) | Row::Gap) || !item.shown(s, f) {
+            let without = matches!(
+                item.row,
+                Row::Hint | Row::Quick(..) | Row::Gap | Row::Tray(_)
+            );
+            if without || !item.shown(s, f) {
                 continue;
             }
             let note = item.note.map(t).unwrap_or_default();
@@ -1134,5 +1174,27 @@ mod tests {
             .find(|i| i.title == "Corner radius")
             .unwrap();
         assert!(corner.more && corner.shown(&s, &one));
+    }
+
+    #[test]
+    fn tray_icons_hidden_for_good() {
+        let mut s = Settings::default();
+        set_tray_shown(&mut s, "C:/A/a.exe", false);
+        set_tray_shown(&mut s, "C:/B/b.exe", false);
+        assert!(!tray_shown(&s, "c:/a/A.EXE"));
+        set_tray_shown(&mut s, "c:/a/a.exe", true);
+        assert_eq!(s.tray_hidden, "C:/B/b.exe");
+    }
+
+    #[test]
+    fn lists_of_the_sub_pages() {
+        let mut s = Settings::default();
+        assert_eq!(list_id(&s, List::Power, 1, 0), Some("Sleep"));
+        move_in_list(&mut s, List::Power, "Shut down", -1);
+        assert_eq!(list_id(&s, List::Power, 1, 1), Some("Shut down"));
+        assert!(list_shown(&s, List::Menu, "Run"));
+        set_list_shown(&mut s, List::Menu, "Run", false);
+        assert!(!list_shown(&s, List::Menu, "Run"));
+        assert_eq!(s.power_menu_hidden, "Run");
     }
 }

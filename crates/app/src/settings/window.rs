@@ -85,6 +85,7 @@ struct View {
 }
 
 type Change = Box<dyn Fn(&dyn Fn(&mut Settings))>;
+type TraySource = Box<dyn Fn() -> Vec<String>>;
 
 pub struct SettingsWindow {
     me: RefCell<Weak<SettingsWindow>>,
@@ -104,6 +105,8 @@ pub struct SettingsWindow {
     focus: Cell<Focus>,
     on_change: RefCell<Option<Change>>,
     windows_light: Cell<bool>,
+    /// The programs with icons in the notification area now.
+    tray_source: RefCell<Option<TraySource>>,
     /// The page a sub-page goes back to.
     back: Cell<usize>,
     /// The row of the shortcut being recorded.
@@ -134,6 +137,7 @@ impl SettingsWindow {
             windows_light: Cell::new(true),
             recording: Cell::default(),
             back: Cell::default(),
+            tray_source: RefCell::default(),
             note: RefCell::default(),
         });
         *me.me.borrow_mut() = Rc::downgrade(&me);
@@ -143,6 +147,19 @@ impl SettingsWindow {
     }
 
     /// Where the changes go (the dock keeps the settings).
+    pub fn set_tray_source(&self, source: impl Fn() -> Vec<String> + 'static) {
+        *self.tray_source.borrow_mut() = Some(Box::new(source));
+    }
+
+    /// The facts of the PC with the apps of the notification area as they are now.
+    fn read_facts(&self) {
+        let mut f = facts();
+        if let Some(source) = &*self.tray_source.borrow() {
+            f.tray_apps = tray_apps(source());
+        }
+        *self.facts.borrow_mut() = f;
+    }
+
     pub fn set_on_change(&self, change: impl Fn(&dyn Fn(&mut Settings)) + 'static) {
         *self.on_change.borrow_mut() = Some(Box::new(change));
     }
@@ -154,7 +171,7 @@ impl SettingsWindow {
     /// Opens the window on the monitor under the mouse, at a page when its id is given ("dock", "clock" …).
     pub fn open(&self, settings: &Settings, page: Option<&str>) -> Result<()> {
         *self.settings.borrow_mut() = settings.clone();
-        *self.facts.borrow_mut() = facts();
+        self.read_facts();
         self.windows_light.set(system::theme::windows_light());
         self.rebuild();
         if let Some(n) = page.and_then(|id| self.pages.borrow().iter().position(|p| p.id == id)) {
@@ -311,7 +328,10 @@ impl SettingsWindow {
                     *y += h + 10.0 + GAP;
                 }
                 row => {
-                    let h = if matches!(row, Row::Info(_) | Row::Quick(..) | Row::Item(..)) {
+                    let h = if matches!(
+                        row,
+                        Row::Info(_) | Row::Quick(..) | Row::Item(..) | Row::Tray(_)
+                    ) {
                         52.0
                     } else {
                         CARD
@@ -520,6 +540,12 @@ impl SettingsWindow {
             let name = match item.row {
                 Row::Quick(tiles, n) => self.quick_id(tiles, n).map_or("", quick_name),
                 Row::Item(list, g, n) => pages::list_id(&s, list, g, n).map_or("", t),
+                Row::Tray(n) => {
+                    let f = self.facts.borrow();
+                    let name = f.tray_apps.get(n).map_or("", |a| a.1.as_str());
+                    p.text(name, title, BODY, c.text);
+                    ""
+                }
                 _ => t(item.title),
             };
             if matches!(item.row, Row::Nav(_)) && hot == Some(Spot::Row(placed.item)) {
@@ -642,6 +668,17 @@ impl SettingsWindow {
             Row::Info(text) => p.text(text, r, BODY_END, c.text2),
             Row::Later => p.text(t("Not in HeMiDockRs yet"), r, BODY_END, c.text2),
             Row::Nav(_) => p.glyph('\u{E76C}', r, 12.0, c.text),
+            Row::Tray(n) => {
+                let f = self.facts.borrow();
+                let Some((path, _)) = f.tray_apps.get(*n) else {
+                    return;
+                };
+                let on = pages::tray_shown(s, path);
+                let (switch, ..) = item_parts(r, false);
+                paint_switch(p, switch, on, lit, c);
+                let text = Rect::new(switch.x + 52.0, r.y, r.w - 52.0, r.h);
+                p.text(t(if on { "Shown" } else { "Hidden" }), text, BODY, c.text);
+            }
             Row::Item(list, g, n) => {
                 let Some(id) = pages::list_id(s, *list, *g, *n) else {
                     return;
@@ -758,6 +795,11 @@ impl SettingsWindow {
                 }
                 Row::Nav(_) => {
                     if placed.card.contains(x, y) {
+                        return Some(Spot::Row(i));
+                    }
+                }
+                Row::Tray(_) => {
+                    if placed.control.inset(-4.0).contains(x, y) {
                         return Some(Spot::Row(i));
                     }
                 }
@@ -1018,7 +1060,19 @@ impl SettingsWindow {
                     self.window.capture();
                 }
             }
+            Row::Tray(n) => {
+                let path = self.facts.borrow().tray_apps.get(n).map(|a| a.0.clone());
+                if let Some(path) = path {
+                    let on = pages::tray_shown(&s, &path);
+                    self.change(|s| pages::set_tray_shown(s, &path, !on));
+                }
+            }
             Row::Nav(id) => {
+                if id == "icons" {
+                    // the apps of the notification area as they are now
+                    self.read_facts();
+                    self.rebuild();
+                }
                 let n = self.pages.borrow().iter().position(|p| p.id == id);
                 if let Some(n) = n {
                     let from = self.page.get();
@@ -1238,6 +1292,12 @@ impl SettingsWindow {
             battery: true,
             bluetooth: true,
             keyboards: true,
+            tray_apps: [
+                ("Steam", r"C:\Steam\steam.exe"),
+                ("Teams", r"C:\Teams\ms-teams.exe"),
+            ]
+            .map(|(name, path)| (path.to_string(), name.to_string()))
+            .to_vec(),
             ..Facts::default()
         };
         self.rebuild();
@@ -1355,6 +1415,12 @@ fn control_place(gfx: &ui::Gfx, row: &Row, card: Rect, s: &Settings) -> Rect {
         Row::Quick(..) => middle(124.0, BOX),
         Row::Nav(_) => middle(20.0, BOX),
         Row::Item(List::Places, ..) => middle(100.0, BOX),
+        Row::Tray(_) => {
+            let text = gfx
+                .measure(t("Shown"), BODY)
+                .max(gfx.measure(t("Hidden"), BODY));
+            middle(52.0 + text, BOX)
+        }
         Row::Item(..) => middle(100.0 + 2.0 * BOX + 8.0, BOX),
         Row::Header | Row::Hint | Row::Gap => card,
     }
@@ -1395,6 +1461,24 @@ fn time_of(text: &str) -> Option<String> {
 }
 
 /// What the PC has, for the rows only for it.
+/// The programs of the icons once each, with their names, by the name.
+fn tray_apps(paths: Vec<String>) -> Vec<(String, String)> {
+    let mut apps: Vec<(String, String)> = vec![];
+    for path in paths.into_iter().filter(|p| !p.is_empty()) {
+        if apps.iter().any(|a| a.0.eq_ignore_ascii_case(&path)) {
+            continue;
+        }
+        let name = shell::programs::name(&path).filter(|n| !n.trim().is_empty());
+        let stem = std::path::Path::new(&path)
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string());
+        let name = name.or(stem).unwrap_or_else(|| path.clone());
+        apps.push((path, name));
+    }
+    apps.sort_by_key(|a| a.1.to_lowercase());
+    apps
+}
+
 fn facts() -> Facts {
     let monitors = ui::monitor_sizes().into_iter().enumerate();
     let name = |n: usize| match n {
@@ -1412,6 +1496,7 @@ fn facts() -> Facts {
         launcher: false,
         legacy_gpu: system::quick::legacy_gpu(),
         mobile: system::radios::state(system::radios::Kind::Mobile).is_some(),
+        tray_apps: vec![],
     }
 }
 

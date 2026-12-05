@@ -509,6 +509,12 @@ impl Dock {
                 eprintln!("{e}");
             }
         });
+        let icons = weak.clone();
+        dock.settings_window.set_tray_source(move || {
+            let tray = icons.upgrade().and_then(|d| d.tray());
+            tray.map(|t| t.tray.icons().into_iter().map(|i| i.path).collect())
+                .unwrap_or_default()
+        });
         let opens = weak.clone();
         dock.start.set_on_settings(move || {
             if let Some(d) = opens.upgrade()
@@ -645,6 +651,11 @@ impl Dock {
         self.apply_look();
         self.theme.apply(&self.look().settings);
         apply_keys(&self.look().settings);
+        // the icons of the notification area: switched off or some of them hidden for good
+        self.read_tray(self.window.scale());
+        if let Some(t) = self.tray() {
+            t.overflow.update(&self.items().hidden);
+        }
         if self.settings_window.shown() {
             self.settings_window.update(&self.look().settings)?;
         }
