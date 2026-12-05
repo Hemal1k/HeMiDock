@@ -145,6 +145,42 @@ pub fn next(layout: i32, custom: &str) -> (i32, String) {
     (layout_of(choice), name)
 }
 
+/// The place of a rule for an app: maximized instead of a zone.
+pub const MAXIMIZED: &str = "max";
+
+/// Where the windows of apps open (`AppRules`, "chrome.exe=1|code.exe=max"): program and place, in their order; the
+/// names of the programs without regard to case, a later one wins.
+pub fn rules(stored: &str) -> Vec<(String, String)> {
+    let mut list: Vec<(String, String)> = vec![];
+    for part in stored.split('|').filter(|p| !p.is_empty()) {
+        let Some(eq) = part.find('=').filter(|&eq| eq > 0) else {
+            continue;
+        };
+        let (exe, place) = (&part[..eq], &part[eq + 1..]);
+        match list.iter_mut().find(|r| r.0.eq_ignore_ascii_case(exe)) {
+            Some(rule) => rule.1 = place.to_string(),
+            None => list.push((exe.to_string(), place.to_string())),
+        }
+    }
+    list
+}
+
+/// The rules with the place of `exe` set, or its rule gone (None).
+pub fn set_rule(stored: &str, exe: &str, place: Option<&str>) -> String {
+    let mut list = rules(stored);
+    let at = list.iter().position(|r| r.0.eq_ignore_ascii_case(exe));
+    match (at, place) {
+        (Some(i), Some(p)) => list[i].1 = p.to_string(),
+        (None, Some(p)) => list.push((exe.to_string(), p.to_string())),
+        (Some(i), None) => {
+            list.remove(i);
+        }
+        (None, None) => {}
+    }
+    let parts: Vec<String> = list.iter().map(|(e, p)| format!("{e}={p}")).collect();
+    parts.join("|")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,5 +220,23 @@ mod tests {
         assert_eq!(next(5, ""), (0, "Two columns".into()));
         assert_eq!(next(5, "A\t0,0,50,100"), (10, "A".into()));
         assert_eq!(next(10, "A\t0,0,50,100"), (0, "Two columns".into()));
+    }
+
+    #[test]
+    fn rules_for_apps() {
+        let stored = "chrome.exe=1|code.exe=max|=2|bad|Chrome.exe=0";
+        assert_eq!(
+            rules(stored),
+            [
+                ("chrome.exe".into(), "0".into()),
+                ("code.exe".into(), MAXIMIZED.into())
+            ]
+        );
+        assert_eq!(
+            set_rule(stored, "CODE.EXE", Some("2")),
+            "chrome.exe=0|code.exe=2"
+        );
+        assert_eq!(set_rule(stored, "chrome.exe", None), "code.exe=max");
+        assert_eq!(set_rule("", "a.exe", Some("0")), "a.exe=0");
     }
 }

@@ -613,6 +613,27 @@ impl Dock {
             tray.map(|t| t.tray.icons().into_iter().map(|i| i.path).collect())
                 .unwrap_or_default()
         });
+        let windows = weak.clone();
+        dock.settings_window.set_apps_source(move || {
+            let Some(d) = windows.upgrade() else {
+                return vec![];
+            };
+            // the file names of the apps with an open window, by the name
+            let mut apps: Vec<String> = vec![];
+            for e in &d.look().entries {
+                for w in &e.windows {
+                    let name = std::path::Path::new(&w.program).file_name();
+                    let name = name.map(|n| n.to_string_lossy().into_owned());
+                    if let Some(name) =
+                        name.filter(|n| !apps.iter().any(|a| a.eq_ignore_ascii_case(n)))
+                    {
+                        apps.push(name);
+                    }
+                }
+            }
+            apps.sort_by_key(|a| a.to_lowercase());
+            apps
+        });
         let opens = weak.clone();
         dock.start.set_on_settings(move || {
             if let Some(d) = opens.upgrade()
@@ -916,6 +937,8 @@ impl Dock {
         let s = &self.look().settings;
         let zones = logic::zones::layout(s.zone_layout, &s.zone_custom);
         let accent = self.window.ui().palette().accent.0 & 0xFF_FFFF;
+        // where the windows of chosen apps open: in a zone of this layout
+        shell::set_app_rules(logic::zones::rules(&s.app_rules), zones.clone());
         shell::zones::set(s.zones_on, zones, s.zone_key, accent);
     }
 

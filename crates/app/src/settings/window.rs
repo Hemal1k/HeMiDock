@@ -105,6 +105,8 @@ struct View {
 
 type Change = Box<dyn Fn(&dyn Fn(&mut Settings))>;
 type TraySource = Box<dyn Fn() -> Vec<String>>;
+/// The file names of the apps with an open window.
+type AppsSource = Box<dyn Fn() -> Vec<String>>;
 
 pub struct SettingsWindow {
     me: RefCell<Weak<SettingsWindow>>,
@@ -128,6 +130,7 @@ pub struct SettingsWindow {
     on_file: RefCell<Option<OnFile>>,
     /// The programs with icons in the notification area now.
     tray_source: RefCell<Option<TraySource>>,
+    apps_source: RefCell<Option<AppsSource>>,
     /// The folder of the settings, for the own picture of Start.
     folder: RefCell<Option<std::path::PathBuf>>,
     /// The preview of the own picture of Start, with its file.
@@ -163,6 +166,7 @@ impl SettingsWindow {
             recording: Cell::default(),
             back: Cell::default(),
             tray_source: RefCell::default(),
+            apps_source: RefCell::default(),
             on_file: RefCell::default(),
             folder: RefCell::default(),
             preview: RefCell::default(),
@@ -250,12 +254,18 @@ impl SettingsWindow {
         *self.tray_source.borrow_mut() = Some(Box::new(source));
     }
 
+    pub fn set_apps_source(&self, source: impl Fn() -> Vec<String> + 'static) {
+        *self.apps_source.borrow_mut() = Some(Box::new(source));
+    }
+
     /// The facts of the PC with the apps of the notification area as they are now.
     fn read_facts(&self) {
         let mut f = facts();
         if let Some(source) = &*self.tray_source.borrow() {
             f.tray_apps = tray_apps(source());
         }
+        let rules = logic::zones::rules(&self.settings.borrow().app_rules);
+        f.rules = rules.into_iter().map(|r| r.0).collect();
         *self.facts.borrow_mut() = f;
     }
 
@@ -658,6 +668,12 @@ impl SettingsWindow {
                     p.text(name, title, BODY, c.text);
                     ""
                 }
+                Row::Rule(n) => {
+                    let f = self.facts.borrow();
+                    let name = f.rules.get(n).map_or("", String::as_str);
+                    p.text(name, title, BODY, c.text);
+                    ""
+                }
                 _ => t(item.title),
             };
             if matches!(item.row, Row::Nav(_)) && hot == Some(Spot::Row(placed.item)) {
@@ -840,6 +856,23 @@ impl SettingsWindow {
                 let text = Rect::new(own.x + 24.0, choose.y, choose.w - 34.0, BOX);
                 p.text(t("Choose…"), text, BODY, c.text);
             }
+            Row::AddRule => {
+                button(r, lit);
+                let middle = Style::new(Font::Text, 14.0, Align::Middle);
+                p.text(t("Add…"), r, middle, c.text);
+            }
+            Row::Rule(n) => {
+                let (choice, remove) = rule_parts(p.gfx, r);
+                button(choice, lit);
+                let text = rule_choice(s, self.facts.borrow().rules.get(*n));
+                let at = Rect::new(choice.x + 12.0, choice.y, choice.w - 44.0, BOX);
+                p.text(&text, at, BODY, c.text);
+                let arrow = Rect::new(choice.x + choice.w - 30.0, choice.y, 18.0, BOX);
+                p.glyph('\u{E70D}', arrow, 12.0, c.text2);
+                button(remove, hot == Some(Spot::Clear(i)));
+                let middle = Style::new(Font::Text, 14.0, Align::Middle);
+                p.text(t("Remove"), remove, middle, c.text);
+            }
             Row::Tray(n) => {
                 let f = self.facts.borrow();
                 let Some((path, _)) = f.tray_apps.get(*n) else {
@@ -1017,9 +1050,18 @@ impl SettingsWindow {
                         return Some(Spot::Swatch(i, k));
                     }
                 }
-                Row::Tray(_) => {
+                Row::Tray(_) | Row::AddRule => {
                     if placed.control.inset(-4.0).contains(x, y) {
                         return Some(Spot::Row(i));
+                    }
+                }
+                Row::Rule(_) => {
+                    let (choice, remove) = rule_parts(self.window.ui().gfx(), placed.control);
+                    if choice.contains(x, y) {
+                        return Some(Spot::Row(i));
+                    }
+                    if remove.contains(x, y) {
+                        return Some(Spot::Clear(i));
                     }
                 }
                 Row::Item(list, ..) => {
@@ -1064,6 +1106,35 @@ impl SettingsWindow {
     }
 
     /// Changes the settings here and where they are kept.
+    /// The place of the windows of `exe` (None: its rule goes); the rows of the rules again.
+    fn set_rule(&self, exe: &str, place: Option<&str>) {
+        self.change(|s| s.app_rules = logic::zones::set_rule(&s.app_rules, exe, place));
+        self.read_facts();
+        self.rebuild();
+    }
+
+    /// A menu under the part `part` of the control of the row `i`.
+    fn menu_under(
+        &self,
+        i: usize,
+        part: impl Fn(Rect) -> Rect,
+        items: Vec<MenuItem>,
+    ) -> Result<()> {
+        let (w, _) = self.window.client_size();
+        let view = self.view(self.window.ui().gfx(), w);
+        if let Some(placed) = view.rows.iter().find(|p| p.item == i) {
+            let r = part(placed.control);
+            let on_screen = Rect::new(r.x, r.y + TOP - self.scroll.get(), r.w, r.h);
+            let screen = self.window.to_screen(on_screen);
+            let at = POINT {
+                x: (screen.left + screen.right) / 2,
+                y: screen.bottom,
+            };
+            self.menu.open(items, at)?;
+        }
+        Ok(())
+    }
+
     fn change(&self, change: impl Fn(&mut Settings)) {
         change(&mut self.settings.borrow_mut());
         if let Some(keep) = &*self.on_change.borrow() {
@@ -1237,11 +1308,18 @@ impl SettingsWindow {
                     _ => {}
                 }
             }
-            Spot::Clear(i) => {
-                if let Some(Row::Key(id)) = self.item(i).map(|it| it.row) {
+            Spot::Clear(i) => match self.item(i).map(|it| it.row) {
+                Some(Row::Key(id)) => {
                     self.change(|s| s.hotkeys = pages::set_shortcut(&s.hotkeys, id, None));
                 }
-            }
+                Some(Row::Rule(n)) => {
+                    let exe = self.facts.borrow().rules.get(n).cloned();
+                    if let Some(exe) = exe {
+                        self.set_rule(&exe, None);
+                    }
+                }
+                _ => {}
+            },
             Spot::Row(i) => self.click_row(i, x)?,
         }
         self.redraw()
@@ -1311,6 +1389,57 @@ impl SettingsWindow {
                         }
                     }
                 }
+            }
+            Row::AddRule => {
+                let apps = self
+                    .apps_source
+                    .borrow()
+                    .as_ref()
+                    .map(|f| f())
+                    .unwrap_or_default();
+                let me = self.me.borrow().clone();
+                let items: Vec<MenuItem> = apps
+                    .into_iter()
+                    .map(|exe| {
+                        let me = me.clone();
+                        MenuItem::new(' ', exe.clone(), move || {
+                            if let Some(me) = me.upgrade() {
+                                me.set_rule(&exe, Some("0"));
+                                let _ = me.redraw();
+                            }
+                        })
+                    })
+                    .collect();
+                if !items.is_empty() {
+                    self.menu_under(i, |r| r, items)?;
+                }
+            }
+            Row::Rule(n) => {
+                let Some(exe) = self.facts.borrow().rules.get(n).cloned() else {
+                    return Ok(());
+                };
+                let now = rule_place(&s, &exe);
+                let count = logic::zones::layout(s.zone_layout, &s.zone_custom).len();
+                let me = self.me.borrow().clone();
+                let mut places: Vec<(String, String)> = (0..count)
+                    .map(|k| (k.to_string(), logic::text::t1("Zone {0}", k + 1)))
+                    .collect();
+                places.push((logic::zones::MAXIMIZED.into(), t("Maximized").into()));
+                let items = places
+                    .into_iter()
+                    .map(|(place, text)| {
+                        let (me, exe) = (me.clone(), exe.clone());
+                        let glyph = if place == now { '\u{E73E}' } else { ' ' };
+                        MenuItem::new(glyph, text, move || {
+                            if let Some(me) = me.upgrade() {
+                                me.set_rule(&exe, Some(&place));
+                                let _ = me.redraw();
+                            }
+                        })
+                    })
+                    .collect();
+                let gfx = self.window.ui().gfx();
+                self.menu_under(i, |r| rule_parts(gfx, r).0, items)?;
             }
             Row::Tray(n) => {
                 let path = self.facts.borrow().tray_apps.get(n).map(|a| a.0.clone());
@@ -1550,6 +1679,10 @@ impl SettingsWindow {
             ]
             .map(|(name, path)| (path.to_string(), name.to_string()))
             .to_vec(),
+            rules: logic::zones::rules(&settings.app_rules)
+                .into_iter()
+                .map(|r| r.0)
+                .collect(),
             ..Facts::default()
         };
         self.rebuild();
@@ -1635,6 +1768,36 @@ fn hex_color(hex: &str) -> Color {
         .strip_prefix('#')
         .and_then(|h| u32::from_str_radix(h, 16).ok());
     Color(0xFF00_0000 | rgb.unwrap_or(0x80_8080) & 0xFF_FFFF)
+}
+
+/// The choice of a rule and its button "Remove".
+fn rule_parts(gfx: &ui::Gfx, r: Rect) -> (Rect, Rect) {
+    let remove = gfx.measure(t("Remove"), BODY) + 32.0;
+    (
+        Rect::new(r.x, r.y, r.w - remove - 6.0, BOX),
+        Rect::new(r.x + r.w - remove, r.y, remove, BOX),
+    )
+}
+
+/// The stored place of the rule of `exe`.
+fn rule_place(s: &Settings, exe: &str) -> String {
+    let rules = logic::zones::rules(&s.app_rules);
+    let rule = rules.into_iter().find(|r| r.0.eq_ignore_ascii_case(exe));
+    rule.map(|r| r.1).unwrap_or_default()
+}
+
+/// "Zone 2", "Maximized": the place of a rule as its choice shows it (a zone past the layout: its last zone).
+fn rule_choice(s: &Settings, exe: Option<&String>) -> String {
+    let Some(exe) = exe else {
+        return String::new();
+    };
+    let place = rule_place(s, exe);
+    let count = logic::zones::layout(s.zone_layout, &s.zone_custom).len();
+    match place.parse::<usize>() {
+        _ if place == logic::zones::MAXIMIZED => t("Maximized").into(),
+        Ok(n) if n < count => logic::text::t1("Zone {0}", n + 1),
+        _ => t("Maximized").into(),
+    }
 }
 
 /// The button of the settings file at the bottom of the pages.
@@ -1728,6 +1891,11 @@ fn control_place(gfx: &ui::Gfx, row: &Row, card: Rect, s: &Settings) -> Rect {
             middle(52.0 + text, BOX)
         }
         Row::Item(..) => middle(100.0 + 2.0 * BOX + 8.0, BOX),
+        Row::AddRule => middle((gfx.measure(t("Add…"), BODY) + 32.0).max(100.0), BOX),
+        Row::Rule(_) => {
+            let remove = gfx.measure(t("Remove"), BODY) + 32.0;
+            middle(160.0 + 6.0 + remove, BOX)
+        }
         Row::Header | Row::Hint | Row::Gap => card,
     }
 }
@@ -1803,6 +1971,7 @@ fn facts() -> Facts {
         legacy_gpu: system::quick::legacy_gpu(),
         mobile: system::radios::state(system::radios::Kind::Mobile).is_some(),
         tray_apps: vec![],
+        rules: vec![],
     }
 }
 

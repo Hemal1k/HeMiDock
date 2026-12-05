@@ -197,7 +197,7 @@ fn monitor_at(at: POINT) -> (RECT, f64) {
 }
 
 /// The window lies in the zone: what is seen of it, without its invisible resize border.
-fn place_in_zone(hwnd: HWND, work: RECT, z: Zone) {
+pub(crate) fn place_in_zone(hwnd: HWND, work: RECT, z: Zone) {
     let (w, h) = (
         f64::from(work.right - work.left),
         f64::from(work.bottom - work.top),

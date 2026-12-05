@@ -21,6 +21,8 @@ pub struct Facts {
     pub mobile: bool,
     /// The apps with icons in the notification area now: program and name, by the name.
     pub tray_apps: Vec<(String, String)>,
+    /// The programs with a rule where their windows open (`AppRules`), in its order.
+    pub rules: Vec<String>,
 }
 
 pub type When = fn(&Settings, &Facts) -> bool;
@@ -60,6 +62,10 @@ pub enum Row {
     Links,
     /// The own picture of the Start button: a preview and "Choose…".
     Picture,
+    /// "Add…": a rule for one of the open apps.
+    AddRule,
+    /// The rule of `Facts::rules` at this place: its zone or maximized, and "Remove".
+    Rule(usize),
 }
 
 /// The pages of HeMiDock on GitHub (the licenses of the original are of its .NET parts: not here).
@@ -500,7 +506,7 @@ fn general(r: &mut Rows, f: &Facts) {
     r.keys("general");
 }
 
-fn windows(r: &mut Rows) {
+fn windows(r: &mut Rows, f: &Facts) {
     let on: When = |s, _| s.zones_on;
     r.header("Zones");
     let note = Some("Drag a window with the chosen key held and drop it into a part of the screen");
@@ -517,7 +523,10 @@ fn windows(r: &mut Rows) {
     r.header("List of workspaces");
     r.later("Save the open apps and their places");
     r.header("Rules for apps");
-    r.later("Where the windows of an app open");
+    r.add("Where the windows of an app open", None, Row::AddRule);
+    for n in 0..f.rules.len() {
+        r.add("", None, Row::Rule(n));
+    }
     r.keys("windows");
 }
 
@@ -907,7 +916,7 @@ fn about(r: &mut Rows) {
 pub fn pages(f: &Facts) -> Vec<Page> {
     vec![
         page("general", "General", '\u{E713}', |r| general(r, f)),
-        page("windows", "Window manager", '\u{E737}', windows),
+        page("windows", "Window manager", '\u{E737}', |r| windows(r, f)),
         page("search", "Search options", '\u{E721}', search_page),
         page("dock", "Dock", '\u{E8A9}', |r| dock(r, f)),
         page("topbar", "Top bar", '\u{E7F4}', top_bar),
@@ -1041,7 +1050,7 @@ pub fn search(pages: &[Page], s: &Settings, f: &Facts, query: &str) -> Vec<(usiz
             }
             let without = matches!(
                 item.row,
-                Row::Hint | Row::Quick(..) | Row::Gap | Row::Tray(_) | Row::Links
+                Row::Hint | Row::Quick(..) | Row::Gap | Row::Tray(_) | Row::Links | Row::Rule(_)
             );
             if without || !item.shown(s, f) {
                 continue;

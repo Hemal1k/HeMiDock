@@ -451,6 +451,10 @@ mod tests {
             (own.accent_mode, own.accent_color) = (1, "#C239B3".into());
             let shot = window.picture(&own, "general", "#Color", &colors)?;
             shot.save_png(&folder.join(format!("settings-accent-{name}.png")))?;
+            let mut rules = settings.clone();
+            (rules.zones_on, rules.app_rules) = (true, "chrome.exe=1|Code.exe=max".into());
+            let shot = window.picture(&rules, "windows", "#Rules for apps", &colors)?;
+            shot.save_png(&folder.join(format!("settings-rules-{name}.png")))?;
             let picture = control.picture(settings, status, &colors, back)?;
             picture.save_png(&folder.join(format!("control-{name}.png")))?;
             let page = control.page_picture(&colors, back)?;

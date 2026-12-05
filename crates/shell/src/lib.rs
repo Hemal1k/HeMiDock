@@ -1,5 +1,6 @@
 //! What the dock does in place of the taskbar of Windows.
 
+mod app_rules;
 mod appbar;
 pub mod catalog;
 pub mod desktop;
@@ -15,5 +16,6 @@ pub mod tray;
 pub mod watchdog;
 pub mod zones;
 
+pub use app_rules::set as set_app_rules;
 pub use appbar::{AppBar, Edge};
 pub use taskbar::{HiddenTaskbar, TaskbarState};
