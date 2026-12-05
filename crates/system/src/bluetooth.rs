@@ -1,12 +1,18 @@
 //! The paired Bluetooth devices: connected or not, their battery, connecting. Waits for Windows: not on the thread of the
 //! windows.
 
+use std::collections::HashMap;
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex, PoisonError};
 use windows::Devices::Bluetooth::{
     BluetoothCacheMode, BluetoothConnectionStatus, BluetoothDevice, BluetoothLEDevice,
 };
-use windows::Devices::Enumeration::{DeviceInformation, DeviceInformationKind};
+use windows::Devices::Enumeration::{
+    DeviceInformation, DeviceInformationKind, DeviceInformationUpdate, DeviceWatcher,
+};
+use windows::Foundation::TypedEventHandler;
 use windows::Foundation::{IPropertyValue, PropertyType};
-use windows::core::{HSTRING, Interface};
+use windows::core::{HSTRING, Interface, Ref};
 use windows_collections::IIterable;
 
 const CONTAINER: &str = "System.Devices.Aep.ContainerId";
@@ -171,11 +177,267 @@ pub fn connect(id: &str) -> bool {
     device.ConnectionStatus() == Ok(BluetoothConnectionStatus::Connected)
 }
 
+const SIGNAL: &str = "System.Devices.Aep.SignalStrength";
+
+/// A device nearby that is ready to pair.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Found {
+    pub id: String,
+    pub name: String,
+    pub le: bool,
+    /// In dBm, when known.
+    pub signal: Option<i32>,
+    pub class: Class,
+}
+
+fn found(info: &DeviceInformation, le: bool) -> Found {
+    Found {
+        id: info.Id().map(|i| i.to_string()).unwrap_or_default(),
+        name: info.Name().map(|n| n.to_string()).unwrap_or_default(),
+        le,
+        signal: number(info, SIGNAL),
+        class: Class {
+            major: number(info, COD_MAJOR),
+            minor: number(info, COD_MINOR),
+            le_category: number(info, LE_CATEGORY),
+            le_sub: number(info, LE_SUB),
+        },
+    }
+}
+
+type Seen = Arc<Mutex<HashMap<String, (DeviceInformation, bool)>>>;
+
+/// Looks for devices nearby, classic and LE, as long as it lives. `changed` is called from other threads when a device
+/// came, went or got its name.
+pub struct Search {
+    watchers: Vec<DeviceWatcher>,
+    seen: Seen,
+}
+
+impl Search {
+    pub fn start(changed: impl Fn() + Send + Sync + 'static) -> Search {
+        let changed = Arc::new(changed);
+        let seen: Seen = Arc::default();
+        let mut properties = vec![SIGNAL, "System.Devices.Aep.IsPaired"];
+        properties.extend([COD_MAJOR, COD_MINOR, LE_CATEGORY, LE_SUB]);
+        let kind = DeviceInformationKind::AssociationEndpoint;
+        let selectors = [
+            (
+                BluetoothDevice::GetDeviceSelectorFromPairingState(false),
+                false,
+            ),
+            (
+                BluetoothLEDevice::GetDeviceSelectorFromPairingState(false),
+                true,
+            ),
+        ];
+        let mut watchers = vec![];
+        for (selector, le) in selectors {
+            let Ok(selector) = selector else { continue };
+            let made = DeviceInformation::CreateWatcherWithKindAqsFilterAndAdditionalProperties(
+                &selector,
+                &keys(&properties),
+                kind,
+            );
+            let Ok(w) = made else { continue };
+            let (into, tell) = (seen.clone(), changed.clone());
+            let _ = w.Added(&TypedEventHandler::new(
+                move |_, info: Ref<DeviceInformation>| {
+                    let info = info.ok()?;
+                    let id = info.Id()?.to_string();
+                    into.lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(id, (info.clone(), le));
+                    tell();
+                    Ok(())
+                },
+            ));
+            // updates come all the time (the signal of every device): told only when a name came or changed
+            let (into, tell) = (seen.clone(), changed.clone());
+            let _ = w.Updated(&TypedEventHandler::new(
+                move |_, u: Ref<DeviceInformationUpdate>| {
+                    let u = u.ok()?;
+                    let id = u.Id()?.to_string();
+                    let all = into.lock().unwrap_or_else(PoisonError::into_inner);
+                    if let Some((info, _)) = all.get(&id) {
+                        let before = info.Name().unwrap_or_default();
+                        info.Update(u)?;
+                        if info.Name().unwrap_or_default() != before {
+                            drop(all);
+                            tell();
+                        }
+                    }
+                    Ok(())
+                },
+            ));
+            let (into, tell) = (seen.clone(), changed.clone());
+            let _ = w.Removed(&TypedEventHandler::new(
+                move |_, u: Ref<DeviceInformationUpdate>| {
+                    let id = u.ok()?.Id()?.to_string();
+                    let gone = into
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .remove(&id);
+                    if gone.is_some() {
+                        tell();
+                    }
+                    Ok(())
+                },
+            ));
+            if w.Start().is_ok() {
+                watchers.push(w);
+            }
+        }
+        Search { watchers, seen }
+    }
+
+    /// The devices with a name, each name once (the classic one pairs the way Windows does), the strongest signal first;
+    /// at most 20.
+    pub fn found(&self) -> Vec<Found> {
+        let all: Vec<Found> = self
+            .seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .map(|(info, le)| found(info, *le))
+            .filter(|f| !f.name.trim().is_empty())
+            .collect();
+        nearby(all)
+    }
+
+    /// Stops looking; the devices found stay.
+    pub fn stop(&mut self) {
+        for w in self.watchers.drain(..) {
+            use windows::Devices::Enumeration::DeviceWatcherStatus as S;
+            if matches!(w.Status(), Ok(S::Started | S::EnumerationCompleted)) {
+                let _ = w.Stop();
+            }
+        }
+    }
+
+    pub fn running(&self) -> bool {
+        !self.watchers.is_empty()
+    }
+
+    /// A paired one is no longer nearby.
+    pub fn forget(&self, id: &str) {
+        self.seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(id);
+    }
+}
+
+impl Drop for Search {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Each name once (classic before LE), the strongest signal first, at most 20.
+fn nearby(mut all: Vec<Found>) -> Vec<Found> {
+    all.sort_by_key(|f| (f.name.trim().to_lowercase(), f.le));
+    all.dedup_by(|b, a| a.name.trim().eq_ignore_ascii_case(b.name.trim()));
+    all.sort_by_key(|f| std::cmp::Reverse(f.signal.unwrap_or(-200)));
+    all.truncate(20);
+    all
+}
+
+/// What pairing asks of the user.
+pub enum Prompt {
+    /// The device shows this PIN too: do they match? The answer goes back.
+    Confirm(String, Sender<bool>),
+    /// The PIN to type on the device (a keyboard).
+    Show(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Paired {
+    Done,
+    Cancelled,
+    /// A PIN to type here (old keyboards, car kits): Windows asks for it in its settings.
+    InSettings,
+    Failed(String),
+}
+
+/// Pairs a device found nearby; waits for it, not on the thread of the windows.
+pub fn pair(id: &str, prompt: impl Fn(Prompt) + Send + Sync + 'static) -> Paired {
+    use windows::Devices::Enumeration::{
+        DevicePairingKinds as K, DevicePairingProtectionLevel, DevicePairingRequestedEventArgs,
+        DevicePairingResultStatus as S,
+    };
+    let info = DeviceInformation::CreateFromIdAsync(&HSTRING::from(id)).and_then(|a| a.join());
+    let custom = info.and_then(|i| i.Pairing()).and_then(|p| p.Custom());
+    let Ok(custom) = custom else {
+        return Paired::Failed("Failed".into());
+    };
+    let prompt = Arc::new(prompt);
+    let handler = TypedEventHandler::new(move |_, e: Ref<DevicePairingRequestedEventArgs>| {
+        let e = e.ok()?;
+        let kind = e.PairingKind()?;
+        if kind == K::ConfirmOnly {
+            e.Accept()?;
+        } else if kind == K::DisplayPin {
+            prompt(Prompt::Show(e.Pin()?.to_string()));
+            e.Accept()?;
+        } else if kind == K::ConfirmPinMatch {
+            let deferral = e.GetDeferral()?;
+            let (answer, asked) = std::sync::mpsc::channel();
+            prompt(Prompt::Confirm(e.Pin()?.to_string(), answer));
+            let e = e.clone();
+            std::thread::spawn(move || {
+                if asked.recv().unwrap_or(false) {
+                    let _ = e.Accept();
+                }
+                let _ = deferral.Complete();
+            });
+        }
+        Ok(())
+    });
+    let token = custom.PairingRequested(&handler);
+    let kinds = K::ConfirmOnly | K::DisplayPin | K::ConfirmPinMatch;
+    let result = custom
+        .PairWithProtectionLevelAsync(kinds, DevicePairingProtectionLevel::Default)
+        .and_then(|a| a.join())
+        .and_then(|r| r.Status());
+    if let Ok(token) = token {
+        let _ = custom.RemovePairingRequested(token);
+    }
+    match result {
+        Ok(S::Paired | S::AlreadyPaired) => Paired::Done,
+        Ok(S::PairingCanceled | S::RejectedByHandler) => Paired::Cancelled,
+        Ok(S::RequiredHandlerNotRegistered | S::AuthenticationNotAllowed) => Paired::InSettings,
+        Ok(other) => Paired::Failed(format!("{other:?}")),
+        Err(e) => Paired::Failed(e.message()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn devices_nearby_once_by_name() {
+        let f = |name: &str, le: bool, signal: i32| Found {
+            id: format!("{name}{le}"),
+            name: name.into(),
+            le,
+            signal: Some(signal),
+            class: Class::default(),
+        };
+        let list = nearby(vec![
+            f("Pixel", true, -40),
+            f("Pixel", false, -80),
+            f("Mouse", true, -60),
+        ]);
+        assert_eq!(list.len(), 2);
+        assert_eq!((list[0].name.as_str(), list[0].le), ("Mouse", true));
+        assert_eq!((list[1].name.as_str(), list[1].le), ("Pixel", false));
+    }
+
     #[test]
     fn the_paired_devices_can_be_read() {
-        let devices = super::paired();
+        let devices = paired();
         eprintln!("bluetooth: {devices:?}");
         assert!(
             devices

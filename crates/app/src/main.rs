@@ -308,6 +308,8 @@ mod tests {
             wifi.save_png(&folder.join(format!("control-wifi-{name}.png")))?;
             let bt = control.bluetooth_picture(&colors, back)?;
             bt.save_png(&folder.join(format!("control-bluetooth-{name}.png")))?;
+            let pair = control.pairing_picture(&colors, back)?;
+            pair.save_png(&folder.join(format!("control-pairing-{name}.png")))?;
             let monitors = control.list_picture(false, &colors, back)?;
             monitors.save_png(&folder.join(format!("control-monitors-{name}.png")))?;
             let awake = control.list_picture(true, &colors, back)?;

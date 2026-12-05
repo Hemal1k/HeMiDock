@@ -1,11 +1,16 @@
-//! The page of Bluetooth in the control center: the paired devices, connected ones on top with their battery, the radio.
+//! The page of Bluetooth in the control center: the paired devices, connected ones on top with their battery, the radio,
+//! and adding a device: "Add device" looks for devices nearby for a minute, a click pairs one. A PIN to compare is shown
+//! in the row with Pair / Cancel, a PIN to type on the device is shown; a device that wants a PIN typed here goes to the
+//! settings of Windows.
 
 use super::wifi::paint_switch;
 use super::{FOOTER, LINK, PAD, PAGE_HEAD, PAGE_TITLE, WIDTH, card_fill, card_stroke, on_accent};
 use logic::text::t;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
-use system::bluetooth::{Class, Device};
+use system::bluetooth::{Class, Device, Found, Paired, Prompt, Search};
 use ui::*;
 
 const ROW: f32 = 46.0;
@@ -15,6 +20,9 @@ const NAME_ON: Style = Style::new(Font::Semibold, 13.0, Align::Start);
 const SUB: Style = Style::new(Font::Text, 11.5, Align::Start);
 const SMALL_HEAD: Style = Style::new(Font::Semibold, 11.5, Align::Start);
 const NOTE: Style = Style::new(Font::Text, 12.5, Align::Start);
+const BUTTON: Style = Style::new(Font::Text, 12.5, Align::Middle);
+/// An iPhone shows itself only while its Bluetooth settings are open: the search takes a minute.
+const SEARCH: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Spot {
@@ -22,6 +30,10 @@ pub(super) enum Spot {
     Switch,
     Device(usize),
     Add,
+    Nearby(usize),
+    Yes,
+    No,
+    Again,
     Footer,
 }
 
@@ -30,12 +42,32 @@ pub(super) enum Ask {
     Nothing,
     Radio(bool),
     Settings,
+    /// The page changed its height.
+    Again,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Line {
     Heading(&'static str),
     Device(usize),
+}
+
+/// The parts of the card of the devices nearby.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Near {
+    Heading,
+    Searching,
+    Device(usize),
+    /// Under the device: does it show the same PIN?
+    Confirm,
+    Empty,
+    Again,
+}
+
+/// From the thread that pairs.
+enum News {
+    Prompt(Prompt),
+    Paired(String, Paired),
 }
 
 struct Frame {
@@ -45,7 +77,16 @@ struct Frame {
     card: Option<Rect>,
     lines: Vec<(Line, Rect)>,
     add: Option<Rect>,
+    nearby: Option<Rect>,
+    near: Vec<(Near, Rect)>,
     footer: Rect,
+}
+
+/// The buttons under the PIN to compare.
+fn answers(r: Rect) -> (Rect, Rect) {
+    let yes = Rect::new(r.x + r.w - 8.0 - 96.0, r.y + r.h - 8.0 - 30.0, 96.0, 30.0);
+    let no = Rect::new(yes.x - 8.0 - 96.0, yes.y, 96.0, 30.0);
+    (yes, no)
 }
 
 pub(super) struct Page {
@@ -57,6 +98,17 @@ pub(super) struct Page {
     /// The device being connected.
     connecting: Option<String>,
     switched_at: Option<Instant>,
+    /// Looking for devices nearby, and till when.
+    search: Option<Search>,
+    search_until: Option<Instant>,
+    found_changed: Arc<AtomicBool>,
+    /// The devices found nearby; None before "Add device".
+    nearby: Option<Vec<Found>>,
+    /// The device being paired, a note under a device, the PIN to compare.
+    pairing: Option<String>,
+    note: Option<(String, String)>,
+    confirm: Option<(String, Sender<bool>)>,
+    news: Arc<Mutex<Vec<News>>>,
 }
 
 /// The symbol of a device by what it is: headphones, a speaker, a display, a phone, a computer, a mouse, a keyboard, a
@@ -119,6 +171,14 @@ impl Page {
             loaded: false,
             connecting: None,
             switched_at: None,
+            search: None,
+            search_until: None,
+            found_changed: Arc::default(),
+            nearby: None,
+            pairing: None,
+            note: None,
+            confirm: None,
+            news: Arc::default(),
         };
         page.read(0);
         page
@@ -143,11 +203,153 @@ impl Page {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        let Some(devices) = came else { return false };
+        let mut changed = self.take_news();
+        if self.found_changed.swap(false, Ordering::Relaxed)
+            && let Some(search) = &self.search
+        {
+            self.nearby = Some(search.found());
+            changed = true;
+        }
+        let Some(devices) = came else { return changed };
         self.devices = devices;
         self.loaded = true;
         self.connecting = None;
         true
+    }
+
+    /// What the pairing told.
+    fn take_news(&mut self) -> bool {
+        let news = std::mem::take(&mut *self.news.lock().unwrap_or_else(PoisonError::into_inner));
+        let changed = !news.is_empty();
+        for n in news {
+            let id = self.pairing.clone().unwrap_or_default();
+            match n {
+                News::Prompt(Prompt::Show(pin)) => {
+                    self.note = Some((
+                        id,
+                        t("Type {0} on the device and press Enter").replace("{0}", &pin),
+                    ));
+                }
+                News::Prompt(Prompt::Confirm(pin, answer)) => {
+                    self.note = Some((
+                        id,
+                        t("Does the device show the PIN {0}?").replace("{0}", &pin),
+                    ));
+                    self.confirm = Some((pin, answer));
+                }
+                News::Paired(id, result) => {
+                    self.pairing = None;
+                    self.confirm = None;
+                    let note = match result {
+                        Paired::Done => {
+                            // now among the paired devices (Windows connects it)
+                            if let Some(s) = &self.search {
+                                s.forget(&id);
+                            }
+                            if let Some(list) = &mut self.nearby {
+                                list.retain(|f| f.id != id);
+                            }
+                            self.note = None;
+                            self.read(0);
+                            continue;
+                        }
+                        Paired::Cancelled => t("Pairing cancelled.").to_string(),
+                        Paired::InSettings => {
+                            t("This device pairs in the settings of Windows.").to_string()
+                        }
+                        Paired::Failed(why) => {
+                            let text = "Could not pair ({0}). Put the device into pairing mode and try again.";
+                            t(text).replace("{0}", &why)
+                        }
+                    };
+                    self.note = Some((id, note));
+                }
+            }
+        }
+        changed
+    }
+
+    /// Once a second: the search ends after a minute. True when the page changed.
+    pub fn tick(&mut self) -> bool {
+        let over = self.search_until.is_some_and(|at| Instant::now() > at);
+        if over {
+            self.stop_search();
+        }
+        over
+    }
+
+    fn stop_search(&mut self) {
+        if let Some(s) = &mut self.search {
+            s.stop();
+        }
+        self.search_until = None;
+    }
+
+    fn start_search(&mut self) {
+        self.stop_search();
+        let (changed, waker) = (self.found_changed.clone(), self.waker);
+        let search = Search::start(move || {
+            changed.store(true, Ordering::Relaxed);
+            waker.wake();
+        });
+        self.nearby = Some(search.found());
+        self.search = Some(search);
+        self.search_until = Some(Instant::now() + SEARCH);
+        self.note = None;
+    }
+
+    fn searching(&self) -> bool {
+        self.search.as_ref().is_some_and(Search::running)
+    }
+
+    fn pair(&mut self, n: usize) {
+        let Some(f) = self.nearby.as_ref().and_then(|list| list.get(n)) else {
+            return;
+        };
+        if self.pairing.is_some() {
+            return;
+        }
+        let id = f.id.clone();
+        self.pairing = Some(id.clone());
+        self.note = None;
+        // looking on while pairing slows it down
+        self.stop_search();
+        let (news, waker) = (self.news.clone(), self.waker);
+        std::thread::spawn(move || {
+            let tell = news.clone();
+            let result = system::bluetooth::pair(&id, move |prompt| {
+                tell.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(News::Prompt(prompt));
+                waker.wake();
+            });
+            if result == Paired::InSettings {
+                programs_open_settings();
+            }
+            news.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(News::Paired(id, result));
+            waker.wake();
+        });
+    }
+
+    fn answer(&mut self, yes: bool) {
+        if let Some((_, answer)) = self.confirm.take() {
+            let _ = answer.send(yes);
+        }
+        if !yes {
+            self.note = None;
+        }
+    }
+
+    /// The devices nearby, the one being paired first.
+    fn nearby_order(&self) -> Vec<usize> {
+        let Some(list) = &self.nearby else {
+            return vec![];
+        };
+        let mut order: Vec<usize> = (0..list.len()).collect();
+        order.sort_by_key(|&n| self.pairing.as_deref() != Some(list[n].id.as_str()));
+        order
     }
 
     fn order(&self) -> Vec<Line> {
@@ -203,9 +405,41 @@ impl Page {
             y += r.h + 10.0;
             card = Some(r);
         }
-        if self.radio == Some(true) {
+        let (mut nearby, mut near) = (None, vec![]);
+        if self.radio == Some(true) && self.nearby.is_none() {
             add = Some(Rect::new(PAD, y, inner_w, ROW + 8.0));
             y += ROW + 8.0 + 10.0;
+        } else if self.radio == Some(true) {
+            let mut at = y + 4.0;
+            let mut push = |part: Near, h: f32| {
+                near.push((part, Rect::new(PAD + 4.0, at, inner_w - 8.0, h)));
+                at += h;
+            };
+            push(Near::Heading, HEADING);
+            if self.searching() {
+                push(Near::Searching, 30.0);
+            }
+            let confirm_id = self.confirm.as_ref().and(self.pairing.as_deref());
+            let list = self.nearby.as_deref().unwrap_or_default();
+            for n in self.nearby_order() {
+                push(Near::Device(n), ROW);
+                if confirm_id == Some(list[n].id.as_str()) {
+                    push(Near::Confirm, 70.0);
+                }
+            }
+            if list.is_empty() && !self.searching() {
+                let text = t(EMPTY);
+                push(
+                    Near::Empty,
+                    gfx.wrapped_height(text, NOTE, inner_w - 24.0) + 12.0,
+                );
+            }
+            if !self.searching() && self.pairing.is_none() {
+                push(Near::Again, ROW);
+            }
+            let r = Rect::new(PAD, y, inner_w, at + 4.0 - y);
+            y += r.h + 10.0;
+            nearby = Some(r);
         }
         Frame {
             height: y + FOOTER + PAD,
@@ -214,6 +448,8 @@ impl Page {
             card,
             lines,
             add,
+            nearby,
+            near,
             footer: Rect::new(right - 220.0, y, 220.0, FOOTER),
         }
     }
@@ -279,11 +515,80 @@ impl Page {
             let sub = t("Looks for devices nearby that are ready to pair");
             paint_row(p, row, '\u{E710}', t("Add device"), sub, false, None, c);
         }
+        if let Some(card) = f.nearby {
+            p.fill(card, 8.0, card_fill(c));
+            p.outline(card, 8.0, card_stroke(c));
+        }
+        self.paint_nearby(p, &f, c, hot);
         lit(Spot::Footer, f.footer);
         let link = Rect::new(f.footer.x, f.footer.y, f.footer.w - 30.0, f.footer.h);
         p.text(t("More Bluetooth settings"), link, LINK, c.text2);
         let gear = Rect::new(f.footer.x + f.footer.w - 26.0, f.footer.y, 20.0, f.footer.h);
         p.glyph('\u{E9E9}', gear, 14.0, c.text2);
+    }
+
+    fn paint_nearby(&self, p: &Painter, f: &Frame, c: &Palette, hot: Option<Spot>) {
+        let lit = |spot: Spot, r: Rect| {
+            if hot == Some(spot) {
+                p.fill(r, 4.0, c.hover);
+            }
+        };
+        let list = self.nearby.as_deref().unwrap_or_default();
+        for (part, r) in &f.near {
+            let r = *r;
+            match *part {
+                Near::Heading => {
+                    let at = Rect::new(r.x + 10.0, r.y + 6.0, r.w - 20.0, r.h - 8.0);
+                    p.text(t("Devices nearby"), at, SMALL_HEAD, c.text2);
+                }
+                Near::Searching => {
+                    p.glyph(
+                        '\u{E721}',
+                        Rect::new(r.x + 14.0, r.y, 20.0, r.h),
+                        13.0,
+                        c.accent,
+                    );
+                    let at = Rect::new(r.x + 44.0, r.y, r.w - 52.0, r.h);
+                    p.text(t("Searching for devices nearby…"), at, SUB, c.text2);
+                }
+                Near::Device(n) => {
+                    let d = &list[n];
+                    let pairing = self.pairing.as_deref() == Some(d.id.as_str());
+                    if !pairing {
+                        lit(Spot::Nearby(n), r);
+                    }
+                    let sub = match &self.note {
+                        Some((id, note)) if *id == d.id && self.confirm.is_none() => note.clone(),
+                        _ if pairing => t("Pairing…").to_string(),
+                        _ if d.le => "Bluetooth LE".to_string(),
+                        _ => "Bluetooth".to_string(),
+                    };
+                    let end = (!pairing).then_some('\u{E710}');
+                    paint_row(p, r, glyph(d.class), &d.name, &sub, false, end, c);
+                }
+                Near::Confirm => {
+                    let question = self.note.as_ref().map_or("", |(_, n)| n.as_str());
+                    let text = Rect::new(r.x + 52.0, r.y, r.w - 60.0, 18.0);
+                    p.text(question, text, NOTE, c.text);
+                    let (yes, no) = answers(r);
+                    p.fill(yes, 4.0, c.accent);
+                    lit(Spot::Yes, yes);
+                    p.text(t("Pair"), yes, BUTTON, on_accent(c));
+                    p.fill(no, 4.0, c.control);
+                    p.outline(no, 4.0, c.control_stroke);
+                    lit(Spot::No, no);
+                    p.text(t("Cancel"), no, BUTTON, c.text);
+                }
+                Near::Empty => {
+                    let at = Rect::new(r.x + 10.0, r.y + 6.0, r.w - 20.0, r.h - 6.0);
+                    p.text_wrapped(t(EMPTY), at, NOTE, c.text2);
+                }
+                Near::Again => {
+                    lit(Spot::Again, r);
+                    paint_row(p, r, '\u{E72C}', t("Search again"), "", false, None, c);
+                }
+            }
+        }
     }
 
     pub fn under(&self, gfx: &Gfx, x: f32, y: f32) -> Option<Spot> {
@@ -301,6 +606,24 @@ impl Page {
         if f.add.as_ref().is_some_and(inside) {
             return Some(Spot::Add);
         }
+        for (part, r) in &f.near {
+            let spot = match *part {
+                Near::Device(n) if inside(r) => Some(Spot::Nearby(n)),
+                Near::Again if inside(r) => Some(Spot::Again),
+                Near::Confirm => {
+                    let (yes, no) = answers(*r);
+                    match () {
+                        _ if inside(&yes) => Some(Spot::Yes),
+                        _ if inside(&no) => Some(Spot::No),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            if spot.is_some() {
+                return spot;
+            }
+        }
         f.lines.iter().find_map(|(line, r)| match line {
             Line::Device(n) if inside(r) => Some(Spot::Device(*n)),
             _ => None,
@@ -311,8 +634,19 @@ impl Page {
         match spot {
             Spot::Switch if self.radio.is_none() => Ask::Settings,
             Spot::Switch => Ask::Radio(self.radio != Some(true)),
-            // pairing is done in the settings of Windows for now
-            Spot::Add | Spot::Back | Spot::Footer => Ask::Settings,
+            Spot::Add | Spot::Again => {
+                self.start_search();
+                Ask::Again
+            }
+            Spot::Nearby(n) => {
+                self.pair(n);
+                Ask::Again
+            }
+            Spot::Yes | Spot::No => {
+                self.answer(spot == Spot::Yes);
+                Ask::Again
+            }
+            Spot::Back | Spot::Footer => Ask::Settings,
             Spot::Device(n) => {
                 let d = &self.devices[n];
                 if d.connected || self.connecting.is_some() {
@@ -387,9 +721,47 @@ impl Page {
             loaded: true,
             connecting: None,
             switched_at: None,
+            search: None,
+            search_until: None,
+            found_changed: Arc::default(),
+            nearby: None,
+            pairing: None,
+            note: None,
+            confirm: None,
+            news: Arc::default(),
         }
     }
+
+    /// Devices found nearby, one of them asking to compare its PIN.
+    #[cfg(test)]
+    pub fn sample_pairing(waker: Waker) -> Page {
+        let found = |name: &str, le: bool, major: Option<i32>| Found {
+            id: name.into(),
+            name: name.into(),
+            le,
+            signal: None,
+            class: Class {
+                major,
+                minor: Some(6),
+                ..Class::default()
+            },
+        };
+        let mut page = Page::sample(waker);
+        page.nearby = Some(vec![
+            found("Galaxy Buds2", false, Some(4)),
+            found("Keyboard K380", true, None),
+        ]);
+        page.pairing = Some("Galaxy Buds2".into());
+        page.note = Some((
+            "Galaxy Buds2".into(),
+            t("Does the device show the PIN {0}?").replace("{0}", "482913"),
+        ));
+        page.confirm = Some(("482913".into(), std::sync::mpsc::channel().0));
+        page
+    }
 }
+
+const EMPTY: &str = "No devices found. Put the device into pairing mode (an iPhone: Settings → Bluetooth open) and search again.";
 
 fn programs_open_settings() {
     shell::programs::open("ms-settings:bluetooth", "", false);

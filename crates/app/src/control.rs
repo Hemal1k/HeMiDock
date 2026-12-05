@@ -1286,6 +1286,11 @@ impl Control {
         };
         match ask {
             bluetooth::Ask::Nothing => {}
+            bluetooth::Ask::Again => {
+                if let Err(err) = self.place() {
+                    eprintln!("control center: {err}");
+                }
+            }
             bluetooth::Ask::Settings => self.open("ms-settings:bluetooth"),
             bluetooth::Ask::Radio(on) => {
                 self.watch.set_radio(Radio::Bluetooth, on);
@@ -1624,6 +1629,15 @@ impl Control {
         let h = page.height(gfx);
         let hot = Some(bluetooth::Spot::Device(1));
         gfx.off_screen(WIDTH, h, 1.5, back, |p| page.paint(p, c, hot))
+    }
+
+    /// The page of Bluetooth while a device found nearby asks to compare its PIN.
+    #[cfg(test)]
+    pub fn pairing_picture(&self, c: &Palette, back: Color) -> Result<Pixels> {
+        let page = bluetooth::Page::sample_pairing(self.window.waker());
+        let gfx = self.window.ui().gfx();
+        let h = page.height(gfx);
+        gfx.off_screen(WIDTH, h, 1.5, back, |p| page.paint(p, c, None))
     }
 
     /// A picture of the page of the sound with sample devices.
@@ -2388,6 +2402,15 @@ impl Handler for Control {
             }
             Event::Timer(LIGHT_TIMER) => self.set_light(),
             Event::Timer(SECOND_TIMER) => {
+                let ended = self
+                    .bluetooth
+                    .borrow_mut()
+                    .as_mut()
+                    .is_some_and(bluetooth::Page::tick);
+                if ended {
+                    let _ = self.place();
+                    return;
+                }
                 if self.shutdown_at.get().is_none() {
                     return;
                 }
