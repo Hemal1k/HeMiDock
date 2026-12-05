@@ -34,6 +34,12 @@ pub struct Ui {
     graphics: CompositionGraphicsDevice,
     palette: Cell<Palette>,
     speed: Cell<f32>,
+    /// Frosted glass: 0 = as Windows has its transparency, 1 = always, 2 = never.
+    glass: Cell<i32>,
+    /// Lighter drawing: solid panels and no animations.
+    lighter: Cell<bool>,
+    /// All windows, to tell them of another look.
+    windows: RefCell<Vec<isize>>,
     _queue: DispatcherQueueController,
 }
 
@@ -59,6 +65,9 @@ impl Ui {
                 graphics,
                 palette: Cell::new(Palette::of_windows()),
                 speed: Cell::new(1.0),
+                glass: Cell::new(0),
+                lighter: Cell::new(false),
+                windows: RefCell::default(),
                 _queue: queue,
             }))
         }
@@ -73,9 +82,40 @@ impl Ui {
     pub(crate) fn graphics(&self) -> &CompositionGraphicsDevice {
         &self.graphics
     }
-    /// How many times longer the animations take; 0 = no animations.
+    /// How many times longer the animations take; 0 = no animations (also with the lighter drawing).
     pub fn speed(&self) -> f32 {
-        self.speed.get()
+        if self.lighter.get() {
+            0.0
+        } else {
+            self.speed.get()
+        }
+    }
+
+    /// Frosted glass behind the windows now.
+    pub fn glass(&self) -> bool {
+        !self.lighter.get()
+            && match self.glass.get() {
+                1 => true,
+                2 => false,
+                _ => theme::windows_transparency(),
+            }
+    }
+
+    pub fn lighter(&self) -> bool {
+        self.lighter.get()
+    }
+
+    /// The frosted glass (`GlassMode`) and the lighter drawing; every window takes them as another theme.
+    pub fn set_look(&self, glass: i32, lighter: bool) {
+        let old = (self.glass.replace(glass), self.lighter.replace(lighter));
+        if old == (glass, lighter) {
+            return;
+        }
+        let all = self.windows.borrow().clone();
+        for h in all {
+            // SAFETY: a message without pointers; it fails for a window that is gone.
+            unsafe { SendMessageW(HWND(h as *mut _), WM_SETTINGCHANGE, None, None) };
+        }
     }
     pub fn set_speed(&self, speed: f32) {
         self.speed.set(speed);
@@ -248,6 +288,7 @@ impl Window {
             });
             window.apply_theme()?;
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, Rc::as_ptr(&window) as isize);
+            ui.windows.borrow_mut().push(hwnd.0 as isize);
             Ok(window)
         }
     }
@@ -265,7 +306,7 @@ impl Window {
         let _ =
             unsafe { DwmSetWindowAttribute(self.hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, value, 4) };
         let c = self.ui.compositor();
-        if theme::windows_transparency()
+        if self.ui.glass()
             && let Ok(glass) = acrylic::brush(c, p.light)
         {
             return self.back.SetBrush(&glass);
@@ -511,6 +552,10 @@ fn explorer_started() -> u32 {
 impl Drop for Window {
     fn drop(&mut self) {
         // SAFETY: the window procedure no longer finds this Window, then the window goes.
+        self.ui
+            .windows
+            .borrow_mut()
+            .retain(|&h| h != self.hwnd.0 as isize);
         unsafe {
             SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
             let _ = DestroyWindow(self.hwnd);

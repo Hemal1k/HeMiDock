@@ -505,6 +505,7 @@ impl Dock {
             }
         });
         dock.window.set_handler(weak);
+        dock.apply_look();
         dock.apply_zones();
         dock.build()?;
         dock.window.show();
@@ -619,7 +620,18 @@ impl Dock {
         let new = Look::new(s, old.entries.clone(), scale, Some(&old));
         *self.look.borrow_mut() = Rc::new(new);
         self.apply_zones();
+        self.apply_look();
         self.build()
+    }
+
+    /// The frosted glass and the lighter drawing: always, in energy saver mode or with a low battery, or with an old
+    /// graphics driver.
+    fn apply_look(&self) {
+        static LEGACY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let s = &self.look().settings;
+        let saving = s.low_graphics_on_battery && system::quick::saving_energy();
+        let lighter = s.low_graphics_on || saving || *LEGACY.get_or_init(system::quick::legacy_gpu);
+        self.window.ui().set_look(s.glass_mode, lighter);
     }
 
     /// The window zones as the settings say, in the accent colour.
@@ -1824,6 +1836,7 @@ impl Dock {
                 }
                 // some windows come and go without a word
                 self.soon();
+                self.apply_look();
                 self.check_full_screen()?;
                 self.update_language()?;
                 if !self.look().tick() {

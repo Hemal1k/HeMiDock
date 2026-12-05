@@ -202,6 +202,84 @@ pub fn battery_saver() -> Option<bool> {
     }
 }
 
+/// The energy saver of Windows (also on a PC without a battery), the battery saver, or on battery at 20 % or less: the
+/// lighter drawing comes then.
+pub fn saving_energy() -> bool {
+    use windows::System::Power::{EnergySaverStatus, PowerManager};
+    use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    if PowerManager::EnergySaverStatus().is_ok_and(|s| s == EnergySaverStatus::On) {
+        return true;
+    }
+    let mut s = SYSTEM_POWER_STATUS::default();
+    // SAFETY: a local struct.
+    if unsafe { GetSystemPowerStatus(&mut s) }.is_err() {
+        return false;
+    }
+    let battery = s.BatteryFlag != 128 && s.BatteryLifePercent != 255;
+    battery && (s.SystemStatusFlag == 1 || s.ACLineStatus != 1 && s.BatteryLifePercent <= 20)
+}
+
+/// Graphics drivers of the old model (WDDM 1.x, version below 20): the transparent windows were black on them, so the
+/// lighter drawing is used instead.
+pub fn legacy_gpu() -> bool {
+    use windows::Win32::System::Registry::{
+        HKEY, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyW, RegOpenKeyExW,
+    };
+    const CLASS: &str =
+        r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
+    let mut key = HKEY::default();
+    // SAFETY: the key is closed at the end; the buffers pass their lengths.
+    unsafe {
+        if RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            &HSTRING::from(CLASS),
+            None,
+            KEY_READ,
+            &mut key,
+        )
+        .is_err()
+        {
+            return false;
+        }
+        let mut majors = vec![];
+        for i in 0.. {
+            let mut name = [0u16; 64];
+            if RegEnumKeyW(key, i, Some(&mut name)).is_err() {
+                break;
+            }
+            let len = name.iter().position(|&c| c == 0).unwrap_or(0);
+            let sub = String::from_utf16_lossy(&name[..len]);
+            if sub.is_empty() || !sub.chars().all(|c| c.is_ascii_digit()) {
+                continue;
+            }
+            let mut text = [0u16; 64];
+            let mut size = (text.len() * 2) as u32;
+            let read = RegGetValueW(
+                key,
+                &HSTRING::from(sub),
+                w!("DriverVersion"),
+                RRF_RT_REG_SZ,
+                None,
+                Some(text.as_mut_ptr().cast()),
+                Some(&mut size),
+            );
+            if read.is_ok() {
+                let len = text.iter().position(|&c| c == 0).unwrap_or(0);
+                let version = String::from_utf16_lossy(&text[..len]);
+                majors.push(
+                    version
+                        .split('.')
+                        .next()
+                        .and_then(|m| m.parse::<u32>().ok())
+                        .unwrap_or(99),
+                );
+            }
+        }
+        let _ = RegCloseKey(key);
+        !majors.is_empty() && majors.iter().all(|&m| m < 20)
+    }
+}
+
 fn powercfg(args: &str) -> String {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -266,10 +344,12 @@ mod tests {
     #[test]
     fn the_states_can_be_read() {
         eprintln!(
-            "airplane {:?}, night light {:?}, saver {:?}",
+            "airplane {:?}, night light {:?}, saver {:?}, saving {}, legacy {}",
             airplane(),
             night_light(),
-            battery_saver()
+            battery_saver(),
+            saving_energy(),
+            legacy_gpu()
         );
     }
 }
