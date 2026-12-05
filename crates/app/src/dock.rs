@@ -10,6 +10,7 @@ use crate::tray::{Clicks, Items, Overflow, cursor};
 use config::{Pin, Settings};
 use logic::text::{t, t1};
 use shell::fullscreen::{self, FullScreen};
+use shell::keys::{self, Hook, Key};
 use shell::programs;
 use shell::tasks::{TaskWindow, Tasks};
 use shell::tray::{MouseEvent, Tray};
@@ -23,7 +24,7 @@ use system::Watch;
 use ui::*;
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_SHIFT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_D, VK_LWIN, VK_R, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetForegroundWindow, GetWindowRect, IsIconic,
 };
@@ -267,6 +268,9 @@ struct Drag {
 /// The mouse moves this far before an icon is dragged.
 const DRAG_START: f32 = 6.0;
 
+/// An item of the menu of the Start button: its text, glyph and what it does.
+type Tool = (&'static str, char, Box<dyn Fn()>);
+
 /// The drawn parts of the window.
 struct Layers {
     places: Places,
@@ -309,6 +313,8 @@ pub struct Dock {
     window: Rc<Window>,
     menu: Rc<Menu>,
     start: Rc<Start>,
+    /// The Win key and its shortcuts, while the dock is in place of the taskbar.
+    keys: Option<Hook>,
     tasks: Tasks,
     known: Known,
     pins: RefCell<Vec<Pin>>,
@@ -362,6 +368,21 @@ impl Dock {
         let waker = window.waker();
         let tasks = Tasks::new(move || waker.wake())?;
         let watch = Watch::new(move || waker.wake());
+        let keys = (taskbar.is_some() && settings.replace_start_menu)
+            .then(|| {
+                let o = &keys::OPTIONS;
+                o.start
+                    .store(settings.key_start, std::sync::atomic::Ordering::Relaxed);
+                o.search
+                    .store(settings.key_search, std::sync::atomic::Ordering::Relaxed);
+                o.power.store(
+                    settings.key_power_menu,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+                let waker = window.waker();
+                Hook::new(move || waker.wake()).ok()
+            })
+            .flatten();
         let known = Known::default();
         let entries = apps::entries(&pins, tasks.list(), &known);
         let dock = Rc::new(Dock {
@@ -378,6 +399,7 @@ impl Dock {
             window,
             menu: Menu::new(ui)?,
             start: Start::new(ui, folder)?,
+            keys,
             look: RefCell::new(Rc::new(Look::new(settings, entries, scale, None))),
             tasks,
             known,
@@ -1118,7 +1140,136 @@ impl Dock {
         items
     }
 
+    /// Over the Start button, or at the start of the dock without it.
+    fn start_point(&self) -> POINT {
+        let r = self.layers().and_then(|l| l.places.start);
+        self.above(r.map_or(0.0, |r| r.x + r.w / 2.0))
+    }
+
+    fn pressed_key(&self, key: Key) -> Result<()> {
+        match key {
+            Key::Start => self.start.toggle(self.start_point(), &self.look().settings),
+            Key::Search if self.start.shown() => Ok(()),
+            Key::Search => self.start.toggle(self.start_point(), &self.look().settings),
+            Key::PowerMenu => self.menu.open(self.power_menu(), self.start_point()),
+            Key::App(n) => {
+                let look = self.look();
+                let apps = look
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| e.kind == Kind::App);
+                match apps.map(|(i, _)| i).nth(n) {
+                    Some(i) => self.click(Part::App(i)),
+                    None => Ok(()),
+                }
+            }
+        }
+    }
+
+    /// The menu of the Start button (Win+X): tools of Windows, then the power items and the desktop.
+    fn power_menu(&self) -> Vec<MenuItem> {
+        let s = &self.look().settings;
+        let off: Vec<&str> = s.power_menu_hidden.split('|').collect();
+        let terminal = |admin: bool| {
+            move || {
+                let wt = std::env::var("LOCALAPPDATA")
+                    .map(|l| format!(r"{l}\Microsoft\WindowsApps\wt.exe"));
+                let wt = wt.ok().filter(|w| Path::new(w).exists());
+                programs::open(wt.as_deref().unwrap_or("powershell.exe"), "", admin);
+            }
+        };
+        let open = |what: &'static str| move || programs::open(what, "", false);
+        let me = self.me.get().cloned();
+        let search = move || {
+            if let Some(d) = me.as_ref().and_then(Weak::upgrade) {
+                let _ = d.pressed_key(Key::Search);
+            }
+        };
+        let groups: [Vec<Tool>; 3] = [
+            vec![
+                (
+                    "Installed apps",
+                    '\u{E71D}',
+                    Box::new(open("ms-settings:appsfeatures")),
+                ),
+                (
+                    "Power options",
+                    '\u{E945}',
+                    Box::new(open("ms-settings:powersleep")),
+                ),
+                ("Event Viewer", '\u{E9F9}', Box::new(open("eventvwr.msc"))),
+                ("System", '\u{E770}', Box::new(open("ms-settings:about"))),
+                ("Device Manager", '\u{E772}', Box::new(open("devmgmt.msc"))),
+                (
+                    "Network connections",
+                    '\u{E839}',
+                    Box::new(open("ms-settings:network")),
+                ),
+                (
+                    "Disk Management",
+                    '\u{EDA2}',
+                    Box::new(open("diskmgmt.msc")),
+                ),
+                (
+                    "Computer Management",
+                    '\u{E912}',
+                    Box::new(open("compmgmt.msc")),
+                ),
+                ("Terminal", '\u{E756}', Box::new(terminal(false))),
+                ("Terminal (Admin)", '\u{E7EF}', Box::new(terminal(true))),
+            ],
+            vec![
+                ("Task Manager", '\u{E9D9}', Box::new(open("taskmgr.exe"))),
+                ("Settings", '\u{E713}', Box::new(open("ms-settings:"))),
+                ("File Explorer", '\u{EC50}', Box::new(open("explorer.exe"))),
+                ("Search", '\u{E721}', Box::new(search)),
+                ("Run", '\u{E756}', Box::new(|| keys::tap(&[VK_LWIN, VK_R]))),
+            ],
+            vec![(
+                "Desktop",
+                '\u{E7F4}',
+                Box::new(|| keys::tap(&[VK_LWIN, VK_D])),
+            )],
+        ];
+        let mut items = vec![];
+        let [tools, more, desktop] = groups;
+        for group in [tools, more] {
+            let shown: Vec<_> = group
+                .into_iter()
+                .filter(|(id, ..)| !off.contains(id))
+                .collect();
+            if !items.is_empty() && !shown.is_empty() {
+                items.push(MenuItem::line());
+            }
+            for (id, glyph, run) in shown {
+                items.push(MenuItem::new(glyph, t(id), run));
+            }
+        }
+        // the menu has no submenus: the power items come in a group of their own
+        let power = crate::start::shown_power(s).concat();
+        if !power.is_empty() && !items.is_empty() {
+            items.push(MenuItem::line());
+        }
+        for id in power {
+            items.push(MenuItem::new(
+                crate::start::power_glyph(id),
+                t(id),
+                move || crate::start::run_power(id),
+            ));
+        }
+        for (id, glyph, run) in desktop {
+            if !off.contains(&id) {
+                items.push(MenuItem::new(glyph, t(id), run));
+            }
+        }
+        items
+    }
+
     fn open_menu(&self, part: Option<Part>, x: f32) -> Result<()> {
+        if part == Some(Part::Start) {
+            return self.menu.open(self.power_menu(), self.start_point());
+        }
         let mut items = match part {
             Some(Part::App(i)) => self.app_menu(i),
             _ => vec![],
@@ -1350,6 +1501,11 @@ impl Dock {
             }
             Event::Timer(AUTO_HIDE) => self.auto_hide(),
             Event::Wake => {
+                if self.keys.is_some() {
+                    for key in Hook::take() {
+                        self.pressed_key(key)?;
+                    }
+                }
                 self.soon();
                 // the foreground changed, or a window moved
                 self.check_full_screen()?;

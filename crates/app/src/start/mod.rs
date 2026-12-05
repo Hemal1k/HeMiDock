@@ -150,7 +150,7 @@ fn shown_places(s: &Settings) -> Vec<Vec<&'static Place>> {
     groups.filter(|g| !g.is_empty()).collect()
 }
 
-fn shown_power(s: &Settings) -> Vec<Vec<&'static str>> {
+pub fn shown_power(s: &Settings) -> Vec<Vec<&'static str>> {
     let off = hidden(&s.start_power_hidden);
     let groups = POWER_ITEMS.iter().map(|g| {
         g.iter()
@@ -161,7 +161,7 @@ fn shown_power(s: &Settings) -> Vec<Vec<&'static str>> {
     groups.filter(|g| !g.is_empty()).collect()
 }
 
-fn run_power(id: &str) {
+pub fn run_power(id: &str) {
     match id {
         "Lock" => programs::open("rundll32.exe", "user32.dll,LockWorkStation", false),
         "Sign out" => programs::open("shutdown.exe", "/l", false),
@@ -174,7 +174,7 @@ fn run_power(id: &str) {
     }
 }
 
-fn power_glyph(id: &str) -> char {
+pub fn power_glyph(id: &str) -> char {
     match id {
         "Restart" => '\u{E777}',
         "Sleep" => '\u{E708}',
@@ -811,7 +811,7 @@ impl Start {
                 self.close();
                 match place.open {
                     // Win+R
-                    "" => tap_run(),
+                    "" => shell::keys::tap(&[VK_LWIN, VK_R]),
                     open if open.starts_with("shell:") => {
                         programs::open("explorer.exe", open, false)
                     }
@@ -993,32 +993,6 @@ fn field_text(field: Rect) -> Rect {
 fn admin_keys() -> bool {
     // SAFETY: plain calls.
     unsafe { GetKeyState(VK_CONTROL.0.into()) < 0 && GetKeyState(VK_SHIFT.0.into()) < 0 }
-}
-
-/// Win+R opens Run of Windows.
-fn tap_run() {
-    let key = |k: VIRTUAL_KEY, up: bool| INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: k,
-                dwFlags: if up {
-                    KEYEVENTF_KEYUP
-                } else {
-                    KEYBD_EVENT_FLAGS(0)
-                },
-                ..Default::default()
-            },
-        },
-    };
-    let all = [
-        key(VK_LWIN, false),
-        key(VK_R, false),
-        key(VK_R, true),
-        key(VK_LWIN, true),
-    ];
-    // SAFETY: a local array with its size.
-    unsafe { SendInput(&all, size_of::<INPUT>() as i32) };
 }
 
 impl Handler for Start {

@@ -3,6 +3,7 @@
 mod appbar;
 pub mod catalog;
 pub mod fullscreen;
+pub mod keys;
 pub mod programs;
 mod taskbar;
 pub mod tasks;
