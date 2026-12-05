@@ -56,6 +56,8 @@ enum Spot {
     More,
     /// A result of the search.
     Found(usize),
+    /// The arrow up (true) or down of a row of the control center.
+    Arrow(usize, bool),
 }
 
 /// Where the keys go.
@@ -296,7 +298,7 @@ impl SettingsWindow {
                     *y += h + 10.0 + GAP;
                 }
                 row => {
-                    let h = if matches!(row, Row::Info(_)) {
+                    let h = if matches!(row, Row::Info(_) | Row::Quick(..)) {
                         52.0
                     } else {
                         CARD
@@ -482,7 +484,11 @@ impl SettingsWindow {
                 (control.x - 16.0 - r.x - 18.0).max(40.0),
                 r.h,
             );
-            p.text(t(item.title), title, BODY, c.text);
+            let name = match item.row {
+                Row::Quick(tiles, n) => self.quick_id(tiles, n).map_or("", quick_name),
+                _ => t(item.title),
+            };
+            p.text(name, title, BODY, c.text);
             let lit = hot == Some(Spot::Row(placed.item));
             self.paint_control(p, item, placed, lit, &s, c);
         }
@@ -598,6 +604,24 @@ impl SettingsWindow {
             }
             Row::Info(text) => p.text(text, r, BODY_END, c.text2),
             Row::Later => p.text(t("Not in HeMiDockRs yet"), r, BODY_END, c.text2),
+            Row::Quick(tiles, n) => {
+                let Some(id) = self.quick_id(*tiles, *n) else {
+                    return;
+                };
+                let count = self.quick_count(*tiles);
+                let (up, down, switch) = quick_parts(r);
+                for (b, glyph, can, upward) in [
+                    (up, '\u{E70E}', *n > 0, true),
+                    (down, '\u{E70D}', n + 1 < count, false),
+                ] {
+                    button(b, can && hot == Some(Spot::Arrow(i, upward)));
+                    let ink = if can { c.text } else { c.text2.with_alpha(90) };
+                    p.glyph(glyph, b, 12.0, ink);
+                }
+                let f = self.facts.borrow();
+                let on = crate::control::quick_shown(s, id, f.bluetooth, f.mobile);
+                paint_switch(p, switch, on, lit, c);
+            }
             Row::Header | Row::Hint => {}
         }
     }
@@ -642,6 +666,18 @@ impl SettingsWindow {
                         return Some(Spot::Clear(i));
                     }
                     if key.contains(x, y) {
+                        return Some(Spot::Row(i));
+                    }
+                }
+                Row::Quick(..) => {
+                    let (up, down, switch) = quick_parts(placed.control);
+                    if up.contains(x, y) {
+                        return Some(Spot::Arrow(i, true));
+                    }
+                    if down.contains(x, y) {
+                        return Some(Spot::Arrow(i, false));
+                    }
+                    if switch.inset(-4.0).contains(x, y) {
                         return Some(Spot::Row(i));
                     }
                 }
@@ -803,6 +839,13 @@ impl SettingsWindow {
             }
             // a second click ends the recording
             Spot::Row(_) if again => {}
+            Spot::Arrow(i, up) => {
+                if let Some(Row::Quick(tiles, n)) = self.item(i).map(|it| it.row)
+                    && let Some(id) = self.quick_id(tiles, n)
+                {
+                    self.change(|s| crate::control::move_by(s, id, if up { -1 } else { 1 }));
+                }
+            }
             Spot::Clear(i) => {
                 if let Some(Row::Key(id)) = self.item(i).map(|it| it.row) {
                     self.change(|s| s.hotkeys = pages::set_shortcut(&s.hotkeys, id, None));
@@ -860,6 +903,16 @@ impl SettingsWindow {
                     self.window.capture();
                 }
             }
+            Row::Quick(tiles, n) => {
+                if let Some(id) = self.quick_id(tiles, n) {
+                    let (bt, mobile) = {
+                        let f = self.facts.borrow();
+                        (f.bluetooth, f.mobile)
+                    };
+                    let on = crate::control::quick_shown(&s, id, bt, mobile);
+                    self.change(|s| crate::control::set_quick_shown(s, id, !on, bt, mobile));
+                }
+            }
             Row::Key(_) => {
                 self.note.take();
                 self.recording.set(Some(i));
@@ -874,6 +927,19 @@ impl SettingsWindow {
             _ => {}
         }
         Ok(())
+    }
+
+    /// The part or quick button at this place of the order.
+    fn quick_id(&self, tiles: bool, n: usize) -> Option<&'static str> {
+        let mobile = self.facts.borrow().mobile;
+        crate::control::quick_order(&self.settings.borrow(), tiles, mobile)
+            .get(n)
+            .copied()
+    }
+
+    fn quick_count(&self, tiles: bool) -> usize {
+        let mobile = self.facts.borrow().mobile;
+        crate::control::quick_order(&self.settings.borrow(), tiles, mobile).len()
     }
 
     /// Scrolls a row of the page into the middle third of the window.
@@ -1092,6 +1158,21 @@ fn nav_row(n: usize) -> Rect {
     Rect::new(12.0, 60.0 + n as f32 * (NAV_ROW + 4.0), NAV - 24.0, NAV_ROW)
 }
 
+/// The arrows up and down and the switch of a row of the control center.
+fn quick_parts(r: Rect) -> (Rect, Rect, Rect) {
+    let up = Rect::new(r.x, r.y, BOX, BOX);
+    let down = Rect::new(r.x + BOX + 4.0, r.y, BOX, BOX);
+    let switch = Rect::new(r.x + r.w - 40.0, r.y + (BOX - 20.0) / 2.0, 40.0, 20.0);
+    (up, down, switch)
+}
+
+fn quick_name(id: &str) -> &'static str {
+    crate::control::NAMES
+        .iter()
+        .find(|n| n.0 == id)
+        .map_or("", |n| t(n.1))
+}
+
 /// The cross and the button of a shortcut.
 fn key_parts(r: Rect) -> (Rect, Rect) {
     let clear = Rect::new(r.x, r.y, BOX, BOX);
@@ -1126,6 +1207,7 @@ fn control_place(gfx: &ui::Gfx, row: &Row, card: Rect, s: &Settings) -> Rect {
         }
         Row::Info(text) => middle(gfx.measure(text, BODY) + 2.0, 20.0),
         Row::Later => middle(gfx.measure(t("Not in HeMiDockRs yet"), BODY) + 2.0, 20.0),
+        Row::Quick(..) => middle(124.0, BOX),
         Row::Header | Row::Hint => card,
     }
 }
@@ -1181,6 +1263,7 @@ fn facts() -> Facts {
         outlook: false,
         launcher: false,
         legacy_gpu: system::quick::legacy_gpu(),
+        mobile: system::radios::state(system::radios::Kind::Mobile).is_some(),
     }
 }
 

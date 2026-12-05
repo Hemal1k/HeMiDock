@@ -373,6 +373,7 @@ mod tests {
                 ("dock", ""),
                 ("status", ""),
                 ("keys", ""),
+                ("quick", ""),
                 ("", "icon"),
             ] {
                 let shot = window.picture(settings, page, query, &colors)?;

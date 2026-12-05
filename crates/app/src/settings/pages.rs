@@ -16,6 +16,8 @@ pub struct Facts {
     pub outlook: bool,
     pub launcher: bool,
     pub legacy_gpu: bool,
+    /// A modem for mobile data.
+    pub mobile: bool,
 }
 
 pub type When = fn(&Settings, &Facts) -> bool;
@@ -39,6 +41,8 @@ pub enum Row {
     Info(String),
     /// A part of the page HeMiDockRs does not have yet: only its title.
     Later,
+    /// The part (false) or quick button at this place of the control center: arrows and a switch.
+    Quick(bool, usize),
 }
 
 #[derive(Clone, Debug)]
@@ -602,10 +606,16 @@ fn status(r: &mut Rows, f: &Facts) {
     r.toggle("Network speed", speed, "MonitorNet").when(on);
 }
 
-fn quick(r: &mut Rows) {
-    // the parts and quick buttons: shown, hidden and moved with the pencil of the control center for now
+fn quick(r: &mut Rows, f: &Facts) {
+    // the names come from the order of the settings when shown; the search does not find these rows
     r.header("Parts");
-    r.later("Quick options");
+    for n in 0..6 {
+        r.add("", None, Row::Quick(false, n));
+    }
+    r.header("Quick options");
+    for n in 0..13 + usize::from(f.mobile) {
+        r.add("", None, Row::Quick(true, n));
+    }
     r.keys("quick");
     let note = Some("Opens the control center instead of the quick settings of Windows");
     r.toggle("Win + A", note, "KeyControl");
@@ -721,7 +731,7 @@ pub fn pages(f: &Facts) -> Vec<Page> {
         page("topbar", "Top bar", '\u{E7F4}', top_bar),
         page("start", "Start menu", '\u{E700}', start),
         page("status", "Status icons", '\u{E9F5}', |r| status(r, f)),
-        page("quick", "Control center", '\u{E9E9}', quick),
+        page("quick", "Control center", '\u{E9E9}', |r| quick(r, f)),
         page("clock", "Clock and calendar", '\u{E823}', clock),
         page("keys", "Keyboard shortcuts", '\u{E765}', keys),
         page("about", "About HeMiDock", '\u{E946}', about),
@@ -842,7 +852,7 @@ pub fn search(pages: &[Page], s: &Settings, f: &Facts, query: &str) -> Vec<(usiz
                 section = item.title;
                 continue;
             }
-            if matches!(item.row, Row::Hint) || !item.shown(s, f) {
+            if matches!(item.row, Row::Hint | Row::Quick(..)) || !item.shown(s, f) {
                 continue;
             }
             let note = item.note.map(t).unwrap_or_default();

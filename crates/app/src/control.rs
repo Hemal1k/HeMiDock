@@ -183,6 +183,75 @@ fn set_shown(s: &mut Settings, id: &str, show: bool, bluetooth: bool, mobile: bo
     s.quick_tiles = order(&s.quick_tiles, &TILES).join("|");
 }
 
+/// The names of the parts and the quick buttons, for the settings.
+pub(crate) const NAMES: [(&str, &str); 20] = [
+    ("tiles", "Quick buttons"),
+    ("brightness", "Display"),
+    ("sound", "Sound"),
+    ("media", "Media playback"),
+    ("power", "Power mode"),
+    ("battery", "Battery"),
+    ("net", "Network"),
+    ("cell", "Mobile data"),
+    ("dnd", "Do not disturb"),
+    ("bt", "Bluetooth"),
+    ("airplane", "Airplane mode"),
+    ("night", "Night light"),
+    ("cast", "Cast"),
+    ("access", "Accessibility"),
+    ("vpn", "VPN"),
+    ("display", "Monitors"),
+    ("awake", "Sleep and shutdown"),
+    ("keyboard", "Touch keyboard"),
+    ("sticky", "Sticky keys"),
+    ("filter", "Filter keys"),
+];
+
+/// The parts (false) or the quick buttons in their order; mobile data only with a modem.
+pub(crate) fn quick_order(s: &Settings, tiles: bool, mobile: bool) -> Vec<&'static str> {
+    if tiles {
+        let mut list = order(&s.quick_tiles, &TILES);
+        list.retain(|id| *id != "cell" || mobile);
+        list
+    } else {
+        order(&s.quick_sections, &SECTIONS)
+    }
+}
+
+pub(crate) fn quick_shown(s: &Settings, id: &str, bluetooth: bool, mobile: bool) -> bool {
+    !hidden(s, bluetooth, mobile).iter().any(|h| h == id)
+}
+
+pub(crate) fn set_quick_shown(
+    s: &mut Settings,
+    id: &str,
+    show: bool,
+    bluetooth: bool,
+    mobile: bool,
+) {
+    set_shown(s, id, show, bluetooth, mobile);
+}
+
+/// One place up (-1) or down (+1) among its kind.
+pub(crate) fn move_by(s: &mut Settings, id: &str, delta: isize) {
+    let tile = TILES.contains(&id);
+    let (stored, all): (&mut String, &[&'static str]) = if tile {
+        (&mut s.quick_tiles, &TILES)
+    } else {
+        (&mut s.quick_sections, &SECTIONS)
+    };
+    let mut list = order(stored, all);
+    let Some(i) = list.iter().position(|x| *x == id) else {
+        return;
+    };
+    let j = i as isize + delta;
+    if j < 0 || j as usize >= list.len() {
+        return;
+    }
+    list.swap(i, j as usize);
+    *stored = list.join("|");
+}
+
 /// A quick button or a part dropped on another of its kind takes its place.
 fn move_to(s: &mut Settings, moved: &str, target: &str) {
     let tile = TILES.contains(&moved);
@@ -3024,6 +3093,13 @@ mod tests {
         assert_eq!(s.quick_sections, before);
         move_to(&mut s, "battery", "tiles");
         assert_eq!(order(&s.quick_sections, &SECTIONS)[0], "battery");
+        move_by(&mut s, "battery", 1);
+        assert_eq!(
+            order(&s.quick_sections, &SECTIONS)[..2],
+            ["tiles", "battery"]
+        );
+        move_by(&mut s, "tiles", -1);
+        assert_eq!(order(&s.quick_sections, &SECTIONS)[0], "tiles");
     }
 
     #[test]
