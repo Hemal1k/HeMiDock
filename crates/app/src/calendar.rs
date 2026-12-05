@@ -603,6 +603,15 @@ impl Calendar {
         Ok(())
     }
 
+    /// Dismissed here: not counted at the clock either.
+    pub fn is_dismissed(&self, id: u32) -> bool {
+        self.dismissed.borrow().contains(&id)
+    }
+
+    pub fn shown(&self) -> bool {
+        self.window.visible()
+    }
+
     /// Asks Windows on a thread of its own; the window learns it by its waker.
     fn load_notes(&self) {
         let (into, waker) = (self.loaded.clone(), self.window.waker());

@@ -77,6 +77,28 @@ pub fn load() -> Option<Vec<Note>> {
     Some(notes)
 }
 
+/// The ids and times of the notifications, only when Windows already allowed it: the dock never asks for it.
+pub fn list_if_allowed() -> Option<Vec<(u32, i64)>> {
+    let listener = UserNotificationListener::Current().ok()?;
+    if listener.GetAccessStatus().ok()? != UserNotificationListenerAccessStatus::Allowed {
+        return None;
+    }
+    let all = listener
+        .GetNotificationsAsync(NotificationKinds::Toast)
+        .ok()?
+        .join()
+        .ok()?;
+    let read = |n: UserNotification| Some((n.Id().ok()?, n.CreationTime().ok()?.UniversalTime));
+    Some(all.into_iter().filter_map(read).collect())
+}
+
+/// Now in 100 ns since 1601 (UTC), as the times of the notifications.
+pub fn now() -> i64 {
+    // SAFETY: a plain call.
+    let f = unsafe { windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime() };
+    (i64::from(f.dwHighDateTime) << 32) | i64::from(f.dwLowDateTime)
+}
+
 /// Windows does not always let an app without a package remove them: the caller remembers them too.
 pub fn remove(id: u32) {
     if let Ok(l) = UserNotificationListener::Current() {

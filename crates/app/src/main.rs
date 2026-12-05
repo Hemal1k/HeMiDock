@@ -227,6 +227,7 @@ mod tests {
             let back = Color(back);
             for scale in [1.0, 1.5] {
                 let look = Look::new(settings.clone(), entries.clone(), scale, None);
+                look.set_badge(Some(3));
                 let places = look.places(gfx, 0, false, signs.width(gfx), 0.0);
                 let (w, h) = (places.width, look.sizes.height());
                 let hot = Some(Part::App(0));

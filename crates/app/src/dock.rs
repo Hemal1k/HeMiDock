@@ -33,6 +33,20 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::Result;
 
+/// When the notifications were looked at last, as the original keeps it: .NET ticks (100 ns since the year 1).
+const SEEN_FILE: &str = "notifications-seen.txt";
+/// From the year 1 to 1601 in 100 ns.
+const DOTNET_1601: i64 = 504_911_232_000_000_000;
+
+/// The first run: the old notifications are not new.
+fn read_seen(file: &Path) -> i64 {
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    match text.trim().parse::<i64>() {
+        Ok(ticks) => ticks - DOTNET_1601,
+        Err(_) => system::notifications::now(),
+    }
+}
+
 /// What the mouse can point at.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Part {
@@ -52,6 +66,14 @@ pub struct Look {
     pub entries: Vec<Entry>,
     icons: Vec<Option<Rc<Pixels>>>,
     time: RefCell<(String, String)>,
+    /// The number of new notifications beside the clock, when shown.
+    badge: Cell<Option<usize>>,
+}
+
+const BADGE: Style = Style::new(Font::Semibold, 11.5, Align::Middle);
+
+fn badge_text(n: usize) -> String {
+    if n > 99 { "99+".into() } else { n.to_string() }
 }
 
 impl Look {
@@ -78,6 +100,7 @@ impl Look {
             settings,
             sizes,
             time: RefCell::default(),
+            badge: Cell::default(),
         };
         look.tick();
         look
@@ -102,7 +125,8 @@ impl Look {
     pub fn places(&self, gfx: &Gfx, tray: usize, arrow: bool, status: f32, lang: f32) -> Places {
         let time = self.time.borrow();
         let [a, b] = self.clock_styles();
-        let clock = gfx.measure(&time.0, a).max(gfx.measure(&time.1, b)) + 16.0;
+        let clock =
+            gfx.measure(&time.0, a).max(gfx.measure(&time.1, b)) + 16.0 + self.badge_width(gfx);
         let slot = self.sizes.slot;
         let width = |e: &Entry| match e.kind {
             Kind::App => slot,
@@ -205,7 +229,27 @@ impl Look {
         }
     }
 
+    /// Its place stays while it is empty: the dock did not change its length whenever the last notification went.
+    fn badge_width(&self, gfx: &Gfx) -> f32 {
+        self.badge.get().map_or(0.0, |n| {
+            8.0 + (gfx.measure(&badge_text(n), BADGE) + 12.0).max(22.0)
+        })
+    }
+
+    /// True when it changed.
+    pub fn set_badge(&self, badge: Option<usize>) -> bool {
+        self.badge.replace(badge) != badge
+    }
+
     fn clock(&self, p: &Painter, r: Rect, c: &Palette) {
+        let badge = self.badge_width(p.gfx);
+        let r = Rect::new(r.x, r.y, r.w - badge, r.h);
+        if let Some(n) = self.badge.get().filter(|&n| n > 0) {
+            // a soft tint of the accent colour with the number in it
+            let b = Rect::new(r.x + r.w, r.y + (r.h - 18.0) / 2.0, badge - 8.0 - 8.0, 18.0);
+            p.fill(b, 5.0, c.accent.with_alpha(61));
+            p.text(&badge_text(n), b, BADGE, c.accent);
+        }
         let time = self.time.borrow();
         let [a, b] = self.clock_styles();
         let (ha, hb) = (a.size * 1.33, b.size * 1.33);
@@ -306,6 +350,9 @@ pub struct Dock {
     preview: Rc<Preview>,
     watch: Rc<Watch>,
     control: Rc<Control>,
+    /// When the notifications were looked at last (100 ns since 1601); newer ones are counted at the clock.
+    seen: Cell<i64>,
+    seen_file: PathBuf,
     calendar: Rc<Calendar>,
     signs: RefCell<Signs>,
     language: RefCell<Option<Language>>,
@@ -399,6 +446,8 @@ impl Dock {
             me: OnceCell::new(),
             preview: Preview::new(ui)?,
             control: Control::new(ui, watch.clone())?,
+            seen: Cell::new(read_seen(&folder.join(SEEN_FILE))),
+            seen_file: folder.join(SEEN_FILE),
             calendar: Calendar::new(ui, folder, save.as_deref())?,
             watch,
             signs: RefCell::default(),
@@ -533,7 +582,38 @@ impl Dock {
         layer.draw(ui, |p| look.app(p, i, r.w, &ui.palette()))
     }
 
+    /// The notifications were looked at: none is new now. Written only into the test copy.
+    fn mark_seen(&self) -> Result<()> {
+        let now = system::notifications::now();
+        self.seen.set(now);
+        if self.save.is_some() {
+            let _ = std::fs::write(&self.seen_file, (now + DOTNET_1601).to_string());
+        }
+        self.update_badge()
+    }
+
+    fn update_badge(&self) -> Result<()> {
+        let look = self.look();
+        let count = look.settings.show_notification_count.then(|| {
+            let all = self.watch.last().notifications;
+            let seen = self.seen.get();
+            all.iter()
+                .filter(|(id, at)| *at > seen && !self.calendar.is_dismissed(*id))
+                .count()
+        });
+        let gfx = self.window.ui().gfx();
+        let before = look.badge_width(gfx);
+        if !look.set_badge(count) {
+            Ok(())
+        } else if look.badge_width(gfx) == before {
+            self.draw_clock()
+        } else {
+            self.build()
+        }
+    }
+
     fn update_status(&self) -> Result<()> {
+        self.update_badge()?;
         let new = Signs::new(&self.look().settings, &self.watch.last());
         let old = self.signs.replace(new);
         let (gfx, new) = (self.window.ui().gfx(), self.signs.borrow().clone());
@@ -987,9 +1067,14 @@ impl Dock {
                 let at = self.above(r.x + r.w / 2.0);
                 t.overflow.toggle(self.items().hidden.clone(), size, at)
             }),
-            Part::Clock => self
-                .calendar
-                .toggle(self.above(r.x + r.w / 2.0), &self.look().settings),
+            Part::Clock => {
+                self.calendar
+                    .toggle(self.above(r.x + r.w / 2.0), &self.look().settings)?;
+                if self.calendar.shown() {
+                    self.mark_seen()?;
+                }
+                Ok(())
+            }
             Part::Status => self
                 .control
                 .toggle(self.above(r.x + r.w / 2.0), &self.look().settings),
@@ -1197,7 +1282,11 @@ impl Dock {
             "calendar" => {
                 let r = self.layers().and_then(|l| l.places.clock);
                 let at = self.above(r.map_or(0.0, |r| r.x + r.w / 2.0));
-                self.calendar.toggle(at, &self.look().settings)
+                self.calendar.toggle(at, &self.look().settings)?;
+                if self.calendar.shown() {
+                    self.mark_seen()?;
+                }
+                Ok(())
             }
             "mute" => {
                 self.watch.toggle_mute();

@@ -59,6 +59,8 @@ pub struct Status {
     pub wifi_radio: Option<bool>,
     pub bluetooth_radio: Option<bool>,
     pub mobile_radio: Option<bool>,
+    /// The ids and times of the notifications of Windows, when it allows reading them.
+    pub notifications: Vec<(u32, i64)>,
 }
 
 /// What the thread of `Watch` is asked for.
@@ -147,6 +149,7 @@ fn read_again(
             wifi_radio: radios::state(radios::Kind::Wifi),
             bluetooth_radio: radios::state(radios::Kind::Bluetooth),
             mobile_radio: radios::state(radios::Kind::Mobile),
+            notifications: notifications::list_if_allowed().unwrap_or_default(),
         };
         let mut last = store.lock().unwrap_or_else(PoisonError::into_inner);
         let other = *last != new;
