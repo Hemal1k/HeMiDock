@@ -3,6 +3,7 @@
 
 mod apps;
 mod clock;
+mod control;
 mod dock;
 mod layout;
 mod preview;
@@ -262,6 +263,16 @@ mod tests {
                 let picture = start.picture(settings, all, query, &colors, back)?;
                 picture.save_png(&folder.join(format!("start-{page}-{name}.png")))?;
             }
+            let watch = std::rc::Rc::new(system::Watch::new(|| {}));
+            let control = control::Control::new(ui, watch)?;
+            let mut status = now.clone();
+            status.output_name = "Reproduktory (Realtek(R) Audio)".into();
+            status.microphone = status.sound;
+            status.wifi_radio = Some(true);
+            status.bluetooth_radio = Some(false);
+            status.network.name = "Wi-Fi: Domov".into();
+            let picture = control.picture(settings, status, &colors, back)?;
+            picture.save_png(&folder.join(format!("control-{name}.png")))?;
         }
         Ok(())
     }

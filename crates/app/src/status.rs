@@ -39,7 +39,7 @@ pub struct Signs {
     size: f32,
 }
 
-fn volume_glyph(volume: f32, muted: bool) -> char {
+pub(crate) fn volume_glyph(volume: f32, muted: bool) -> char {
     match volume {
         v if muted || v <= 0.001 => '\u{E74F}',
         v if v < 0.34 => '\u{E993}',
@@ -48,7 +48,7 @@ fn volume_glyph(volume: f32, muted: bool) -> char {
     }
 }
 
-fn wifi_glyph(bars: u8) -> char {
+pub(crate) fn wifi_glyph(bars: u8) -> char {
     match bars {
         0 | 1 => '\u{E872}',
         2 => '\u{E873}',
@@ -172,7 +172,14 @@ impl Signs {
     }
 
     fn battery(&self, p: &Painter, b: Battery, x: f32, middle: f32, c: &Palette) {
-        let size = self.size + 1.0;
+        paint_battery(p, b, x, middle, self.size, c);
+    }
+}
+
+/// The battery as a picture: its charge inside, green while plugged in, red when low.
+pub(crate) fn paint_battery(p: &Painter, b: Battery, x: f32, middle: f32, size: f32, c: &Palette) {
+    {
+        let size = size + 1.0;
         let (w, h) = ((size * 1.5).round(), (size * 0.72).round());
         let body = Rect::new(x, middle - h / 2.0, w, h);
         p.outline(body, 3.0, c.text);

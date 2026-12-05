@@ -1,0 +1,946 @@
+//! The control center: the quick buttons in the order and choice of the settings, the sound with the microphone and the
+//! battery, the apps using the microphone, camera or location on top, and the settings of Windows at the bottom.
+
+use config::Settings;
+use logic::text::t;
+use shell::programs;
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
+use system::radios::Kind as Radio;
+use system::{Status, Watch};
+use ui::*;
+use windows::Win32::Foundation::{POINT, RECT};
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::core::{Interface, Result};
+use windows_numerics::Vector2;
+
+const WIDTH: f32 = 372.0;
+const PAD: f32 = 14.0;
+const GAP: f32 = 10.0;
+const TILE: f32 = 52.0;
+const TILE_GAP: f32 = 8.0;
+const PRIVACY_ROW: f32 = 20.0;
+const SOUND: f32 = 104.0;
+const BATTERY: f32 = 84.0;
+const FOOTER: f32 = 32.0;
+
+const TITLE: Style = Style::new(Font::Semibold, 14.0, Align::Start);
+const TILE_NAME: Style = Style::new(Font::Semibold, 12.5, Align::Start);
+const SMALL: Style = Style::new(Font::Text, 11.0, Align::Start);
+const ROW: Style = Style::new(Font::Text, 12.5, Align::Start);
+const VALUE: Style = Style::new(Font::Semibold, 14.0, Align::Start);
+const LINK: Style = Style::new(Font::Text, 12.0, Align::End);
+
+/// The parts in their default order.
+const SECTIONS: [&str; 6] = ["tiles", "brightness", "sound", "media", "power", "battery"];
+/// The quick buttons in their default order (two in a row).
+const TILES: [&str; 14] = [
+    "net", "cell", "dnd", "bt", "airplane", "night", "cast", "access", "vpn", "display", "awake",
+    "keyboard", "sticky", "filter",
+];
+/// Quick buttons that came after 1.15.0: hidden where the buttons were chosen before.
+const ADDED: [&str; 3] = ["keyboard", "sticky", "filter"];
+/// The quick buttons of a new installation after the network and the radios, four in all.
+const DEFAULT_FILL: [&str; 4] = ["dnd", "night", "awake", "cast"];
+/// What can move to the top bar.
+const MOVABLE: [&str; 7] = [
+    "night",
+    "cast",
+    "access",
+    "display",
+    "awake",
+    "brightness",
+    "power",
+];
+
+fn split(s: &str) -> Vec<&str> {
+    s.split('|').filter(|s| !s.is_empty()).collect()
+}
+
+/// The stored order; what is not stored at its default place at the end.
+fn order<'a>(stored: &str, all: &[&'a str]) -> Vec<&'a str> {
+    let mut order: Vec<&'a str> = vec![];
+    for id in split(stored) {
+        if let Some(&known) = all.iter().find(|&&a| a == id)
+            && !order.contains(&known)
+        {
+            order.push(known);
+        }
+    }
+    let rest: Vec<&'a str> = all.iter().copied().filter(|a| !order.contains(a)).collect();
+    order.extend(rest);
+    order
+}
+
+/// The hidden parts and quick buttons, as the original chooses them on a new installation (QuickLayout.ChooseDefault).
+fn hidden(s: &Settings, bluetooth: bool, mobile: bool) -> Vec<String> {
+    if s.quick_hidden == "*" {
+        let mut shown = vec!["net"];
+        if bluetooth {
+            shown.push("bt");
+        }
+        if mobile {
+            shown.push("cell");
+        }
+        shown.extend(DEFAULT_FILL);
+        shown.truncate(4);
+        return TILES
+            .iter()
+            .filter(|t| !shown.contains(t))
+            .map(|t| t.to_string())
+            .collect();
+    }
+    let mut hidden: Vec<String> = split(&s.quick_hidden)
+        .iter()
+        .map(|h| h.to_string())
+        .collect();
+    let stored = split(&s.quick_tiles);
+    for added in ADDED {
+        if !stored.contains(&added) && !hidden.iter().any(|h| h == added) {
+            hidden.push(added.into());
+        }
+    }
+    hidden
+}
+
+fn on_bar(s: &Settings, id: &str) -> bool {
+    s.top_bar && MOVABLE.contains(&id) && split(&s.top_bar_widgets).contains(&id)
+}
+
+/// What is shown, in its order: the parts and the quick buttons.
+fn shown(s: &Settings, now: &Status) -> (Vec<&'static str>, Vec<&'static str>) {
+    let off = hidden(s, now.bluetooth_radio.is_some(), now.mobile_radio.is_some());
+    let visible = |id: &&str| !off.iter().any(|h| h == id) && !on_bar(s, id);
+    let sections = order(&s.quick_sections, &SECTIONS);
+    let tiles = order(&s.quick_tiles, &TILES);
+    (
+        sections.into_iter().filter(visible).collect(),
+        tiles.into_iter().filter(visible).collect(),
+    )
+}
+
+/// The card of a part (CardBackgroundFillColorDefault and its stroke).
+fn card_fill(c: &Palette) -> Color {
+    if c.light {
+        Color(0xB3FF_FFFF)
+    } else {
+        Color(0x0DFF_FFFF)
+    }
+}
+
+fn card_stroke(c: &Palette) -> Color {
+    if c.light {
+        Color(0x0F00_0000)
+    } else {
+        Color(0x1900_0000)
+    }
+}
+
+/// The circle of a quick button that is off (ControlAltFillColorSecondary).
+fn circle_off(c: &Palette) -> Color {
+    if c.light {
+        Color(0x0600_0000)
+    } else {
+        Color(0x1900_0000)
+    }
+}
+
+/// Text on the accent colour.
+fn on_accent(c: &Palette) -> Color {
+    if c.light {
+        Color(0xFFFF_FFFF)
+    } else {
+        Color(0xFF00_0000)
+    }
+}
+
+/// The empty part of a slider (ControlStrongFillColorDefault).
+fn track(c: &Palette) -> Color {
+    if c.light {
+        Color(0x7200_0000)
+    } else {
+        Color(0x8BFF_FFFF)
+    }
+}
+
+/// A quick button as drawn.
+struct Tile {
+    glyph: char,
+    name: String,
+    state: String,
+    on: bool,
+    /// Its own page in the original; here the page of the settings of Windows.
+    arrow: Option<&'static str>,
+}
+
+fn on_off(on: bool) -> String {
+    t(if on { "On" } else { "Off" }).into()
+}
+
+/// The name of the Wi-Fi from the name of the network ("Wi-Fi: name · cable").
+fn wifi_name(now: &Status) -> Option<String> {
+    let first = now.network.name.split(" · ").next()?;
+    first.strip_prefix("Wi-Fi: ").map(str::to_string)
+}
+
+/// What the PC has and what is on, read when the window opens and when Windows tells a change.
+#[derive(Clone, Default)]
+struct State {
+    status: Status,
+    awake: bool,
+    sticky: bool,
+    filter: bool,
+}
+
+fn tile(id: &str, st: &State, s: &Settings) -> Option<Tile> {
+    let now = &st.status;
+    let simple = |glyph: char, name: &'static str, state: String, on: bool| Tile {
+        glyph,
+        name: t(name).into(),
+        state,
+        on,
+        arrow: None,
+    };
+    Some(match id {
+        "net" => match now.wifi_radio {
+            Some(on) => Tile {
+                glyph: '\u{E701}',
+                name: "Wi-Fi".into(),
+                state: if on {
+                    wifi_name(now).unwrap_or_else(|| t("Not connected").into())
+                } else {
+                    t("Off").into()
+                },
+                on,
+                arrow: Some("ms-settings:network-wifi"),
+            },
+            None => {
+                let connected = now.network.connected();
+                let state = if connected {
+                    now.network.name.clone()
+                } else {
+                    t("Not connected").into()
+                };
+                let glyph = match now.network.wifi {
+                    Some(bars) => crate::status::wifi_glyph(bars),
+                    None => '\u{E839}',
+                };
+                simple(glyph, "Network", state, connected)
+            }
+        },
+        "bt" if s.show_bluetooth => {
+            let on = now.bluetooth_radio?;
+            Tile {
+                arrow: Some("ms-settings:bluetooth"),
+                ..simple('\u{E702}', "Bluetooth", on_off(on), on)
+            }
+        }
+        "cell" => {
+            let on = now.mobile_radio?;
+            simple('\u{EC05}', "Mobile data", on_off(on), on)
+        }
+        "dnd" => simple('\u{E708}', "Do not disturb", on_off(now.quiet), now.quiet),
+        "night" => simple('\u{E706}', "Night light", t("Settings").into(), false),
+        "cast" => simple('\u{EC15}', "Cast", t("Wireless display").into(), false),
+        "access" => simple('\u{E776}', "Accessibility", t("Settings").into(), false),
+        "keyboard" => simple(
+            '\u{E765}',
+            "Touch keyboard",
+            t("Show or hide").into(),
+            false,
+        ),
+        "sticky" => simple('\u{E718}', "Sticky keys", on_off(st.sticky), st.sticky),
+        "filter" => simple('\u{E71C}', "Filter keys", on_off(st.filter), st.filter),
+        "vpn" => Tile {
+            name: "VPN".into(),
+            ..simple('\u{E705}', "", t("Settings").into(), false)
+        },
+        "display" => simple('\u{E7F4}', "Monitors", t("Settings").into(), false),
+        "awake" => simple('\u{E7E8}', "Sleep and shutdown", on_off(st.awake), st.awake),
+        _ => return None,
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Spot {
+    Privacy,
+    Tile(&'static str),
+    Arrow(&'static str),
+    SoundMore,
+    Mute,
+    Slider,
+    Device,
+    Microphone,
+    SoundSettings,
+    BatterySettings,
+    Settings,
+}
+
+/// Where everything is.
+struct Frame {
+    height: f32,
+    privacy: Option<Rect>,
+    tiles: Vec<(&'static str, Tile, Rect)>,
+    sound: Option<Rect>,
+    battery: Option<Rect>,
+    settings: Rect,
+}
+
+/// The parts of the sound card.
+struct SoundParts {
+    more: Rect,
+    mute: Rect,
+    slider: Rect,
+    value: Rect,
+    device: Rect,
+    microphone: Rect,
+    settings: Rect,
+}
+
+fn sound_parts(card: Rect) -> SoundParts {
+    let inner = Rect::new(card.x + 12.0, card.y + 8.0, card.w - 24.0, card.h - 18.0);
+    let row = inner.y + 30.0;
+    let bottom = row + 34.0;
+    let right = inner.x + inner.w;
+    SoundParts {
+        more: Rect::new(right - 26.0, inner.y, 26.0, 26.0),
+        mute: Rect::new(inner.x, row + 2.0, 28.0, 28.0),
+        slider: Rect::new(inner.x + 34.0, row, inner.w - 34.0 - 36.0, 32.0),
+        value: Rect::new(right - 28.0, row, 28.0, 32.0),
+        device: Rect::new(inner.x + 26.0, bottom, inner.w - 26.0 - 64.0, 24.0),
+        microphone: Rect::new(right - 56.0, bottom - 1.0, 26.0, 26.0),
+        settings: Rect::new(right - 26.0, bottom - 1.0, 26.0, 26.0),
+    }
+}
+
+fn battery_settings(card: Rect) -> Rect {
+    Rect::new(card.x + card.w - 12.0 - 24.0, card.y + 6.0, 24.0, 24.0)
+}
+
+fn privacy_rows(now: &Status) -> Vec<(char, String)> {
+    let row = |glyph: char, what: &'static str, apps: &[String]| {
+        let mut apps = apps.to_vec();
+        apps.dedup();
+        (!apps.is_empty()).then(|| (glyph, format!("{}: {}", t(what), apps.join(", "))))
+    };
+    [
+        row('\u{E720}', "Microphone", &now.listening),
+        row('\u{E714}', "Camera", &now.watching),
+        row('\u{E81D}', "Location", &now.locating),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+fn frame(s: &Settings, st: &State) -> Frame {
+    let now = &st.status;
+    let inner_w = WIDTH - 2.0 * PAD;
+    let mut y = PAD;
+    let mut next = |h: f32| {
+        let r = Rect::new(PAD, y, inner_w, h);
+        y += h + GAP;
+        r
+    };
+    let rows = privacy_rows(now).len();
+    let privacy =
+        (rows > 0).then(|| next(18.0 + rows as f32 * PRIVACY_ROW + (rows - 1) as f32 * 4.0));
+    let (sections, ids) = shown(s, now);
+    let all: Vec<_> = ids
+        .into_iter()
+        .filter_map(|id| tile(id, st, s).map(|tile| (id, tile)))
+        .collect();
+    let (mut tiles, mut sound, mut battery) = (vec![], None, None);
+    for section in sections {
+        match section {
+            "tiles" if !all.is_empty() => {
+                let lines = all.len().div_ceil(2) as f32;
+                let r = next(lines * TILE + (lines - 1.0) * TILE_GAP);
+                let w = (r.w - TILE_GAP) / 2.0;
+                tiles.clear();
+                for (n, (id, tile)) in all.iter().enumerate() {
+                    let (col, line) = ((n % 2) as f32, (n / 2) as f32);
+                    let at = Rect::new(
+                        r.x + col * (w + TILE_GAP),
+                        r.y + line * (TILE + TILE_GAP),
+                        w,
+                        TILE,
+                    );
+                    tiles.push((*id, tile.clone(), at));
+                }
+            }
+            "sound" if now.sound.is_some() => sound = Some(next(SOUND)),
+            "battery" if now.battery.is_some() => battery = Some(next(BATTERY)),
+            // brightness, media and the power mode come later
+            _ => {}
+        }
+    }
+    let settings = Rect::new(PAD + inner_w - 170.0, y, 170.0, FOOTER);
+    Frame {
+        height: y + FOOTER + PAD,
+        privacy,
+        tiles,
+        sound,
+        battery,
+        settings,
+    }
+}
+
+impl Clone for Tile {
+    fn clone(&self) -> Tile {
+        Tile {
+            name: self.name.clone(),
+            state: self.state.clone(),
+            ..*self
+        }
+    }
+}
+
+pub struct Control {
+    me: RefCell<Weak<Control>>,
+    window: Rc<Window>,
+    watch: Rc<Watch>,
+    settings: RefCell<Settings>,
+    state: RefCell<State>,
+    back: RefCell<Option<Layer>>,
+    /// The bottom middle of the window on the screen.
+    at: Cell<POINT>,
+    hot: Cell<Option<Spot>>,
+    /// The level while the slider is dragged.
+    dragged: Cell<Option<f32>>,
+    awake: Cell<bool>,
+    /// The last place of the mouse.
+    mouse: Cell<(f32, f32)>,
+}
+
+impl Control {
+    pub fn new(ui: &Rc<Ui>, watch: Rc<Watch>) -> Result<Rc<Control>> {
+        let control = Rc::new(Control {
+            me: RefCell::default(),
+            window: Window::new(ui, "Control center", WindowKind::Popup)?,
+            watch,
+            settings: RefCell::default(),
+            state: RefCell::default(),
+            back: RefCell::default(),
+            at: Cell::default(),
+            hot: Cell::default(),
+            dragged: Cell::default(),
+            awake: Cell::default(),
+            mouse: Cell::default(),
+        });
+        *control.me.borrow_mut() = Rc::downgrade(&control);
+        let weak: Weak<Control> = Rc::downgrade(&control);
+        control.window.set_handler(weak);
+        Ok(control)
+    }
+
+    fn read(&self) {
+        *self.state.borrow_mut() = State {
+            status: self.watch.last(),
+            awake: self.awake.get(),
+            sticky: system::access::sticky_keys(),
+            filter: system::access::filter_keys(),
+        };
+    }
+
+    /// Above the point of the screen (pixels).
+    pub fn toggle(&self, at: POINT, settings: &Settings) -> Result<()> {
+        if self.window.visible() {
+            self.window.hide();
+            return Ok(());
+        }
+        *self.settings.borrow_mut() = settings.clone();
+        self.at.set(at);
+        self.hot.set(None);
+        self.dragged.set(None);
+        self.read();
+        self.place()?;
+        let ui = self.window.ui();
+        let scale = self.window.scale();
+        let from = Vector2 {
+            X: 0.0,
+            Y: 14.0 * scale,
+        };
+        let content = self.window.content().cast()?;
+        motion::come_in(&content, from, Vector2::default(), 190.0 * ui.speed())?;
+        self.window.show();
+        self.window.activate();
+        Ok(())
+    }
+
+    /// Windows told a change: the sound, the network, a radio.
+    pub fn refresh(&self) -> Result<()> {
+        if !self.window.visible() {
+            return Ok(());
+        }
+        let before = self.frame().height;
+        self.read();
+        if self.frame().height == before {
+            self.redraw()
+        } else {
+            self.place()
+        }
+    }
+
+    /// Its height for its content, the bottom where it was.
+    fn place(&self) -> Result<()> {
+        let at = self.at.get();
+        let (work, scale) = monitor_work_area(Some(at));
+        let f = self.frame();
+        let (w, h) = (
+            (WIDTH * scale).round() as i32,
+            (f.height * scale).round() as i32,
+        );
+        let gap = (10.0 * scale) as i32;
+        let left = (at.x - w / 2).clamp(work.left + gap, (work.right - w - gap).max(work.left));
+        let bottom = at.y.min(work.bottom - gap);
+        self.window.place(RECT {
+            left,
+            top: bottom - h,
+            right: left + w,
+            bottom,
+        });
+        let ui = self.window.ui();
+        self.window.clear()?;
+        let back = Layer::new(ui, WIDTH, f.height, self.window.scale())?;
+        self.window.add(&back.visual()?)?;
+        *self.back.borrow_mut() = Some(back);
+        self.redraw()
+    }
+
+    fn frame(&self) -> Frame {
+        frame(&self.settings.borrow(), &self.state.borrow())
+    }
+
+    fn redraw(&self) -> Result<()> {
+        let back = self.back.borrow();
+        let Some(back) = back.as_ref() else {
+            return Ok(());
+        };
+        let ui = self.window.ui();
+        let (c, f) = (ui.palette(), self.frame());
+        back.draw(ui, |p| self.paint(p, &f, &c))
+    }
+
+    /// A picture without showing the window, for comparing.
+    #[cfg(test)]
+    pub fn picture(
+        &self,
+        settings: &Settings,
+        status: Status,
+        c: &Palette,
+        back: Color,
+    ) -> Result<Pixels> {
+        *self.settings.borrow_mut() = settings.clone();
+        *self.state.borrow_mut() = State {
+            status,
+            ..State::default()
+        };
+        self.hot.set(Some(Spot::Tile("net")));
+        let f = self.frame();
+        let gfx = self.window.ui().gfx();
+        gfx.off_screen(WIDTH, f.height, 1.5, back, |p| self.paint(p, &f, c))
+    }
+
+    fn paint(&self, p: &Painter, f: &Frame, c: &Palette) {
+        let st = self.state.borrow();
+        let now = &st.status;
+        let hot = self.hot.get();
+        let lit = |spot: Spot, r: Rect| {
+            if hot == Some(spot) {
+                p.fill(r, 4.0, c.hover);
+            }
+        };
+        let card = |r: Rect| {
+            p.fill(r, 8.0, card_fill(c));
+            p.outline(r, 8.0, card_stroke(c));
+        };
+        if let Some(r) = f.privacy {
+            card(r);
+            lit(Spot::Privacy, r);
+            let mut y = r.y + 8.0;
+            for (glyph, text) in privacy_rows(now) {
+                p.glyph(
+                    glyph,
+                    Rect::new(r.x + 12.0, y, 16.0, PRIVACY_ROW),
+                    15.0,
+                    c.caution,
+                );
+                p.text(
+                    &text,
+                    Rect::new(r.x + 38.0, y, r.w - 50.0, PRIVACY_ROW),
+                    ROW,
+                    c.text,
+                );
+                y += PRIVACY_ROW + 4.0;
+            }
+        }
+        for (id, tile, r) in &f.tiles {
+            p.fill(*r, 4.0, c.control);
+            p.outline(*r, 4.0, c.control_stroke);
+            lit(Spot::Tile(id), *r);
+            let circle = Rect::new(r.x + 10.0, r.y + (r.h - 32.0) / 2.0, 32.0, 32.0);
+            let (fill, ink) = if tile.on {
+                (c.accent, on_accent(c))
+            } else {
+                (circle_off(c), c.text)
+            };
+            p.fill(circle, 16.0, fill);
+            p.glyph(tile.glyph, circle, 14.0, ink);
+            let arrow_w = if tile.arrow.is_some() { 26.0 } else { 0.0 };
+            let text_x = circle.x + 42.0;
+            let text_w = r.x + r.w - 10.0 - arrow_w - text_x;
+            p.text(
+                &tile.name,
+                Rect::new(text_x, r.y + 8.0, text_w, 18.0),
+                TILE_NAME,
+                c.text,
+            );
+            p.text(
+                &tile.state,
+                Rect::new(text_x, r.y + 26.0, text_w, 16.0),
+                SMALL,
+                c.text2,
+            );
+            if tile.arrow.is_some() {
+                let a = Rect::new(r.x + r.w - 6.0 - 26.0, r.y + 13.0, 26.0, 26.0);
+                lit(Spot::Arrow(id), a);
+                p.glyph('\u{E76C}', a, 10.0, c.text);
+            }
+        }
+        if let (Some(r), Some(level)) = (f.sound, now.sound) {
+            card(r);
+            let s = sound_parts(r);
+            p.text(
+                t("Sound"),
+                Rect::new(r.x + 12.0, s.more.y, 200.0, s.more.h),
+                TITLE,
+                c.text,
+            );
+            lit(Spot::SoundMore, s.more);
+            p.glyph('\u{E76C}', s.more, 14.0, c.text);
+            lit(Spot::Mute, s.mute);
+            let volume = self.dragged.get().unwrap_or(level.volume);
+            p.glyph(
+                crate::status::volume_glyph(volume, level.muted),
+                s.mute,
+                15.0,
+                c.text,
+            );
+            paint_slider(p, s.slider, volume, c);
+            let shown = format!("{}", (volume * 100.0).round() as i32);
+            p.text(&shown, s.value, VALUE, c.text);
+            lit(Spot::Device, s.device);
+            let name = Rect::new(s.device.x + 4.0, s.device.y, s.device.w - 22.0, s.device.h);
+            p.text(&now.output_name, name, SMALL, c.text2);
+            let w = p.gfx.measure(&now.output_name, SMALL).min(name.w);
+            let chevron = Rect::new(name.x + w + 6.0, s.device.y, 10.0, s.device.h);
+            p.glyph('\u{E70D}', chevron, 9.0, c.text2);
+            if let Some(mic) = now.microphone {
+                lit(Spot::Microphone, s.microphone);
+                let glyph = if mic.muted { '\u{F781}' } else { '\u{E720}' };
+                p.glyph(glyph, s.microphone, 14.0, c.text);
+            }
+            lit(Spot::SoundSettings, s.settings);
+            p.glyph('\u{E9E9}', s.settings, 14.0, c.text);
+        }
+        if let (Some(r), Some(b)) = (f.battery, now.battery) {
+            card(r);
+            p.text(
+                t("Battery"),
+                Rect::new(r.x + 12.0, r.y + 6.0, 200.0, 24.0),
+                TITLE,
+                c.text,
+            );
+            let gear = battery_settings(r);
+            lit(Spot::BatterySettings, gear);
+            p.glyph('\u{E9E9}', gear, 12.0, c.text);
+            let row = r.y + 36.0;
+            let state = match (b.plugged, b.percent >= 100) {
+                (true, true) => t("Fully charged"),
+                (true, false) => t("Charging"),
+                _ => t("On battery"),
+            };
+            crate::status::paint_battery(p, b, r.x + 12.0, row + 18.0, 15.0, c);
+            let text_x = r.x + 12.0 + 40.0;
+            p.text(
+                &format!("{} %", b.percent),
+                Rect::new(text_x, row, 200.0, 20.0),
+                TILE_NAME,
+                c.text,
+            );
+            p.text(
+                state,
+                Rect::new(text_x, row + 19.0, 200.0, 16.0),
+                SMALL,
+                c.text2,
+            );
+        }
+        let link = f.settings;
+        lit(Spot::Settings, link);
+        p.text(
+            t("Windows Settings"),
+            Rect::new(link.x + 8.0, link.y, link.w - 40.0, link.h),
+            LINK,
+            c.text2,
+        );
+        p.glyph(
+            '\u{E713}',
+            Rect::new(link.x + link.w - 28.0, link.y, 20.0, link.h),
+            14.0,
+            c.text,
+        );
+    }
+
+    fn under(&self, x: f32, y: f32) -> Option<Spot> {
+        let f = self.frame();
+        let inside = |r: &Rect| r.contains(x, y);
+        if f.privacy.as_ref().is_some_and(inside) {
+            return Some(Spot::Privacy);
+        }
+        for (id, tile, r) in &f.tiles {
+            if inside(r) {
+                let arrow = Rect::new(r.x + r.w - 6.0 - 26.0, r.y + 13.0, 26.0, 26.0);
+                if tile.arrow.is_some() && inside(&arrow) {
+                    return Some(Spot::Arrow(id));
+                }
+                return Some(Spot::Tile(id));
+            }
+        }
+        if let Some(r) = f.sound {
+            let s = sound_parts(r);
+            let has_mic = self.state.borrow().status.microphone.is_some();
+            let spots = [
+                (Spot::SoundMore, s.more),
+                (Spot::Mute, s.mute),
+                (Spot::Slider, s.slider),
+                (Spot::Device, s.device),
+                (Spot::SoundSettings, s.settings),
+            ];
+            if let Some((spot, _)) = spots.iter().find(|(_, r)| inside(r)) {
+                return Some(*spot);
+            }
+            if has_mic && inside(&s.microphone) {
+                return Some(Spot::Microphone);
+            }
+        }
+        if f.battery.is_some_and(|r| inside(&battery_settings(r))) {
+            return Some(Spot::BatterySettings);
+        }
+        inside(&f.settings).then_some(Spot::Settings)
+    }
+
+    fn close(&self) {
+        self.window.release_capture();
+        self.dragged.set(None);
+        self.window.hide();
+    }
+
+    fn open(&self, what: &str) {
+        self.close();
+        programs::open(what, "", false);
+    }
+
+    fn click(&self, spot: Spot) {
+        let st = self.state.borrow().clone();
+        let now = &st.status;
+        match spot {
+            Spot::Privacy => {
+                let only_location = now.listening.is_empty() && now.watching.is_empty();
+                self.open(if only_location {
+                    "ms-settings:privacy-location"
+                } else {
+                    "ms-settings:privacy-microphone"
+                });
+            }
+            Spot::Arrow(id) => {
+                let s = self.settings.borrow().clone();
+                if let Some(page) = tile(id, &st, &s).and_then(|t| t.arrow) {
+                    self.open(page);
+                }
+            }
+            Spot::Tile(id) => self.tile_click(id, &st),
+            Spot::SoundMore | Spot::Device | Spot::SoundSettings => self.open("ms-settings:sound"),
+            Spot::Mute => self.watch.toggle_mute(),
+            Spot::Microphone => self.watch.toggle_microphone(),
+            Spot::BatterySettings => self.open("ms-settings:powersleep"),
+            Spot::Settings => self.open("ms-settings:"),
+            Spot::Slider => {}
+        }
+    }
+
+    fn tile_click(&self, id: &str, st: &State) {
+        let now = &st.status;
+        let radio = |kind: Radio, on: Option<bool>| {
+            if let Some(on) = on {
+                self.watch.set_radio(kind, !on);
+            }
+        };
+        match id {
+            "net" if now.wifi_radio.is_some() => radio(Radio::Wifi, now.wifi_radio),
+            "net" => self.open("ms-settings:network"),
+            "bt" => radio(Radio::Bluetooth, now.bluetooth_radio),
+            "cell" => radio(Radio::Mobile, now.mobile_radio),
+            "dnd" => {
+                let _ = system::quiet::set(!now.quiet);
+                self.watch.read();
+            }
+            "night" => self.open("ms-settings:nightlight"),
+            // Win+K: only Windows can connect a wireless display
+            "cast" => {
+                self.close();
+                shell::keys::tap(&[VK_LWIN, VK_K]);
+            }
+            "access" => self.open("ms-settings:easeofaccess"),
+            "keyboard" => self.open("osk.exe"),
+            "sticky" => system::access::set_sticky_keys(!st.sticky),
+            "filter" => system::access::set_filter_keys(!st.filter),
+            "vpn" => self.open("ms-settings:network-vpn"),
+            // Win+P: PC screen only, duplicate, extend, second screen only
+            "display" => {
+                self.close();
+                shell::keys::tap(&[VK_LWIN, VK_P]);
+            }
+            "awake" => {
+                let on = !self.awake.get();
+                self.awake.set(on);
+                system::power::keep_awake(on);
+            }
+            _ => {}
+        }
+        self.read();
+    }
+
+    /// The level under `x` of the slider.
+    fn slide(&self, x: f32) {
+        let f = self.frame();
+        let Some(r) = f.sound else { return };
+        let s = sound_parts(r);
+        let bar = slider_bar(s.slider);
+        let level = ((x - bar.x) / bar.w).clamp(0.0, 1.0);
+        self.dragged.set(Some(level));
+        self.watch.set_volume(level);
+    }
+}
+
+/// The track of a slider inside its place: room for the thumb at both ends.
+fn slider_bar(r: Rect) -> Rect {
+    Rect::new(r.x + 10.0, r.y + r.h / 2.0 - 2.0, r.w - 20.0, 4.0)
+}
+
+fn paint_slider(p: &Painter, r: Rect, level: f32, c: &Palette) {
+    let bar = slider_bar(r);
+    p.fill(bar, 2.0, track(c));
+    let done = Rect::new(bar.x, bar.y, bar.w * level.clamp(0.0, 1.0), bar.h);
+    p.fill(done, 2.0, c.accent);
+    let x = bar.x + bar.w * level.clamp(0.0, 1.0);
+    let thumb = Rect::new(x - 10.0, bar.y + 2.0 - 10.0, 20.0, 20.0);
+    p.fill(thumb, 10.0, c.solid);
+    p.outline(thumb, 10.0, c.control_stroke);
+    p.fill(thumb.inset(5.0), 5.0, c.accent);
+}
+
+impl Handler for Control {
+    fn event(&self, e: Event) {
+        match e {
+            Event::Key(VK_ESCAPE, _) | Event::Close => return self.close(),
+            Event::Active(false) => return self.close(),
+            Event::Move(x, y) => {
+                self.mouse.set((x, y));
+                if self.dragged.get().is_some() {
+                    self.slide(x);
+                } else {
+                    let spot = self.under(x, y);
+                    if self.hot.replace(spot) == spot {
+                        return;
+                    }
+                }
+            }
+            Event::Leave => {
+                if self.dragged.get().is_none() {
+                    self.hot.set(None);
+                }
+            }
+            Event::Down(Button::Left, x, y) => {
+                if self.under(x, y) != Some(Spot::Slider) {
+                    return;
+                }
+                self.window.capture();
+                self.slide(x);
+            }
+            Event::Up(Button::Left, x, y) => {
+                if self.dragged.take().is_some() {
+                    self.window.release_capture();
+                } else if let Some(spot) = self.under(x, y) {
+                    self.click(spot);
+                }
+            }
+            Event::Wheel(w) => {
+                let (x, y) = self.mouse.get();
+                if self.frame().sound.is_some_and(|r| r.contains(x, y)) {
+                    self.watch.change_volume(w.signum() * 0.02);
+                }
+                return;
+            }
+            Event::Theme => {}
+            _ => return,
+        }
+        if self.window.visible()
+            && let Err(err) = self.redraw()
+        {
+            eprintln!("control center: {err}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_installation_shows_four_buttons() {
+        let s = Settings::default();
+        let mut now = Status {
+            bluetooth_radio: Some(true),
+            ..Status::default()
+        };
+        let (sections, tiles) = shown(&s, &now);
+        assert_eq!(tiles, ["net", "dnd", "bt", "night"]);
+        assert!(sections.contains(&"sound"));
+        now.bluetooth_radio = None;
+        assert_eq!(shown(&s, &now).1, ["net", "dnd", "night", "awake"]);
+    }
+
+    #[test]
+    fn the_stored_order_and_the_added_buttons() {
+        let s = Settings {
+            quick_tiles: "awake|net|nothing|net".into(),
+            quick_hidden: "dnd|night".into(),
+            ..Settings::default()
+        };
+        let (_, tiles) = shown(&s, &Status::default());
+        // keyboard, sticky and filter were not chosen then: hidden
+        assert_eq!(
+            tiles,
+            [
+                "awake", "net", "cell", "bt", "airplane", "cast", "access", "vpn", "display"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_frame_grows_with_its_parts() {
+        let s = Settings::default();
+        let mut st = State::default();
+        let small = frame(&s, &st);
+        st.status.sound = Some(system::sound::Level {
+            volume: 0.3,
+            muted: false,
+        });
+        st.status.listening = vec!["Teams".into()];
+        let big = frame(&s, &st);
+        assert!(big.height > small.height + SOUND);
+        assert!(big.privacy.is_some() && big.sound.is_some());
+        assert_eq!(big.tiles.len(), 4);
+    }
+}

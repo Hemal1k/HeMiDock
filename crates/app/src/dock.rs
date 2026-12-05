@@ -2,6 +2,7 @@
 
 use crate::apps::{self, Entry, Kind, Known};
 use crate::clock;
+use crate::control::Control;
 use crate::layout::{Content, Places, Sizes, places};
 use crate::preview::{self, Preview};
 use crate::start::Start;
@@ -301,7 +302,8 @@ pub struct TrayParts {
 pub struct Dock {
     me: OnceCell<Weak<Dock>>,
     preview: Rc<Preview>,
-    watch: Watch,
+    watch: Rc<Watch>,
+    control: Rc<Control>,
     signs: RefCell<Signs>,
     language: RefCell<Option<Language>>,
     tray: RefCell<Option<Rc<TrayParts>>>,
@@ -367,7 +369,7 @@ impl Dock {
         let window = Window::new(ui, crate::TITLE, WindowKind::Bar)?;
         let waker = window.waker();
         let tasks = Tasks::new(move || waker.wake())?;
-        let watch = Watch::new(move || waker.wake());
+        let watch = Rc::new(Watch::new(move || waker.wake()));
         let keys = (taskbar.is_some() && settings.replace_start_menu)
             .then(|| {
                 let o = &keys::OPTIONS;
@@ -388,6 +390,7 @@ impl Dock {
         let dock = Rc::new(Dock {
             me: OnceCell::new(),
             preview: Preview::new(ui)?,
+            control: Control::new(ui, watch.clone())?,
             watch,
             signs: RefCell::default(),
             language: RefCell::default(),
@@ -974,11 +977,9 @@ impl Dock {
                 let at = self.above(r.x + r.w / 2.0);
                 t.overflow.toggle(self.items().hidden.clone(), size, at)
             }),
-            // the own control center comes later
-            Part::Status => {
-                programs::open("ms-actioncenter:controlcenter/&showFooter=true", "", false);
-                Ok(())
-            }
+            Part::Status => self
+                .control
+                .toggle(self.above(r.x + r.w / 2.0), &self.look().settings),
             Part::Lang => self
                 .menu
                 .open(self.language_menu(), self.above(r.x + r.w / 2.0)),
@@ -1506,6 +1507,7 @@ impl Dock {
                         self.pressed_key(key)?;
                     }
                 }
+                self.control.refresh()?;
                 self.soon();
                 // the foreground changed, or a window moved
                 self.check_full_screen()?;
