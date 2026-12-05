@@ -105,6 +105,8 @@ pub enum Event {
     Leave,
     Down(Button, f32, f32),
     Up(Button, f32, f32),
+    /// Up is more than 0.
+    Wheel(f32),
     Key(VIRTUAL_KEY, Mods),
     Char(char),
     /// The window became active (or not).
@@ -469,6 +471,7 @@ impl Window {
             WM_CLOSE => self.send(Event::Close),
             WM_ENDSESSION if wp.0 != 0 => self.send(Event::EndSession),
             WM_APP => self.send(Event::Wake),
+            WM_MOUSEWHEEL => self.send(Event::Wheel((wp.0 >> 16) as i16 as f32 / 120.0)),
             WM_DISPLAYCHANGE => self.send(Event::Screens),
             _ if m == explorer_started() => self.send(Event::Explorer),
             WM_TIMER => self.send(Event::Timer(wp.0)),

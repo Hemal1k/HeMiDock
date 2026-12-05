@@ -3,6 +3,7 @@
 use crate::apps::{self, Entry, Kind, Known};
 use crate::clock;
 use crate::layout::{Content, Places, Sizes, places};
+use crate::preview::{self, Preview};
 use crate::search::Search;
 use crate::tray::{Clicks, Items, Overflow, cursor};
 use config::{Pin, Settings};
@@ -253,6 +254,7 @@ pub struct TrayParts {
 
 pub struct Dock {
     me: OnceCell<Weak<Dock>>,
+    preview: Rc<Preview>,
     tray: RefCell<Option<Rc<TrayParts>>>,
     items: RefCell<Rc<Items>>,
     tip: Rc<Tooltip>,
@@ -284,6 +286,10 @@ pub struct Dock {
 const TICK: usize = 1;
 /// Many changes come at once: they are shown together.
 const SOON: usize = 2;
+/// The mouse rests on an icon.
+const PREVIEW: usize = 3;
+/// The mouse left the icon of the preview.
+const HIDE: usize = 4;
 
 impl Dock {
     /// On the monitor with the point, or on the main one.
@@ -303,6 +309,7 @@ impl Dock {
         let entries = apps::entries(&pins, tasks.list(), &known);
         let dock = Rc::new(Dock {
             me: OnceCell::new(),
+            preview: Preview::new(ui)?,
             tray: RefCell::default(),
             items: RefCell::default(),
             tip: Tooltip::new(ui)?,
@@ -413,6 +420,7 @@ impl Dock {
         } else {
             self.build()?;
         }
+        self.update_preview(&old.entries)?;
         calling.into_iter().try_for_each(|i| self.hop(i))
     }
 
@@ -608,6 +616,11 @@ impl Dock {
     /// Apps learn when the mouse is over their tray icon.
     fn tell_tray(&self, old: Option<Part>, new: Option<Part>) {
         self.tip.hide();
+        self.window.stop_timer(PREVIEW);
+        let shown = self.preview.shown().is_some();
+        if shown {
+            self.window.timer(HIDE, 250);
+        }
         if let Some(Part::Tray(i)) = old
             && let Some((icon, _)) = self.tray_icon(i)
         {
@@ -625,13 +638,50 @@ impl Dock {
             && let Some(l) = self.layers()
         {
             let (look, r) = (self.look(), l.places.apps[i]);
-            if look.settings.show_app_names {
-                let e = &look.entries[i];
+            let e = &look.entries[i];
+            if look.settings.show_previews && !e.windows.is_empty() {
+                // from one preview to the next at once
+                self.window.timer(PREVIEW, if shown { 120 } else { 600 });
+            } else if look.settings.show_app_names {
                 let text = match e.windows.len() {
                     0 | 1 => e.name.clone(),
                     n => format!("{} ({n})", e.name),
                 };
                 self.tip.show(&text, self.above(r.x + r.w / 2.0));
+            }
+        }
+    }
+
+    fn show_preview(&self, i: usize) -> Result<()> {
+        let (look, Some(l)) = (self.look(), self.layers()) else {
+            return Ok(());
+        };
+        self.tip.hide();
+        self.window.stop_timer(HIDE);
+        let r = l.places.apps[i];
+        let at = self.above(r.x + r.w / 2.0);
+        self.preview
+            .show(&look.entries[i], look.icons[i].clone(), at)
+    }
+
+    /// The windows of the app in the preview changed.
+    fn update_preview(&self, old: &[Entry]) -> Result<()> {
+        let Some(key) = self.preview.shown() else {
+            return Ok(());
+        };
+        let handles = |all: &[Entry]| {
+            let e = all.iter().find(|e| e.key() == key)?;
+            Some(e.windows.iter().map(|w| w.handle).collect::<Vec<_>>())
+        };
+        let look = self.look();
+        if handles(old) == handles(&look.entries) {
+            return Ok(());
+        }
+        match look.entries.iter().position(|e| e.key() == key) {
+            Some(i) => self.show_preview(i),
+            None => {
+                self.preview.hide();
+                Ok(())
             }
         }
     }
@@ -652,6 +702,8 @@ impl Dock {
             return Ok(());
         }
         self.tip.hide();
+        self.preview.hide();
+        self.window.stop_timer(PREVIEW);
         match (button, part) {
             // SAFETY: a plain call.
             (Button::Left, Some(Part::App(i))) if unsafe { GetKeyState(VK_SHIFT.0.into()) } < 0 => {
@@ -695,6 +747,7 @@ impl Dock {
                         one.activate();
                         Ok(())
                     }
+                    _ if look.settings.show_previews => self.show_preview(i),
                     all => {
                         let items = all.iter().map(|w| window_item(&look.entries[i], w));
                         self.menu.open(items.collect(), self.above(r.x + r.w / 2.0))
@@ -828,6 +881,13 @@ impl Dock {
             let all = e.windows.clone();
             let close = move || all.iter().for_each(TaskWindow::close);
             items.push(MenuItem::new('\u{E8BB}', text, close));
+            // SAFETY: a plain call.
+            let shift = unsafe { GetKeyState(VK_SHIFT.0.into()) } < 0;
+            if shift && e.windows.iter().any(TaskWindow::can_be_killed) {
+                let all = e.windows.clone();
+                let kill = move || all.iter().for_each(TaskWindow::kill);
+                items.push(MenuItem::new('\u{E71A}', t("Force quit"), kill));
+            }
         }
         items
     }
@@ -861,6 +921,35 @@ impl Dock {
                 Ok(())
             }
             Event::Up(b, x, y) => self.release(b, x, y),
+            Event::Timer(PREVIEW) => {
+                self.window.stop_timer(PREVIEW);
+                match self.hot.get() {
+                    Some(Part::App(i)) => self.show_preview(i),
+                    _ => Ok(()),
+                }
+            }
+            Event::Timer(HIDE) => {
+                let look = self.look();
+                let of_icon = match self.hot.get() {
+                    Some(Part::App(i)) => Some(look.entries[i].key().to_string()),
+                    _ => None,
+                };
+                if !self.preview.hovered() && (of_icon.is_none() || of_icon != self.preview.shown())
+                {
+                    self.window.stop_timer(HIDE);
+                    self.preview.hide();
+                }
+                Ok(())
+            }
+            Event::Wheel(wheel) => {
+                let look = self.look();
+                if let Some(Part::App(i)) = self.hot.get()
+                    && let Some(w) = preview::next(&look.entries[i], wheel)
+                {
+                    programs::bring_forward(w.hwnd());
+                }
+                Ok(())
+            }
             Event::Wake => {
                 self.soon();
                 Ok(())

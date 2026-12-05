@@ -5,6 +5,7 @@ mod apps;
 mod clock;
 mod dock;
 mod layout;
+mod preview;
 mod search;
 mod tray;
 
@@ -207,6 +208,19 @@ mod tests {
                 let dock = gfx.off_screen(w, h, scale, back, draw)?;
                 dock.save_png(&folder.join(format!("dock-{name}-{scale}.png")))?;
             }
+            let one = entries.iter().find(|e| e.flashing()).unwrap();
+            let mut many = one.clone();
+            many.windows.extend(one.windows.clone());
+            many.windows[0].title = "Poznámky k velmi dlouhému a důležitému projektu".into();
+            let cards = preview::Cards::new(&[Some(1.6), None], 1000.0);
+            let icon = ui::shell_icon(&one.icon, 72).ok();
+            let draw = |p: &ui::Painter| {
+                let hot = Some((1, true));
+                preview::paint(p, &cards, &many, icon.as_ref(), hot, &colors)
+            };
+            let (w, h) = (cards.width, cards.height);
+            let picture = gfx.off_screen(w, h, 1.5, back, draw)?;
+            picture.save_png(&folder.join(format!("preview-{name}.png")))?;
             let items = [
                 MenuItem::new('\u{E8A7}', "Průzkumník souborů", || {}),
                 MenuItem::line(),

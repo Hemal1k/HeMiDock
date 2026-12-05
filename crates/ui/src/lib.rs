@@ -8,6 +8,7 @@ mod menu;
 pub mod motion;
 mod text_field;
 pub mod theme;
+mod thumbnail;
 mod tooltip;
 mod window;
 
@@ -17,6 +18,7 @@ pub use layer::Layer;
 pub use menu::{Menu, MenuItem};
 pub use text_field::TextField;
 pub use theme::{Color, Palette};
+pub use thumbnail::Thumbnail;
 pub use tooltip::Tooltip;
 pub use window::{
     Button, Event, Handler, Mods, Ui, Waker, Window, WindowKind, close_window, monitor_bounds,

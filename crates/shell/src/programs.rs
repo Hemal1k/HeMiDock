@@ -77,6 +77,16 @@ pub(crate) fn parent(process: u32) -> Option<u32> {
     None
 }
 
+pub(crate) fn kill(process: u32) {
+    // SAFETY: the handle is closed by its owner.
+    unsafe {
+        if let Ok(h) = OpenProcess(PROCESS_TERMINATE, false, process) {
+            let p = Process(h);
+            let _ = TerminateProcess(p.0, 1);
+        }
+    }
+}
+
 /// Some packaged programs have no icon of their own.
 pub(crate) fn has_icon(program: &str) -> bool {
     // SAFETY: only counts the icons.

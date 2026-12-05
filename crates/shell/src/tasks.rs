@@ -51,6 +51,24 @@ impl TaskWindow {
         }
     }
 
+    pub fn minimized(&self) -> bool {
+        // SAFETY: a plain call.
+        unsafe { IsIconic(self.hwnd()) }.as_bool()
+    }
+
+    /// Ends the program at once, without saving anything. Not those that belong to Windows: more than this window would go.
+    pub fn kill(&self) {
+        if self.can_be_killed() {
+            programs::kill(process_of(self.hwnd()));
+        }
+    }
+
+    pub fn can_be_killed(&self) -> bool {
+        let file = self.program.rsplit('\\').next().unwrap_or_default();
+        let shared = ["explorer.exe", "ApplicationFrameHost.exe"];
+        !shared.iter().any(|s| file.eq_ignore_ascii_case(s))
+    }
+
     pub fn close(&self) {
         // SAFETY: a message without pointers.
         let _ = unsafe { PostMessageW(Some(self.hwnd()), WM_CLOSE, WPARAM(0), LPARAM(0)) };
