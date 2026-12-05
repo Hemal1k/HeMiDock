@@ -6,6 +6,7 @@ use crate::clock;
 use crate::control::Control;
 use crate::layout::{Content, Places, Sizes, places};
 use crate::preview::{self, Preview};
+use crate::spotlight::Spotlight;
 use crate::start::Start;
 use crate::status::{self, Language, Signs};
 use crate::tray::{Clicks, Items, Overflow, cursor};
@@ -317,6 +318,7 @@ pub struct Dock {
     window: Rc<Window>,
     menu: Rc<Menu>,
     start: Rc<Start>,
+    spotlight: Rc<Spotlight>,
     /// The Win key and its shortcuts, while the dock is in place of the taskbar.
     keys: Option<Hook>,
     tasks: Tasks,
@@ -372,9 +374,13 @@ impl Dock {
         let waker = window.waker();
         let tasks = Tasks::new(move || waker.wake())?;
         let watch = Rc::new(Watch::new(move || waker.wake()));
+        let start = Start::new(ui, folder)?;
         let s = &settings;
-        let wanted = s.replace_start_menu || s.app_shortcuts || s.key_control;
-        let keys = (taskbar.is_some() && wanted)
+        keys::set_shortcuts(&s.hotkeys);
+        // the quick search has a shortcut by default, so the hook is always on, as in the original; only in place of
+        // the taskbar while this is a test
+        let keys = taskbar
+            .is_some()
             .then(|| {
                 let (o, set) = (&keys::OPTIONS, std::sync::atomic::Ordering::Relaxed);
                 let replace = s.replace_start_menu;
@@ -404,7 +410,8 @@ impl Dock {
             taskbar: RefCell::new(taskbar.map(Rc::new)),
             window,
             menu: Menu::new(ui)?,
-            start: Start::new(ui, folder)?,
+            spotlight: Spotlight::new(ui, start.clone())?,
+            start,
             keys,
             look: RefCell::new(Rc::new(Look::new(settings, entries, scale, None))),
             tasks,
@@ -1159,6 +1166,7 @@ impl Dock {
             Key::Search if self.start.shown() => Ok(()),
             Key::Search => self.start.toggle(self.start_point(), &self.look().settings),
             Key::PowerMenu => self.menu.open(self.power_menu(), self.start_point()),
+            Key::Shortcut(i) => self.shortcut(keys::ACTIONS[i]),
             Key::Control => {
                 let r = self.layers().and_then(|l| l.places.status);
                 let at = self.above(r.map_or(0.0, |r| r.x + r.w / 2.0));
@@ -1176,6 +1184,43 @@ impl Dock {
                     None => Ok(()),
                 }
             }
+        }
+    }
+
+    /// An own shortcut of the settings.
+    fn shortcut(&self, action: &str) -> Result<()> {
+        match action {
+            "start" => self.pressed_key(Key::Start),
+            "spotlight" => self.spotlight.toggle(),
+            "powermenu" => self.pressed_key(Key::PowerMenu),
+            "control" => self.pressed_key(Key::Control),
+            "calendar" => {
+                let r = self.layers().and_then(|l| l.places.clock);
+                let at = self.above(r.map_or(0.0, |r| r.x + r.w / 2.0));
+                self.calendar.toggle(at, &self.look().settings)
+            }
+            "mute" => {
+                self.watch.toggle_mute();
+                Ok(())
+            }
+            "dnd" => {
+                let _ = system::quiet::set(!system::quiet::is_on());
+                self.watch.read();
+                Ok(())
+            }
+            "desktop" => {
+                shell::desktop::toggle_desktop();
+                Ok(())
+            }
+            "ontop" => {
+                let s = &self.look().settings;
+                let a = self.window.ui().palette().accent.0;
+                let accent = (a & 0xFF) << 16 | (a & 0xFF00) | (a >> 16 & 0xFF);
+                shell::desktop::toggle_topmost(accent, s.dock_outline);
+                Ok(())
+            }
+            // the automatic hiding, the zones, the workspaces and the settings come later
+            _ => Ok(()),
         }
     }
 

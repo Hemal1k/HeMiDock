@@ -1,0 +1,56 @@
+//! Show desktop and an active window kept on top, for the own shortcuts.
+
+use windows::Win32::Foundation::COLORREF;
+use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DwmSetWindowAttribute};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::UI::Shell::{IShellDispatch4, Shell};
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+/// Through the shell, not by pressing Win+D: the keys of the shortcut may still be held, and Ctrl+Win+D makes a new
+/// virtual desktop. Again brings the windows back.
+pub fn toggle_desktop() {
+    // SAFETY: a COM object of the shell, on the thread of the windows (COM is ready there).
+    unsafe {
+        if let Ok(shell) =
+            CoCreateInstance::<_, IShellDispatch4>(&Shell, None, CLSCTX_INPROC_SERVER)
+        {
+            let _ = shell.ToggleDesktop();
+        }
+    }
+}
+
+/// The active window stays above the others (again: no more); while it does, its border has the colour of `accent`
+/// (0x00BBGGRR). `outline`: the other windows keep the border of Windows.
+pub fn toggle_topmost(accent: u32, outline: bool) {
+    // SAFETY: plain calls on a window of another program, which may be gone meanwhile: they fail then.
+    unsafe {
+        let h = GetForegroundWindow();
+        if h.is_invalid() {
+            return;
+        }
+        let on = GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+        let after = if on { HWND_NOTOPMOST } else { HWND_TOPMOST };
+        let _ = SetWindowPos(
+            h,
+            Some(after),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE,
+        );
+        // DWMWA_COLOR_DEFAULT and DWMWA_COLOR_NONE
+        let color = match (on, outline) {
+            (false, _) => accent,
+            (true, true) => 0xFFFF_FFFF,
+            (true, false) => 0xFFFF_FFFE,
+        };
+        let color = COLORREF(color);
+        let _ = DwmSetWindowAttribute(
+            h,
+            DWMWA_BORDER_COLOR,
+            (&raw const color).cast(),
+            size_of::<COLORREF>() as u32,
+        );
+    }
+}

@@ -17,17 +17,34 @@ pub struct TextField {
     text: String,
     caret: usize,
     anchor: usize,
+    /// The bigger text of the quick search.
+    big: bool,
 }
 
 impl TextField {
     pub const STYLE: Style = Style::new(Font::Text, 14.0, Align::Start);
+    pub const BIG: Style = Style::new(Font::Text, 20.0, Align::Start);
+
+    pub fn big() -> TextField {
+        TextField {
+            big: true,
+            ..TextField::default()
+        }
+    }
+
+    pub fn style(&self) -> Style {
+        if self.big { Self::BIG } else { Self::STYLE }
+    }
 
     pub fn text(&self) -> &str {
         &self.text
     }
 
     pub fn clear(&mut self) {
-        *self = TextField::default();
+        *self = TextField {
+            big: self.big,
+            ..TextField::default()
+        };
     }
 
     fn selection(&self) -> Range<usize> {
@@ -109,7 +126,7 @@ impl TextField {
 
     /// The caret goes where the mouse is (`x` from the start of the text).
     pub fn click(&mut self, gfx: &Gfx, x: f32, select: bool) {
-        let Ok(l) = gfx.layout(&self.text, Self::STYLE, 10_000.0, 20.0) else {
+        let Ok(l) = gfx.layout(&self.text, self.style(), 10_000.0, 20.0) else {
             return;
         };
         let mut m = DWRITE_HIT_TEST_METRICS::default();
@@ -137,7 +154,7 @@ impl TextField {
         let unit = self.text[..at].encode_utf16().count() as u32;
         let mut m = DWRITE_HIT_TEST_METRICS::default();
         let (mut x, mut y) = (0.0, 0.0);
-        if let Ok(l) = gfx.layout(&self.text, Self::STYLE, 10_000.0, 20.0) {
+        if let Ok(l) = gfx.layout(&self.text, self.style(), 10_000.0, 20.0) {
             // SAFETY: a COM call into local values.
             let _ = unsafe { l.HitTestTextPosition(unit, false, &mut x, &mut y, &mut m) };
         }
@@ -151,15 +168,16 @@ impl TextField {
 
     pub fn paint(&self, p: &Painter, r: Rect, hint: &str, c: &Palette) {
         if self.text.is_empty() {
-            return p.text(hint, r, Self::STYLE, c.text2);
+            return p.text(hint, r, self.style(), c.text2);
         }
         let s = self.selection();
         if !s.is_empty() {
             let (a, b) = (self.x_of(p.gfx, s.start), self.x_of(p.gfx, s.end));
-            let back = Rect::new(r.x + a, r.y + (r.h - 20.0) / 2.0, b - a, 20.0);
+            let h = if self.big { 28.0 } else { 20.0 };
+            let back = Rect::new(r.x + a, r.y + (r.h - h) / 2.0, b - a, h);
             p.fill(back, 2.0, c.accent.with_alpha(110));
         }
-        p.text(&self.text, r, Self::STYLE, c.text);
+        p.text(&self.text, r, self.style(), c.text);
     }
 }
 

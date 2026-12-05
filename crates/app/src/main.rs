@@ -8,6 +8,7 @@ mod control;
 mod dock;
 mod layout;
 mod preview;
+mod spotlight;
 mod start;
 mod status;
 mod tray;
@@ -256,6 +257,7 @@ mod tests {
             let menu = gfx.off_screen(w, h, 1.5, back, draw)?;
             menu.save_png(&folder.join(format!("menu-{name}.png")))?;
             let start = start::Start::new(ui, &config::test_folder())?;
+            let spotlight = spotlight::Spotlight::new(ui, start.clone())?;
             for (page, all, query) in [
                 ("pinned", false, ""),
                 ("all", true, ""),
@@ -264,6 +266,8 @@ mod tests {
                 let picture = start.picture(settings, all, query, &colors, back)?;
                 picture.save_png(&folder.join(format!("start-{page}-{name}.png")))?;
             }
+            let picture = spotlight.picture("no", &colors, back)?;
+            picture.save_png(&folder.join(format!("spotlight-{name}.png")))?;
             let watch = std::rc::Rc::new(system::Watch::new(|| {}));
             let control = control::Control::new(ui, watch)?;
             let mut status = now.clone();

@@ -15,6 +15,8 @@ pub enum Key {
     Search,
     PowerMenu,
     Control,
+    /// An own shortcut: the action at this place of `ACTIONS`.
+    Shortcut(usize),
     /// The app at this place of the dock, from 0.
     App(usize),
 }
@@ -35,6 +37,72 @@ pub static OPTIONS: Options = Options {
     control: AtomicBool::new(false),
     apps: AtomicBool::new(false),
 };
+
+/// The actions of the own shortcuts, as the original stores them.
+pub const ACTIONS: [&str; 15] = [
+    "start",
+    "spotlight",
+    "powermenu",
+    "autohide",
+    "desktop",
+    "control",
+    "mute",
+    "calendar",
+    "dnd",
+    "zones",
+    "zonelayout",
+    "ontop",
+    "wsave",
+    "wopen",
+    "settings",
+];
+
+/// The modifiers of a shortcut, as stored.
+pub const ALT: u32 = 1;
+pub const CTRL: u32 = 2;
+pub const SHIFT: u32 = 4;
+pub const WIN: u32 = 8;
+
+/// Modifiers << 16 | key → the action.
+type Shortcuts = Vec<(u32, usize)>;
+
+/// From "id=modifiers:key|…"; an action that is not stored has its default: only the quick search has one, Alt+Space.
+pub fn parse_shortcuts(stored: &str) -> Shortcuts {
+    let mut set: Vec<Option<(u32, u32)>> = ACTIONS
+        .iter()
+        .map(|&a| (a == "spotlight").then_some((ALT, 0x20)))
+        .collect();
+    for part in stored.split('|') {
+        let Some((id, value)) = part.split_once('=') else {
+            continue;
+        };
+        let Some(i) = ACTIONS.iter().position(|&a| a == id) else {
+            continue;
+        };
+        let combo = value.split_once(':').and_then(|(m, k)| {
+            let (m, k) = (m.parse().ok()?, k.parse().ok()?);
+            (k != 0).then_some((m, k))
+        });
+        set[i] = combo;
+    }
+    let mut all: Shortcuts = vec![];
+    for (i, combo) in set.into_iter().enumerate() {
+        if let Some((m, k)) = combo {
+            let code = m << 16 | k;
+            if !all.iter().any(|(c, _)| *c == code) {
+                all.push((code, i));
+            }
+        }
+    }
+    all
+}
+
+static SHORTCUTS: Mutex<Shortcuts> = Mutex::new(vec![]);
+
+/// The own shortcuts from the settings.
+pub fn set_shortcuts(stored: &str) {
+    *SHORTCUTS.lock().unwrap_or_else(PoisonError::into_inner) = parse_shortcuts(stored);
+}
 
 /// An unassigned key: put between pressing and letting go of Win, Windows does not take it as Win alone.
 const VK_MASK: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
@@ -66,6 +134,14 @@ struct Held {
     win: bool,
     ctrl: bool,
     shift: bool,
+    alt: bool,
+}
+
+impl Held {
+    fn modifiers(self) -> u32 {
+        let bit = |on: bool, b: u32| if on { b } else { 0 };
+        bit(self.alt, ALT) | bit(self.ctrl, CTRL) | bit(self.shift, SHIFT) | bit(self.win, WIN)
+    }
 }
 
 fn is_modifier(vk: u16) -> bool {
@@ -73,7 +149,7 @@ fn is_modifier(vk: u16) -> bool {
 }
 
 impl Machine {
-    fn key(&mut self, vk: u16, down: bool, held: Held) -> Answer {
+    fn key(&mut self, vk: u16, down: bool, held: Held, shortcuts: &[(u32, usize)]) -> Answer {
         let on = |o: &AtomicBool| o.load(Ordering::Relaxed);
         let mut a = Answer::default();
         if vk == VK_LWIN.0 || vk == VK_RWIN.0 {
@@ -92,9 +168,30 @@ impl Machine {
             }
             return a;
         }
-        if self.win_down && down && !held.win {
+        let lost = self.win_down && down && !held.win;
+        if lost {
             // the release of Win never came (Win+L: the lock screen takes it), else digits would open apps
             (self.win_down, self.combo, self.mask) = (false, false, false);
+        }
+        // the own shortcuts come before the built-in ones
+        let code = held.modifiers() << 16 | u32::from(vk);
+        let own = shortcuts.iter().find(|(c, _)| *c == code);
+        if down
+            && !is_modifier(vk)
+            && let Some(&(_, action)) = own
+        {
+            if held.win {
+                (self.win_down, self.combo, self.mask) = (true, true, true);
+            } else if held.alt {
+                // the released Alt does not open the menu bar of the app
+                a.mask = true;
+            }
+            self.swallowed = vk;
+            a.swallow = true;
+            a.key = Some(Key::Shortcut(action));
+            return a;
+        }
+        if lost {
             return a;
         }
         if self.win_down && down {
@@ -164,12 +261,16 @@ extern "system" fn hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             win: down(VK_LWIN) || down(VK_RWIN),
             ctrl: down(VK_CONTROL),
             shift: down(VK_SHIFT),
+            alt: k.flags.0 & LLKHF_ALTDOWN.0 != 0 || down(VK_MENU),
         };
+        let shortcuts = SHORTCUTS.lock().unwrap_or_else(PoisonError::into_inner);
         let answer = MACHINE.lock().unwrap_or_else(PoisonError::into_inner).key(
             k.vkCode as u16,
             pressed,
             held,
+            &shortcuts,
         );
+        drop(shortcuts);
         if answer.mask {
             mask();
         }
@@ -263,11 +364,13 @@ mod tests {
         win: true,
         ctrl: false,
         shift: false,
+        alt: false,
     };
     const FREE: Held = Held {
         win: false,
         ctrl: false,
         shift: false,
+        alt: false,
     };
 
     #[test]
@@ -275,22 +378,22 @@ mod tests {
         OPTIONS.apps.store(true, Ordering::Relaxed);
         OPTIONS.control.store(true, Ordering::Relaxed);
         let mut m = Machine::default();
-        assert_eq!(m.key(WIN, true, HELD), Answer::default());
-        let up = m.key(WIN, false, FREE);
+        assert_eq!(m.key(WIN, true, HELD, &[]), Answer::default());
+        let up = m.key(WIN, false, FREE, &[]);
         assert_eq!((up.mask, up.key), (true, Some(Key::Start)));
         // Win+E goes on to Windows, and Start does not open
-        m.key(WIN, true, HELD);
-        assert_eq!(m.key(0x45, true, HELD), Answer::default());
-        assert_eq!(m.key(WIN, false, FREE).key, None);
+        m.key(WIN, true, HELD, &[]);
+        assert_eq!(m.key(0x45, true, HELD, &[]), Answer::default());
+        assert_eq!(m.key(WIN, false, FREE, &[]).key, None);
         // Win+2: the second app, its release swallowed too
-        m.key(WIN, true, HELD);
-        let two = m.key(0x32, true, HELD);
+        m.key(WIN, true, HELD, &[]);
+        let two = m.key(0x32, true, HELD, &[]);
         assert!(two.swallow && two.key == Some(Key::App(1)));
-        assert!(m.key(0x32, false, HELD).swallow);
-        let up = m.key(WIN, false, FREE);
+        assert!(m.key(0x32, false, HELD, &[]).swallow);
+        let up = m.key(WIN, false, FREE, &[]);
         assert!(up.mask && up.key.is_none());
         // Win+Shift+2 is for Windows
-        m.key(WIN, true, HELD);
+        m.key(WIN, true, HELD, &[]);
         assert!(
             !m.key(
                 0x32,
@@ -298,22 +401,45 @@ mod tests {
                 Held {
                     shift: true,
                     ..HELD
-                }
+                },
+                &[]
             )
             .swallow
         );
-        m.key(WIN, false, FREE);
+        m.key(WIN, false, FREE, &[]);
         // Win+A: the control center
-        m.key(WIN, true, HELD);
-        assert_eq!(m.key(0x41, true, HELD).key, Some(Key::Control));
-        m.key(0x41, false, HELD);
-        m.key(WIN, false, FREE);
+        m.key(WIN, true, HELD, &[]);
+        assert_eq!(m.key(0x41, true, HELD, &[]).key, Some(Key::Control));
+        m.key(0x41, false, HELD, &[]);
+        m.key(WIN, false, FREE, &[]);
         // Ctrl+Esc
         let held = Held { ctrl: true, ..FREE };
-        assert_eq!(m.key(0x1B, true, held).key, Some(Key::Start));
-        assert!(m.key(0x1B, false, held).swallow);
+        assert_eq!(m.key(0x1B, true, held, &[]).key, Some(Key::Start));
+        assert!(m.key(0x1B, false, held, &[]).swallow);
         // the release of Win was lost: a digit is a digit
-        m.key(WIN, true, HELD);
-        assert_eq!(m.key(0x31, true, FREE), Answer::default());
+        m.key(WIN, true, HELD, &[]);
+        assert_eq!(m.key(0x31, true, FREE, &[]), Answer::default());
+    }
+
+    #[test]
+    fn own_shortcuts() {
+        let all = parse_shortcuts("spotlight=1:32|powermenu=0:0|control=10:65|bad|calendar=x:1");
+        assert_eq!(
+            all,
+            [(ALT << 16 | 0x20, 1), ((super::WIN | CTRL) << 16 | 0x41, 5)]
+        );
+        assert_eq!(parse_shortcuts(""), [(ALT << 16 | 0x20, 1)]);
+        assert!(parse_shortcuts("spotlight=0:0").is_empty());
+        let mut m = Machine::default();
+        let alt = Held { alt: true, ..FREE };
+        let space = m.key(0x20, true, alt, &all);
+        assert!(space.swallow && space.mask && space.key == Some(Key::Shortcut(1)));
+        assert!(m.key(0x20, false, alt, &all).swallow);
+        // Ctrl+Win+A: Start does not open when Win goes up
+        let held = Held { ctrl: true, ..HELD };
+        m.key(WIN, true, held, &all);
+        assert_eq!(m.key(0x41, true, held, &all).key, Some(Key::Shortcut(5)));
+        let up = m.key(WIN, false, FREE, &all);
+        assert!(up.mask && up.key.is_none());
     }
 }

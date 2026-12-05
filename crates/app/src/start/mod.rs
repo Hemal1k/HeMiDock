@@ -472,6 +472,16 @@ impl Start {
         })
     }
 
+    /// The results of the search of Start, for the quick search.
+    pub fn search(&self, query: &str) -> Vec<Row> {
+        self.take_loaded();
+        self.model.borrow().rows(query)
+    }
+
+    pub fn icon_of(&self, key: &str, px: u32) -> Option<Rc<Pixels>> {
+        self.icon(key, px)
+    }
+
     fn take_loaded(&self) {
         let all = self
             .loaded
