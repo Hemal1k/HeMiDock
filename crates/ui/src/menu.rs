@@ -11,6 +11,8 @@ use windows_numerics::Vector2;
 /// An item, or a line between groups (no entry).
 pub struct MenuItem {
     entry: Option<(char, String, Action)>,
+    /// A heading of a group: grey, not chosen.
+    enabled: bool,
 }
 
 type Action = Rc<dyn Fn()>;
@@ -20,11 +22,26 @@ impl MenuItem {
     pub fn new(glyph: char, text: impl Into<String>, run: impl Fn() + 'static) -> MenuItem {
         MenuItem {
             entry: Some((glyph, text.into(), Rc::new(run))),
+            enabled: true,
+        }
+    }
+
+    pub fn heading(glyph: char, text: impl Into<String>) -> MenuItem {
+        MenuItem {
+            entry: Some((glyph, text.into(), Rc::new(|| {}))),
+            enabled: false,
         }
     }
 
     pub fn line() -> MenuItem {
-        MenuItem { entry: None }
+        MenuItem {
+            entry: None,
+            enabled: false,
+        }
+    }
+
+    fn choosable(&self) -> bool {
+        self.entry.is_some() && self.enabled
     }
 
     fn height(&self) -> f32 {
@@ -34,6 +51,7 @@ impl MenuItem {
 
 const PAD: f32 = 2.0;
 const TEXT: Style = Style::new(Font::Text, 14.0, Align::Start);
+const MOST: f32 = 400.0;
 
 pub struct Menu {
     window: Rc<Window>,
@@ -100,7 +118,8 @@ impl Menu {
 
     pub fn size(gfx: &Gfx, items: &[MenuItem]) -> (f32, f32) {
         let texts = items.iter().filter_map(|i| i.entry.as_ref());
-        let widest = texts.map(|(_, t, _)| gfx.measure(t, TEXT));
+        // a long name of a file is cut off
+        let widest = texts.map(|(_, t, _)| gfx.measure(t, TEXT).min(MOST));
         let height = items.iter().map(MenuItem::height).sum::<f32>();
         let width = widest.fold(0.0, f32::max) + 64.0;
         (width.max(160.0), height + 2.0 * PAD)
@@ -129,21 +148,22 @@ impl Menu {
             if hot == Some(i) {
                 p.fill(row.inset(2.0), 4.0, c.hover);
             }
+            let ink = if item.enabled { c.text } else { c.text3 };
             p.glyph(
                 *glyph,
                 Rect::new(row.x + 10.0, row.y, 18.0, row.h),
                 16.0,
-                c.text,
+                ink,
             );
             let text_at = Rect::new(row.x + 40.0, row.y, row.w - 48.0, row.h);
-            p.text(text, text_at, TEXT, c.text);
+            p.text(text, text_at, TEXT, ink);
         }
     }
 
     fn under(&self, y: f32) -> Option<usize> {
         let mut top = PAD;
         self.items.borrow().iter().position(|i| {
-            let here = i.entry.is_some() && y >= top && y < top + i.height();
+            let here = i.choosable() && y >= top && y < top + i.height();
             top += i.height();
             here
         })
@@ -163,7 +183,7 @@ impl Menu {
             let mut i = self.hot.get().unwrap_or(if down { n - 1 } else { 0 });
             loop {
                 i = (i + if down { 1 } else { n - 1 }) % n;
-                if items[i].entry.is_some() {
+                if items[i].choosable() || !items.iter().any(MenuItem::choosable) {
                     break i;
                 }
             }

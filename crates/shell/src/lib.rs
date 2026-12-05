@@ -6,6 +6,7 @@ pub mod desktop;
 pub mod fullscreen;
 pub mod keys;
 pub mod programs;
+pub mod recent;
 mod taskbar;
 pub mod tasks;
 pub mod tray;

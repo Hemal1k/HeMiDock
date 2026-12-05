@@ -350,6 +350,7 @@ pub struct Dock {
     preview: Rc<Preview>,
     watch: Rc<Watch>,
     control: Rc<Control>,
+    recent: shell::recent::Recent,
     /// When the notifications were looked at last (100 ns since 1601); newer ones are counted at the clock.
     seen: Cell<i64>,
     seen_file: PathBuf,
@@ -446,6 +447,7 @@ impl Dock {
             me: OnceCell::new(),
             preview: Preview::new(ui)?,
             control: Control::new(ui, watch.clone())?,
+            recent: shell::recent::Recent::default(),
             seen: Cell::new(read_seen(&folder.join(SEEN_FILE))),
             seen_file: folder.join(SEEN_FILE),
             calendar: Calendar::new(ui, folder, save.as_deref())?,
@@ -1181,6 +1183,22 @@ impl Dock {
         if !e.windows.is_empty() {
             items.push(MenuItem::line());
             items.extend(e.windows.iter().map(|w| window_item(e, w)));
+        }
+        // recent files of the app, like the jump list of the taskbar
+        let recent = match &e.program {
+            Some(p) if Path::new(p).is_file() => self.recent.files(p, 8),
+            _ => vec![],
+        };
+        if !recent.is_empty() {
+            items.push(MenuItem::line());
+            items.push(MenuItem::heading('\u{E81C}', t("Recent")));
+            for file in recent {
+                let name = Path::new(&file)
+                    .file_name()
+                    .map_or(file.clone(), |n| n.to_string_lossy().into_owned());
+                let open = move || programs::open(&file, "", false);
+                items.push(MenuItem::new('\u{E8A5}', name, open));
+            }
         }
         items.push(MenuItem::line());
         let file = e.program.clone().filter(|p| Path::new(p).is_file());
