@@ -5,6 +5,7 @@
 //! sets its height. It belongs to the dock: it shows what the dock knows and opens the popups of the dock below itself.
 
 use super::*;
+use std::sync::{Arc, Mutex, PoisonError};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetDoubleClickTime, GetKeyState, VK_CAPITAL, VK_NUMLOCK,
 };
@@ -126,6 +127,8 @@ pub enum Hit {
     Monitor,
     /// The button of a virtual desktop (after the last one: a new desktop).
     Desk(usize),
+    /// What plays: play / pause, the right button previous / next.
+    Media,
     Lang,
     Extra(Extra),
     Status,
@@ -137,12 +140,16 @@ pub enum Hit {
 const APP: Style = Style::new(Font::Semibold, 13.0, Align::Start);
 const KEYS: Style = Style::new(Font::Text, 11.0, Align::Middle);
 const MONITOR: Style = Style::new(Font::Text, 12.0, Align::Middle);
+const MEDIA: Style = Style::new(Font::Text, 12.5, Align::Start);
 const SPACING: f32 = 2.0;
+/// What plays ("Artist – title") and whether it plays, None when nothing.
+type Playing = Option<(String, bool)>;
 /// The timers of the bar.
 const SECOND: usize = 1;
 const QUICK: usize = 2;
 
 pub struct TopBar {
+    me: RefCell<Weak<TopBar>>,
     window: Rc<Window>,
     layer: RefCell<Option<Layer>>,
     bar: AppBar,
@@ -166,6 +173,10 @@ pub struct TopBar {
     idle: Cell<u32>,
     full: Cell<bool>,
     full_screen: RefCell<FullScreen>,
+    /// What plays: as read last, and what a reading brings (from its thread).
+    media: RefCell<Option<(String, bool)>>,
+    media_came: Arc<Mutex<Option<Playing>>>,
+    ticks: Cell<u32>,
     /// The last click on an empty place, for a double click.
     last_click: Cell<Option<(Instant, f32)>>,
     shown: Cell<bool>,
@@ -175,6 +186,7 @@ impl TopBar {
     pub fn new(ui: &Rc<Ui>, dock: Weak<Dock>) -> Result<Rc<TopBar>> {
         let window = Window::new(ui, "HeMiDockRs top bar", WindowKind::Bar)?;
         let bar = Rc::new(TopBar {
+            me: RefCell::default(),
             bar: AppBar::new(window.hwnd()),
             window,
             layer: RefCell::default(),
@@ -193,8 +205,12 @@ impl TopBar {
             full: Cell::default(),
             full_screen: RefCell::default(),
             last_click: Cell::default(),
+            media: RefCell::default(),
+            media_came: Arc::default(),
+            ticks: Cell::default(),
             shown: Cell::new(true),
         });
+        *bar.me.borrow_mut() = Rc::downgrade(&bar);
         let weak: Weak<dyn Handler> = Rc::downgrade(&bar) as Weak<TopBar>;
         bar.window.set_handler(weak);
         bar.window.set_frame(0, false);
@@ -294,6 +310,11 @@ impl TopBar {
             keys: self.keys.borrow().clone(),
             monitor: self.monitor_text(d),
             desks: d.desks.borrow().clone(),
+            media: self
+                .media
+                .borrow()
+                .clone()
+                .filter(|_| d.look().settings.top_bar_media),
         }
     }
 
@@ -454,6 +475,10 @@ impl TopBar {
                 status::desk_click(&d.desks.borrow(), i, false);
                 Ok(())
             }
+            Hit::Media => {
+                self.media_command(system::media::Command::PlayPause);
+                Ok(())
+            }
             Hit::Tray(_) | Hit::Keys => Ok(()),
         }
     }
@@ -483,6 +508,23 @@ impl TopBar {
         let items = match hit {
             Some(Hit::System) => d.power_menu(),
             Some(Hit::Status) => return d.control.toggle(at, &s),
+            Some(Hit::Media) => {
+                use system::media::Command;
+                let me = self.me.borrow().clone();
+                let item = |glyph: char, text: &'static str, c: Command| {
+                    let me = me.clone();
+                    MenuItem::new(glyph, t(text), move || {
+                        if let Some(bar) = me.upgrade() {
+                            bar.media_command(c);
+                        }
+                    })
+                };
+                vec![
+                    item('\u{E892}', "Previous", Command::Previous),
+                    item('\u{E768}', "Play / pause", Command::PlayPause),
+                    item('\u{E893}', "Next", Command::Next),
+                ]
+            }
             Some(Hit::Widget(n)) => {
                 let id = WIDGETS[n].0;
                 let me = d.me.get().cloned().unwrap_or_default();
@@ -534,6 +576,43 @@ impl TopBar {
             }
         };
         d.menu.open(items, at)
+    }
+
+    /// Asks what plays, on its own thread (Windows may take a while); the bar hears when it comes.
+    fn read_media(&self) {
+        let (into, waker) = (self.media_came.clone(), self.window.waker());
+        std::thread::spawn(move || {
+            let now = system::media::playing();
+            *into.lock().unwrap_or_else(PoisonError::into_inner) = Some(now);
+            waker.wake();
+        });
+    }
+
+    /// A command to the player, then what plays is read again.
+    fn media_command(&self, c: system::media::Command) {
+        let (into, waker) = (self.media_came.clone(), self.window.waker());
+        std::thread::spawn(move || {
+            system::media::command(c, None);
+            std::thread::sleep(Duration::from_millis(300));
+            let now = system::media::playing();
+            *into.lock().unwrap_or_else(PoisonError::into_inner) = Some(now);
+            waker.wake();
+        });
+    }
+
+    /// What plays came: drawn when it changed.
+    fn take_media(&self) -> Result<()> {
+        let came = self
+            .media_came
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(now) = came
+            && self.media.replace(now.clone()) != now
+        {
+            self.redraw()?;
+        }
+        Ok(())
     }
 
     /// The app of the active window; Start, the popups and the settings keep the name of the app.
@@ -666,6 +745,7 @@ impl TopBar {
                 Hit::Desktop => t("Show desktop").into(),
                 Hit::Monitor => t("Task Manager").into(),
                 Hit::Desk(i) => status::desk_tip(&d.desks.borrow(), i),
+                Hit::Media => t("Play / pause – right-click: previous / next").into(),
                 Hit::Widget(n) => t(WIDGETS[n].2).into(),
                 _ => return None,
             })
@@ -887,11 +967,18 @@ impl TopBar {
                 }
             }
             Event::Timer(SECOND) => {
+                let tick = self.ticks.get().wrapping_add(1);
+                self.ticks.set(tick);
                 if let Some(d) = self.dock() {
                     self.check_full_screen(&d)?;
+                    // what plays: every two seconds while shown
+                    if d.look().settings.top_bar_media && tick.is_multiple_of(2) {
+                        self.read_media();
+                    }
                 }
                 self.redraw()?;
             }
+            Event::Wake => self.take_media()?,
             Event::Timer(QUICK) => {
                 let changed = self.read_keys() | self.read_app();
                 if let Some(d) = self.dock() {
@@ -925,6 +1012,8 @@ pub struct View {
     /// The system monitor in one line, empty when it is off.
     pub monitor: String,
     pub desks: shell::virtual_desktops::Desktops,
+    /// What plays ("Artist – title") and whether it plays; None when nothing (or not shown).
+    pub media: Option<(String, bool)>,
 }
 
 /// The width of a part, 0 when it is not shown.
@@ -941,6 +1030,14 @@ fn width(v: &View, gfx: &Gfx, id: &str) -> f32 {
             v.items.pinned.len() as f32 * (v.tray_icon + 8.0) + arrow
         }
         "keys" if !v.keys.is_empty() => gfx.measure(&v.keys, KEYS).ceil() + 8.0,
+        // on a capsule: the note, the text (at most 280), play or pause
+        "media" if v.media.is_some() => {
+            let text = v
+                .media
+                .as_ref()
+                .map_or(0.0, |m| gfx.measure(&m.0, MEDIA).ceil());
+            8.0 + 10.0 + 12.0 + 8.0 + text.min(280.0) + 8.0 + 12.0 + 10.0
+        }
         "desks" if s.show_desktops => {
             let step = crate::layout::DESK + SPACING;
             (v.desks.names.len() + 1) as f32 * step - SPACING
@@ -1025,6 +1122,7 @@ fn lay_out(v: &View, gfx: &Gfx, w: f32, h: f32) -> (Parts, Hits) {
                 continue;
             }
             "keys" => Hit::Keys,
+            "media" => Hit::Media,
             "monitor" => Hit::Monitor,
             "lang" => Hit::Lang,
             "search" => Hit::Extra(Extra::Search),
@@ -1061,7 +1159,8 @@ fn paint(
         p.fill(Rect::new(0.0, h - 1.0, w, 1.0), 0.0, c.divider);
     }
     for &(hit, r) in hits {
-        if hot == Some(hit) && !matches!(hit, Hit::Tray(_) | Hit::Monitor | Hit::Desk(_)) {
+        let own = matches!(hit, Hit::Tray(_) | Hit::Monitor | Hit::Desk(_) | Hit::Media);
+        if hot == Some(hit) && !own {
             p.fill(r, 4.0, c.hover);
         }
     }
@@ -1086,6 +1185,35 @@ fn paint(
                 }
             }
             "keys" => p.text(&v.keys, r, KEYS, c.text),
+            "media" => {
+                let Some((text, playing)) = &v.media else {
+                    continue;
+                };
+                let capsule = Rect::new(r.x + 4.0, r.y + 1.0, r.w - 8.0, r.h - 2.0);
+                p.fill(capsule, 6.0, c.control);
+                if hot == Some(Hit::Media) {
+                    p.fill(capsule, 6.0, c.hover);
+                }
+                let mut x = capsule.x + 10.0;
+                p.glyph(
+                    '\u{EC4F}',
+                    Rect::new(x, capsule.y, 12.0, capsule.h),
+                    12.0,
+                    c.text,
+                );
+                x += 12.0 + 8.0;
+                let w = capsule.x + capsule.w - 10.0 - 12.0 - 8.0 - x;
+                let line = Rect::new(x, capsule.y, w, capsule.h);
+                p.clip(line, |p| p.text(text, line, MEDIA, c.text));
+                let state = if *playing { '\u{E769}' } else { '\u{E768}' };
+                let at = Rect::new(
+                    capsule.x + capsule.w - 10.0 - 12.0,
+                    capsule.y,
+                    12.0,
+                    capsule.h,
+                );
+                p.glyph(state, at, 12.0, c.text);
+            }
             "desks" => {
                 let rects: Vec<Rect> = hits
                     .iter()

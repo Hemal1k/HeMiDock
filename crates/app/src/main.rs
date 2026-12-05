@@ -357,6 +357,7 @@ mod tests {
             dock.save_png(&folder.join(format!("dock-side-{name}.png")))?;
             let bar = config::Settings {
                 top_bar: true,
+                top_bar_clock_pos: 2,
                 show_desktops: true,
                 top_bar_app_name: true,
                 top_bar_system_menu: true,
@@ -388,6 +389,10 @@ mod tests {
                     names: vec![None, Some("Práce".into()), None],
                     current: 1,
                 },
+                media: Some((
+                    "Daft Punk – Get Lucky (feat. Pharrell Williams and Nile Rodgers)".into(),
+                    true,
+                )),
             };
             let hot = Some(dock::top_bar::Hit::Clock);
             let shot = dock::top_bar::picture(&view, 1920.0, hot, gfx, &colors, back)?;

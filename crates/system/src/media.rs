@@ -127,6 +127,33 @@ fn picture(session: &Session) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
+/// What plays for the top bar: "Artist – title" (the album without an artist, only the title without both) and whether
+/// it plays; None when nothing plays or is paused. Without its picture: asked every few seconds.
+pub fn playing() -> Option<(String, bool)> {
+    let (session, _) = sessions(None)?;
+    let props = session.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
+    let title = props.Title().ok()?.to_string();
+    if title.trim().is_empty() {
+        return None;
+    }
+    let text = |t: windows::core::Result<windows::core::HSTRING>| {
+        t.map(|t| t.to_string())
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    };
+    let mut artist = text(props.Artist());
+    if artist.is_empty() {
+        artist = text(props.AlbumTitle());
+    }
+    let shown = if artist.is_empty() {
+        title
+    } else {
+        format!("{artist} – {title}")
+    };
+    Some((shown, plays(&session)))
+}
+
 /// None when nothing plays or is paused. `chosen`: the app of the player the user picked.
 pub fn now(chosen: Option<&str>) -> Option<Media> {
     let (session, all) = sessions(chosen)?;
