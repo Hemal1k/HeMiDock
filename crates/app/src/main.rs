@@ -325,6 +325,7 @@ mod tests {
             buttons.show_recycle_bin = true;
             buttons.show_downloads = true;
             buttons.show_separators = true;
+            buttons.show_desktop_button = true;
             let look = Look::new(buttons, entries.clone(), 1.0, None);
             let places = look.places(gfx, 0, false, signs.width(gfx), 0.0);
             let (w, h) = (places.width, look.sizes.height());

@@ -93,6 +93,8 @@ pub struct Places {
     /// The keyboard language.
     pub lang: Option<Rect>,
     pub clock: Option<Rect>,
+    /// Show desktop: the thin strip at the very end, like the taskbar of Windows.
+    pub desktop: Option<Rect>,
     pub width: f32,
     /// The parts shown, in their order, with the place each takes (for moving them in edit mode).
     pub parts: Vec<(&'static str, Rect)>,
@@ -234,6 +236,7 @@ pub fn places(s: &Settings, sizes: &Sizes, content: Content<'_>) -> Places {
         status: None,
         lang: None,
         clock: None,
+        desktop: None,
         width: 0.0,
         parts: vec![],
     };
@@ -288,6 +291,11 @@ pub fn places(s: &Settings, sizes: &Sizes, content: Content<'_>) -> Places {
             "clock" if s.show_clock => {
                 p.clock = Some(Rect::new(from, 3.0, clock, sizes.slot));
                 clock
+            }
+            // with the status icons of the dock, not with the top bar
+            "desktop" if s.show_desktop_button && !(s.top_bar && s.dock_position != 3) => {
+                p.desktop = Some(Rect::new(from, 3.0, 8.0, sizes.slot));
+                8.0
             }
             _ => continue,
         };

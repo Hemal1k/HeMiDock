@@ -61,6 +61,7 @@ pub enum Part {
     Status,
     Lang,
     Clock,
+    Desktop,
 }
 
 /// What is drawn, also without any window.
@@ -268,6 +269,12 @@ impl Look {
         p.text(&time.1, Rect::new(r.x, top + ha, r.w, hb), b, c.text);
     }
 
+    /// The strip of Show desktop: a line of 2 × 18 in its middle.
+    fn desktop(&self, p: &Painter, r: Rect, c: &Palette) {
+        let line = Rect::new(r.x + (r.w - 2.0) / 2.0, r.y + (r.h - 18.0) / 2.0, 2.0, 18.0);
+        p.fill(line, 0.0, c.divider);
+    }
+
     /// A button after Start: a glyph, the Recycle Bin its icon of Windows.
     fn extra(&self, p: &Painter, extra: Extra, r: Rect, bin: Option<&Pixels>, c: &Palette) {
         let (glyph, size) = match extra {
@@ -309,6 +316,9 @@ impl Look {
         if let Some(r) = places.start_line {
             p.fill(r, 0.0, c.divider);
         }
+        if let Some(r) = places.desktop {
+            self.desktop(p, r, c);
+        }
         self.attention(p, places);
         for (i, r) in places.apps.iter().enumerate() {
             p.at(r.x, r.y, |p| self.app(p, i, r.w, c));
@@ -333,6 +343,7 @@ fn place_of(p: &Places, part: Part) -> Option<Rect> {
         Part::Status => p.status,
         Part::Lang => p.lang,
         Part::Clock => p.clock,
+        Part::Desktop => p.desktop,
     }
 }
 
@@ -1106,6 +1117,13 @@ impl Dock {
             l.draw(ui, |p| p.fill(line, 0.0, ui.palette().divider))?;
             buttons.push(l);
         }
+        if let Some(r) = places.desktop {
+            let l = add(r)?;
+            l.draw(ui, |p| {
+                look.desktop(p, Rect::new(0.0, 0.0, r.w, r.h), &ui.palette())
+            })?;
+            buttons.push(l);
+        }
         let apps: Vec<Layer> = places.apps.iter().map(|r| add(*r)).collect::<Result<_>>()?;
         for (i, (l, r)) in apps.iter().zip(&places.apps).enumerate() {
             l.draw(ui, |p| look.app(p, i, r.w, &ui.palette()))?;
@@ -1214,6 +1232,7 @@ impl Dock {
             Part::Status,
             Part::Lang,
             Part::Clock,
+            Part::Desktop,
         ]
         .into_iter();
         let mut parts = single.chain(extras).chain(apps).chain(tray);
@@ -1427,6 +1446,11 @@ impl Dock {
                 .open(self.language_menu(), self.above(r.x + r.w / 2.0)),
             Part::Extra(Extra::Search) => {
                 self.start.toggle(self.start_point(), &self.look().settings)
+            }
+            // Win + D
+            Part::Desktop => {
+                keys::tap(&[VK_LWIN, VK_D]);
+                Ok(())
             }
             // Win + Tab
             Part::Extra(Extra::TaskView) => {
