@@ -3,6 +3,7 @@
 
 pub mod model;
 
+use crate::items;
 use config::Settings;
 use logic::text::t;
 use model::{Model, Page, Row, What};
@@ -133,34 +134,46 @@ const PLACES: [&[Place]; 2] = [
 ];
 
 /// The power items in their groups.
-const POWER_ITEMS: [&[&str]; 2] = [
+pub(crate) const POWER_ITEMS: [&[&str]; 2] = [
     &["Lock", "Sign out"],
     &["Sleep", "Hibernate", "Shut down", "Restart"],
 ];
 
-fn hidden(list: &str) -> Vec<&str> {
-    list.split('|').filter(|s| !s.is_empty()).collect()
+/// The ids of the places in their default groups.
+pub(crate) fn place_ids() -> Vec<Vec<&'static str>> {
+    PLACES
+        .iter()
+        .map(|g| g.iter().map(|p| p.id).collect())
+        .collect()
 }
 
-/// The places switched on, in groups without the empty ones.
+/// The places switched on, in the order set with the mouse, in groups without the empty ones.
 fn shown_places(s: &Settings) -> Vec<Vec<&'static Place>> {
-    let off = hidden(&s.classic_places_hidden);
-    let groups = PLACES.iter().map(|g| {
-        g.iter()
-            .filter(|p| !off.contains(&p.id))
-            .collect::<Vec<_>>()
-    });
+    let off = items::split(&s.classic_places_hidden);
+    let ids = place_ids();
+    let groups: Vec<&[&'static str]> = ids.iter().map(Vec::as_slice).collect();
+    let place = |id: &str| PLACES.iter().flat_map(|g| g.iter()).find(|p| p.id == id);
+    let groups = items::regrouped(&groups, &s.classic_places_order)
+        .into_iter()
+        .map(|g| {
+            g.into_iter()
+                .filter(|id| !off.contains(id))
+                .filter_map(place)
+                .collect::<Vec<_>>()
+        });
     groups.filter(|g| !g.is_empty()).collect()
 }
 
+/// The power items switched on, in the order of the settings (the same in Start and in the menu of the Start button).
 pub fn shown_power(s: &Settings) -> Vec<Vec<&'static str>> {
-    let off = hidden(&s.start_power_hidden);
-    let groups = POWER_ITEMS.iter().map(|g| {
-        g.iter()
-            .copied()
-            .filter(|p| !off.contains(p))
-            .collect::<Vec<_>>()
-    });
+    let off = items::split(&s.start_power_hidden);
+    let groups = items::ordered(&POWER_ITEMS, &s.start_power_order)
+        .into_iter()
+        .map(|g| {
+            g.into_iter()
+                .filter(|p| !off.contains(p))
+                .collect::<Vec<_>>()
+        });
     groups.filter(|g| !g.is_empty()).collect()
 }
 

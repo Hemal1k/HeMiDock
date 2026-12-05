@@ -1,6 +1,7 @@
 //! The pages of the settings as data, in the order and with the texts of HeMiDock (Settings/SettingsPages.cs): each row
 //! says which key of `settings.json` it changes and when it is shown.
 
+use crate::items;
 use config::Settings;
 use logic::text::t;
 
@@ -43,6 +44,68 @@ pub enum Row {
     Later,
     /// The part (false) or quick button at this place of the control center: arrows and a switch.
     Quick(bool, usize),
+    /// Opens the sub-page with this id.
+    Nav(&'static str),
+    /// The item at this place (group, place in it) of a list: a switch, arrows when it has an order.
+    Item(List, usize, usize),
+    /// Room between the groups of a list.
+    Gap,
+}
+
+/// The lists of items of the sub-pages.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum List {
+    /// The menu of the Start button without the power items.
+    Menu,
+    /// The power items of Start and of the menu of the Start button.
+    Power,
+    /// The side column of the two-column Start.
+    Places,
+}
+
+/// The id of the item at this place of a list, in the order of the settings.
+pub fn list_id(s: &Settings, list: List, group: usize, n: usize) -> Option<&'static str> {
+    list_groups(s, list).get(group)?.get(n).copied()
+}
+
+pub fn list_groups(s: &Settings, list: List) -> Vec<Vec<&'static str>> {
+    match list {
+        List::Menu => items::ordered(&items::MENU, &s.power_menu_order),
+        List::Power => items::ordered(&crate::start::POWER_ITEMS, &s.start_power_order),
+        List::Places => crate::start::place_ids(),
+    }
+}
+
+fn hidden_list(s: &mut Settings, list: List) -> &mut String {
+    match list {
+        List::Menu => &mut s.power_menu_hidden,
+        List::Power => &mut s.start_power_hidden,
+        List::Places => &mut s.classic_places_hidden,
+    }
+}
+
+pub fn list_shown(s: &Settings, list: List, id: &str) -> bool {
+    let mut s = s.clone();
+    !items::split(hidden_list(&mut s, list)).contains(&id)
+}
+
+pub fn set_list_shown(s: &mut Settings, list: List, id: &str, shown: bool) {
+    let hidden = hidden_list(s, list);
+    *hidden = items::with_shown(hidden, id, shown);
+}
+
+/// One place up (-1) or down (+1) inside its group; the side column has no order here (it is set with the mouse).
+pub fn move_in_list(s: &mut Settings, list: List, id: &str, delta: isize) {
+    match list {
+        List::Menu => {
+            s.power_menu_order = items::moved(&items::MENU, &s.power_menu_order, id, delta)
+        }
+        List::Power => {
+            let groups = crate::start::POWER_ITEMS;
+            s.start_power_order = items::moved(&groups, &s.start_power_order, id, delta);
+        }
+        List::Places => {}
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -69,6 +132,8 @@ impl Item {
 
 pub struct Page {
     pub id: &'static str,
+    /// The page a sub-page belongs to (not in the list on the left).
+    pub parent: Option<&'static str>,
     pub title: &'static str,
     pub glyph: char,
     pub items: Vec<Item>,
@@ -265,10 +330,54 @@ fn page(id: &'static str, title: &'static str, glyph: char, build: impl FnOnce(&
     build(&mut rows);
     Page {
         id,
+        parent: None,
         title,
         glyph,
         items: rows.0,
     }
+}
+
+/// A page opened from a row of another one.
+fn sub(
+    id: &'static str,
+    parent: &'static str,
+    title: &'static str,
+    build: impl FnOnce(&mut Rows),
+) -> Page {
+    Page {
+        parent: Some(parent),
+        ..page(id, title, '\u{E713}', build)
+    }
+}
+
+/// The items of a list from this group on, a gap before each group; the title is the default id (for the search).
+fn list_rows(r: &mut Rows, list: List, groups: &[&[&'static str]], first: usize) {
+    for (g, group) in groups.iter().enumerate() {
+        r.add("", None, Row::Gap);
+        for (n, id) in group.iter().enumerate() {
+            r.add(id, None, Row::Item(list, first + g, n));
+        }
+    }
+}
+
+fn menu_page(r: &mut Rows) {
+    r.hint("Right-click Start or press Win+X. The items of \"Shut down or sign out\" are the same as those of the power button of Start. The arrows change the order in the menu.");
+    // in the order of the menu: the tools, the power items, Desktop
+    list_rows(r, List::Menu, &items::MENU[..2], 0);
+    list_rows(r, List::Power, &crate::start::POWER_ITEMS, 0);
+    list_rows(r, List::Menu, &items::MENU[2..], 2);
+}
+
+fn side_page(r: &mut Rows) {
+    r.hint("Folders and links");
+    let ids = crate::start::place_ids();
+    let groups: Vec<&[&'static str]> = ids.iter().map(Vec::as_slice).collect();
+    list_rows(r, List::Places, &groups, 0);
+}
+
+fn power_page(r: &mut Rows) {
+    r.hint("Shut down, restart, lock…");
+    list_rows(r, List::Power, &crate::start::POWER_ITEMS, 0);
 }
 
 fn general(r: &mut Rows, f: &Facts) {
@@ -462,7 +571,13 @@ fn dock(r: &mut Rows, f: &Facts) {
         .when(|s, _| s.show_start_button);
     r.later("Custom image")
         .when(|s, _| s.show_start_button && s.start_icon_look == 4);
-    r.later("Start button menu").when(|s, _| !top_bar_on(s));
+    let menu = Row::Nav("menu");
+    r.add(
+        "Start button menu",
+        Some("Right-click Start or press Win+X"),
+        menu,
+    )
+    .when(|s, _| !top_bar_on(s));
     r.toggle("Search button", None, "ShowSearchButtons");
     r.toggle("Task view button", None, "ShowTaskViewButton");
     r.toggle("Recycle Bin", None, "ShowRecycleBin");
@@ -501,7 +616,13 @@ fn top_bar(r: &mut Rows) {
     r.toggle("System menu", None, "TopBarSystemMenu").when(on);
     r.toggle("System menu instead of Start", None, "TopBarSystemStart")
         .when(|s, _| top_bar_on(s) && s.top_bar_system_menu);
-    r.later("Start button menu").when(on);
+    let menu = Row::Nav("menu");
+    r.add(
+        "Start button menu",
+        Some("Right-click Start or press Win+X"),
+        menu,
+    )
+    .when(on);
     r.slider("Height", "TopBarHeight", [24.0, 44.0, 1.0], " px")
         .when(on);
     r.toggle("Automatically hide the top bar", None, "TopBarAutoHide")
@@ -533,9 +654,12 @@ fn start(r: &mut Rows) {
     let icons = "Icon size in the Start menu";
     r.slider(icons, "StartIconSize", [24.0, 56.0, 1.0], " px")
         .when(on);
-    r.later("Start menu side column")
+    let side = Row::Nav("side");
+    r.add("Start menu side column", Some("Folders and links"), side)
         .when(|s, _| s.replace_start_menu && s.start_layout == 1);
-    r.later("Items of the power button");
+    let power = Row::Nav("power");
+    let note = "Shut down, restart, lock… – in Start and in the Start button menu";
+    r.add("Items of the power button", Some(note), power);
     r.keys("start");
     r.start_keys();
 }
@@ -735,6 +859,10 @@ pub fn pages(f: &Facts) -> Vec<Page> {
         page("clock", "Clock and calendar", '\u{E823}', clock),
         page("keys", "Keyboard shortcuts", '\u{E765}', keys),
         page("about", "About HeMiDock", '\u{E946}', about),
+        // the sub-pages after the pages of the list on the left
+        sub("menu", "dock", "Start button menu", menu_page),
+        sub("side", "start", "Start menu side column", side_page),
+        sub("power", "start", "Items of the power button", power_page),
     ]
 }
 
@@ -852,7 +980,7 @@ pub fn search(pages: &[Page], s: &Settings, f: &Facts, query: &str) -> Vec<(usiz
                 section = item.title;
                 continue;
             }
-            if matches!(item.row, Row::Hint | Row::Quick(..)) || !item.shown(s, f) {
+            if matches!(item.row, Row::Hint | Row::Quick(..) | Row::Gap) || !item.shown(s, f) {
                 continue;
             }
             let note = item.note.map(t).unwrap_or_default();

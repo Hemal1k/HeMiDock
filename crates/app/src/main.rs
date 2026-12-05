@@ -7,6 +7,7 @@ mod check;
 mod clock;
 mod control;
 mod dock;
+mod items;
 mod layout;
 mod preview;
 mod settings;
@@ -374,6 +375,8 @@ mod tests {
                 ("status", ""),
                 ("keys", ""),
                 ("quick", ""),
+                ("menu", ""),
+                ("side", ""),
                 ("", "icon"),
             ] {
                 let shot = window.picture(settings, page, query, &colors)?;

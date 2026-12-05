@@ -1513,7 +1513,7 @@ impl Dock {
     /// The menu of the Start button (Win+X): tools of Windows, then the power items and the desktop.
     fn power_menu(&self) -> Vec<MenuItem> {
         let s = &self.look().settings;
-        let off: Vec<&str> = s.power_menu_hidden.split('|').collect();
+        let off = crate::items::split(&s.power_menu_hidden);
         let terminal = |admin: bool| {
             move || {
                 let wt = std::env::var("LOCALAPPDATA")
@@ -1575,13 +1575,24 @@ impl Dock {
                 Box::new(|| keys::tap(&[VK_LWIN, VK_D])),
             )],
         ];
+        let mut pool: Vec<Tool> = groups.into_iter().flatten().collect();
+        let mut take = |id: &str| {
+            let at = pool.iter().position(|t| t.0 == id)?;
+            Some(pool.remove(at))
+        };
+        let order = crate::items::ordered(&crate::items::MENU, &s.power_menu_order);
+        let mut groups: Vec<Vec<Tool>> = order
+            .iter()
+            .map(|g| {
+                g.iter()
+                    .filter(|id| !off.contains(id))
+                    .filter_map(|id| take(id))
+                    .collect()
+            })
+            .collect();
+        let desktop = groups.pop().unwrap_or_default();
         let mut items = vec![];
-        let [tools, more, desktop] = groups;
-        for group in [tools, more] {
-            let shown: Vec<_> = group
-                .into_iter()
-                .filter(|(id, ..)| !off.contains(id))
-                .collect();
+        for shown in groups {
             if !items.is_empty() && !shown.is_empty() {
                 items.push(MenuItem::line());
             }
@@ -1601,10 +1612,9 @@ impl Dock {
                 move || crate::start::run_power(id),
             ));
         }
+        // Desktop goes with the power items, as in Windows
         for (id, glyph, run) in desktop {
-            if !off.contains(&id) {
-                items.push(MenuItem::new(glyph, t(id), run));
-            }
+            items.push(MenuItem::new(glyph, t(id), run));
         }
         items
     }

@@ -14,7 +14,7 @@ use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN};
 use windows::core::Result;
 
-use super::pages::{self, Facts, Page, Row};
+use super::pages::{self, Facts, List, Page, Row};
 use crate::control::{
     card_fill, card_stroke, on_accent, paint_slider, slider_bar, wifi::paint_switch,
 };
@@ -56,8 +56,10 @@ enum Spot {
     More,
     /// A result of the search.
     Found(usize),
-    /// The arrow up (true) or down of a row of the control center.
+    /// The arrow up (true) or down of a row of the control center or of a list.
     Arrow(usize, bool),
+    /// Back from a sub-page.
+    Back,
 }
 
 /// Where the keys go.
@@ -102,6 +104,8 @@ pub struct SettingsWindow {
     focus: Cell<Focus>,
     on_change: RefCell<Option<Change>>,
     windows_light: Cell<bool>,
+    /// The page a sub-page goes back to.
+    back: Cell<usize>,
     /// The row of the shortcut being recorded.
     recording: Cell<Option<usize>>,
     /// Said under a shortcut: a key that cannot be alone, or a shortcut taken from another action.
@@ -129,6 +133,7 @@ impl SettingsWindow {
             on_change: RefCell::default(),
             windows_light: Cell::new(true),
             recording: Cell::default(),
+            back: Cell::default(),
             note: RefCell::default(),
         });
         *me.me.borrow_mut() = Rc::downgrade(&me);
@@ -193,6 +198,13 @@ impl SettingsWindow {
     }
 
     fn go_to(&self, n: usize) {
+        // a sub-page goes back to its page, a row that opens it sets where it came from
+        let parent = self.pages.borrow().get(n).and_then(|p| p.parent);
+        if let Some(parent) =
+            parent.and_then(|id| self.pages.borrow().iter().position(|p| p.id == id))
+        {
+            self.back.set(parent);
+        }
         self.stop_recording();
         self.note.take();
         self.page.set(n);
@@ -286,6 +298,7 @@ impl SettingsWindow {
                     });
                     *y += 28.0;
                 }
+                Row::Gap => *y += 10.0,
                 Row::Hint => {
                     let text = t(item.title);
                     let h = gfx.wrapped_height(text, HINT, width - 2.0);
@@ -298,7 +311,7 @@ impl SettingsWindow {
                     *y += h + 10.0 + GAP;
                 }
                 row => {
-                    let h = if matches!(row, Row::Info(_) | Row::Quick(..)) {
+                    let h = if matches!(row, Row::Info(_) | Row::Quick(..) | Row::Item(..)) {
                         52.0
                     } else {
                         CARD
@@ -363,9 +376,13 @@ impl SettingsWindow {
         );
         // the pages
         let searching = self.query().is_some();
+        let main = self.nav_page();
         for (n, page) in self.pages.borrow().iter().enumerate() {
+            if page.parent.is_some() {
+                continue;
+            }
             let r = nav_row(n);
-            let chosen = n == self.page.get() && !searching;
+            let chosen = n == main && !searching;
             if chosen || hot == Some(Spot::Nav(n)) {
                 p.fill(r, 4.0, c.hover);
             }
@@ -388,18 +405,34 @@ impl SettingsWindow {
         }
         // the page
         let pages = self.pages.borrow();
-        let title = if searching {
-            t("Search results")
+        let page = pages.get(self.page.get());
+        let mut title = if searching {
+            t("Search results").to_string()
         } else {
-            pages.get(self.page.get()).map_or("", |p| t(p.title))
+            page.map_or("", |p| t(p.title)).to_string()
         };
         let width = self.content_width(w);
-        p.text(
-            title,
-            Rect::new(NAV + EDGE, 18.0, width, 40.0),
-            PAGE_TITLE,
-            c.text,
-        );
+        let mut at = NAV + EDGE;
+        if !searching && page.is_some_and(|p| p.parent.is_some()) {
+            // "Start menu › Items of the power button" with a button back
+            let b = back_button();
+            if hot == Some(Spot::Back) {
+                p.fill(b, 6.0, c.hover);
+            }
+            p.glyph('\u{E72B}', b, 14.0, c.text);
+            at += 44.0;
+            if let Some(parent) = pages.get(self.back.get()) {
+                title = format!("{} › {title}", t(parent.title));
+            }
+        }
+        p.clip(Rect::new(at, 18.0, w - at - EDGE, 40.0), |p| {
+            p.text(
+                &title,
+                Rect::new(at, 18.0, width + NAV + EDGE - at, 40.0),
+                PAGE_TITLE,
+                c.text,
+            );
+        });
         let view = self.view(p.gfx, w);
         let area = Rect::new(NAV, TOP, w - NAV, h - TOP);
         let scroll = self
@@ -486,8 +519,12 @@ impl SettingsWindow {
             );
             let name = match item.row {
                 Row::Quick(tiles, n) => self.quick_id(tiles, n).map_or("", quick_name),
+                Row::Item(list, g, n) => pages::list_id(&s, list, g, n).map_or("", t),
                 _ => t(item.title),
             };
+            if matches!(item.row, Row::Nav(_)) && hot == Some(Spot::Row(placed.item)) {
+                p.fill(r, 8.0, c.hover);
+            }
             p.text(name, title, BODY, c.text);
             let lit = hot == Some(Spot::Row(placed.item));
             self.paint_control(p, item, placed, lit, &s, c);
@@ -604,6 +641,29 @@ impl SettingsWindow {
             }
             Row::Info(text) => p.text(text, r, BODY_END, c.text2),
             Row::Later => p.text(t("Not in HeMiDockRs yet"), r, BODY_END, c.text2),
+            Row::Nav(_) => p.glyph('\u{E76C}', r, 12.0, c.text),
+            Row::Item(list, g, n) => {
+                let Some(id) = pages::list_id(s, *list, *g, *n) else {
+                    return;
+                };
+                let on = pages::list_shown(s, *list, id);
+                let (switch, up, down) = item_parts(r, *list != List::Places);
+                paint_switch(p, switch, on, lit, c);
+                let text = Rect::new(switch.x + 52.0, r.y, 60.0, r.h);
+                p.text(t(if on { "On" } else { "Off" }), text, BODY, c.text);
+                let count = pages::list_groups(s, *list).get(*g).map_or(0, Vec::len);
+                for (b, glyph, can, upward) in [
+                    (up, '\u{E70E}', *n > 0, true),
+                    (down, '\u{E70D}', n + 1 < count, false),
+                ] {
+                    if b.w == 0.0 {
+                        continue;
+                    }
+                    button(b, can && hot == Some(Spot::Arrow(i, upward)));
+                    let ink = if can { c.text } else { c.text2.with_alpha(90) };
+                    p.glyph(glyph, b, 12.0, ink);
+                }
+            }
             Row::Quick(tiles, n) => {
                 let Some(id) = self.quick_id(*tiles, *n) else {
                     return;
@@ -622,7 +682,21 @@ impl SettingsWindow {
                 let on = crate::control::quick_shown(s, id, f.bluetooth, f.mobile);
                 paint_switch(p, switch, on, lit, c);
             }
-            Row::Header | Row::Hint => {}
+            Row::Header | Row::Hint | Row::Gap => {}
+        }
+    }
+
+    /// The page chosen on the left: the page of a sub-page.
+    fn nav_page(&self) -> usize {
+        let sub = self
+            .pages
+            .borrow()
+            .get(self.page.get())
+            .is_some_and(|p| p.parent.is_some());
+        if sub {
+            self.back.get()
+        } else {
+            self.page.get()
         }
     }
 
@@ -630,9 +704,22 @@ impl SettingsWindow {
         if search_box().contains(x, y) {
             return Some(Spot::Search);
         }
-        let count = self.pages.borrow().len();
+        let count = self
+            .pages
+            .borrow()
+            .iter()
+            .filter(|p| p.parent.is_none())
+            .count();
         if let Some(n) = (0..count).find(|&n| nav_row(n).contains(x, y)) {
             return Some(Spot::Nav(n));
+        }
+        let sub = self
+            .pages
+            .borrow()
+            .get(self.page.get())
+            .is_some_and(|p| p.parent.is_some());
+        if sub && self.query().is_none() && back_button().contains(x, y) {
+            return Some(Spot::Back);
         }
         if y < TOP {
             return None;
@@ -666,6 +753,23 @@ impl SettingsWindow {
                         return Some(Spot::Clear(i));
                     }
                     if key.contains(x, y) {
+                        return Some(Spot::Row(i));
+                    }
+                }
+                Row::Nav(_) => {
+                    if placed.card.contains(x, y) {
+                        return Some(Spot::Row(i));
+                    }
+                }
+                Row::Item(list, ..) => {
+                    let (switch, up, down) = item_parts(placed.control, list != List::Places);
+                    if up.w > 0.0 && up.contains(x, y) {
+                        return Some(Spot::Arrow(i, true));
+                    }
+                    if down.w > 0.0 && down.contains(x, y) {
+                        return Some(Spot::Arrow(i, false));
+                    }
+                    if Rect::new(switch.x, placed.control.y, 100.0, BOX).contains(x, y) {
                         return Some(Spot::Row(i));
                     }
                 }
@@ -808,6 +912,7 @@ impl SettingsWindow {
         }
         match spot {
             Spot::Nav(n) => self.go_to(n),
+            Spot::Back => self.go_to(self.back.get()),
             Spot::Search => {
                 if self.focus.get() != Focus::Search {
                     self.focus.set(Focus::Search);
@@ -840,10 +945,20 @@ impl SettingsWindow {
             // a second click ends the recording
             Spot::Row(_) if again => {}
             Spot::Arrow(i, up) => {
-                if let Some(Row::Quick(tiles, n)) = self.item(i).map(|it| it.row)
-                    && let Some(id) = self.quick_id(tiles, n)
-                {
-                    self.change(|s| crate::control::move_by(s, id, if up { -1 } else { 1 }));
+                let delta = if up { -1 } else { 1 };
+                match self.item(i).map(|it| it.row) {
+                    Some(Row::Quick(tiles, n)) => {
+                        if let Some(id) = self.quick_id(tiles, n) {
+                            self.change(|s| crate::control::move_by(s, id, delta));
+                        }
+                    }
+                    Some(Row::Item(list, g, n)) => {
+                        let id = pages::list_id(&self.settings.borrow(), list, g, n);
+                        if let Some(id) = id {
+                            self.change(|s| pages::move_in_list(s, list, id, delta));
+                        }
+                    }
+                    _ => {}
                 }
             }
             Spot::Clear(i) => {
@@ -901,6 +1016,20 @@ impl SettingsWindow {
                 if let Some(v) = self.slider_value(i, x) {
                     self.dragged.set(Some((i, v)));
                     self.window.capture();
+                }
+            }
+            Row::Nav(id) => {
+                let n = self.pages.borrow().iter().position(|p| p.id == id);
+                if let Some(n) = n {
+                    let from = self.page.get();
+                    self.go_to(n);
+                    self.back.set(from);
+                }
+            }
+            Row::Item(list, g, n) => {
+                if let Some(id) = pages::list_id(&s, list, g, n) {
+                    let on = pages::list_shown(&s, list, id);
+                    self.change(|s| pages::set_list_shown(s, list, id, !on));
                 }
             }
             Row::Quick(tiles, n) => {
@@ -1158,6 +1287,22 @@ fn nav_row(n: usize) -> Rect {
     Rect::new(12.0, 60.0 + n as f32 * (NAV_ROW + 4.0), NAV - 24.0, NAV_ROW)
 }
 
+/// The button back of a sub-page, before its title.
+fn back_button() -> Rect {
+    Rect::new(NAV + EDGE - 6.0, 22.0, 36.0, 32.0)
+}
+
+/// The switch and the arrows up and down (none in a list without an order) of an item of a list.
+fn item_parts(r: Rect, arrows: bool) -> (Rect, Rect, Rect) {
+    let switch = Rect::new(r.x, r.y + (BOX - 20.0) / 2.0, 40.0, 20.0);
+    if !arrows {
+        return (switch, Rect::default(), Rect::default());
+    }
+    let down = Rect::new(r.x + r.w - BOX, r.y, BOX, BOX);
+    let up = Rect::new(down.x - BOX - 4.0, r.y, BOX, BOX);
+    (switch, up, down)
+}
+
 /// The arrows up and down and the switch of a row of the control center.
 fn quick_parts(r: Rect) -> (Rect, Rect, Rect) {
     let up = Rect::new(r.x, r.y, BOX, BOX);
@@ -1208,7 +1353,10 @@ fn control_place(gfx: &ui::Gfx, row: &Row, card: Rect, s: &Settings) -> Rect {
         Row::Info(text) => middle(gfx.measure(text, BODY) + 2.0, 20.0),
         Row::Later => middle(gfx.measure(t("Not in HeMiDockRs yet"), BODY) + 2.0, 20.0),
         Row::Quick(..) => middle(124.0, BOX),
-        Row::Header | Row::Hint => card,
+        Row::Nav(_) => middle(20.0, BOX),
+        Row::Item(List::Places, ..) => middle(100.0, BOX),
+        Row::Item(..) => middle(100.0 + 2.0 * BOX + 8.0, BOX),
+        Row::Header | Row::Hint | Row::Gap => card,
     }
 }
 
