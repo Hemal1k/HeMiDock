@@ -163,7 +163,8 @@ impl TextField {
     }
 }
 
-fn copy(hwnd: HWND, text: &str) -> bool {
+/// Puts the text into the clipboard.
+pub fn copy(hwnd: HWND, text: &str) -> bool {
     let units: Vec<u16> = text.encode_utf16().chain([0]).collect();
     // SAFETY: the memory has the size of the text; the clipboard owns it once SetClipboardData succeeds, else it is freed.
     unsafe {

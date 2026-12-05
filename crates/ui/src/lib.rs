@@ -16,7 +16,7 @@ pub use gfx::{Align, Font, Gfx, Painter, Pixels, Style};
 pub use icons::{icon_pixels, shell_icon};
 pub use layer::Layer;
 pub use menu::{Menu, MenuItem};
-pub use text_field::TextField;
+pub use text_field::{TextField, copy as copy_text};
 pub use theme::{Color, Palette};
 pub use thumbnail::Thumbnail;
 pub use tooltip::Tooltip;

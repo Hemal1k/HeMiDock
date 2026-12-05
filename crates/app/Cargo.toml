@@ -12,6 +12,7 @@ config.workspace = true
 logic.workspace = true
 shell.workspace = true
 system.workspace = true
+serde_json.workspace = true
 ui.workspace = true
 windows-numerics.workspace = true
 

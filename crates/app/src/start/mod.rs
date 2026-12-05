@@ -1,0 +1,1094 @@
+//! Start in the look with two columns (the default): the pinned apps or all apps, the search at the bottom, and the side
+//! column with the user, places and power.
+
+pub mod model;
+
+use config::Settings;
+use logic::text::t;
+use model::{Model, Page, Row, What};
+use shell::catalog;
+use shell::programs;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::{Rc, Weak};
+use std::sync::{Arc, Mutex, PoisonError};
+use ui::*;
+use windows::Win32::Foundation::{POINT, RECT};
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::core::{Interface, Result};
+use windows_numerics::Vector2;
+
+const WIDTH: f32 = 560.0;
+const ICON: f32 = 28.0;
+const ITEM: f32 = 46.0;
+const LETTER: f32 = 39.0;
+const HEADING: f32 = 30.0;
+const NOTE: f32 = 34.0;
+const PLACE: f32 = 34.0;
+const POWER: f32 = 36.0;
+const FIELD: f32 = 32.0;
+const SWITCH: f32 = 31.0;
+const SMALL_POWER: f32 = 34.0;
+
+const NAME: Style = Style::new(Font::Text, 13.0, Align::Start);
+const LETTER_STYLE: Style = Style::new(Font::Semibold, 14.0, Align::Start);
+const HEADING_STYLE: Style = Style::new(Font::Semibold, 14.0, Align::Start);
+const SWITCH_STYLE: Style = Style::new(Font::Semibold, 13.0, Align::Start);
+const USER_STYLE: Style = Style::new(Font::Semibold, 13.5, Align::Start);
+
+/// The background of the side column (LayerFillColorDefault of WinUI).
+fn side_fill(c: &Palette) -> Color {
+    if c.light {
+        Color(0x80FF_FFFF)
+    } else {
+        Color(0x4C3A_3A3A)
+    }
+}
+
+struct Place {
+    id: &'static str,
+    glyph: char,
+    open: &'static str,
+}
+
+/// The groups of the side column, a line between them.
+const PLACES: [&[Place]; 2] = [
+    &[
+        Place {
+            id: "Documents",
+            glyph: '\u{E8A5}',
+            open: "shell:Personal",
+        },
+        Place {
+            id: "Pictures",
+            glyph: '\u{EB9F}',
+            open: "shell:My Pictures",
+        },
+        Place {
+            id: "Music",
+            glyph: '\u{EC4F}',
+            open: "shell:My Music",
+        },
+        Place {
+            id: "Videos",
+            glyph: '\u{E714}',
+            open: "shell:My Video",
+        },
+        Place {
+            id: "Downloads",
+            glyph: '\u{E896}',
+            open: "shell:Downloads",
+        },
+        Place {
+            id: "User folder",
+            glyph: '\u{E77B}',
+            open: "shell:Profile",
+        },
+        Place {
+            id: "This PC",
+            glyph: '\u{E7F4}',
+            open: "shell:MyComputerFolder",
+        },
+        Place {
+            id: "Network",
+            glyph: '\u{E968}',
+            open: "shell:NetworkPlacesFolder",
+        },
+        Place {
+            id: "Recycle Bin",
+            glyph: '\u{E74D}',
+            open: "shell:RecycleBinFolder",
+        },
+    ],
+    &[
+        Place {
+            id: "Settings",
+            glyph: '\u{E713}',
+            open: "ms-settings:",
+        },
+        Place {
+            id: "Control Panel",
+            glyph: '\u{E9E9}',
+            open: "control.exe",
+        },
+        Place {
+            id: "Devices and printers",
+            glyph: '\u{E772}',
+            open: "ms-settings:bluetooth",
+        },
+        Place {
+            id: "Task Manager",
+            glyph: '\u{E9D9}',
+            open: "taskmgr.exe",
+        },
+        Place {
+            id: "Run",
+            glyph: '\u{E756}',
+            open: "",
+        },
+    ],
+];
+
+/// The power items in their groups.
+const POWER_ITEMS: [&[&str]; 2] = [
+    &["Lock", "Sign out"],
+    &["Sleep", "Hibernate", "Shut down", "Restart"],
+];
+
+fn hidden(list: &str) -> Vec<&str> {
+    list.split('|').filter(|s| !s.is_empty()).collect()
+}
+
+/// The places switched on, in groups without the empty ones.
+fn shown_places(s: &Settings) -> Vec<Vec<&'static Place>> {
+    let off = hidden(&s.classic_places_hidden);
+    let groups = PLACES.iter().map(|g| {
+        g.iter()
+            .filter(|p| !off.contains(&p.id))
+            .collect::<Vec<_>>()
+    });
+    groups.filter(|g| !g.is_empty()).collect()
+}
+
+fn shown_power(s: &Settings) -> Vec<Vec<&'static str>> {
+    let off = hidden(&s.start_power_hidden);
+    let groups = POWER_ITEMS.iter().map(|g| {
+        g.iter()
+            .copied()
+            .filter(|p| !off.contains(p))
+            .collect::<Vec<_>>()
+    });
+    groups.filter(|g| !g.is_empty()).collect()
+}
+
+fn run_power(id: &str) {
+    match id {
+        "Lock" => programs::open("rundll32.exe", "user32.dll,LockWorkStation", false),
+        "Sign out" => programs::open("shutdown.exe", "/l", false),
+        // straight to sleep, never to hibernation (the user, 2026-12-04)
+        "Sleep" => system::power::sleep(),
+        "Hibernate" => programs::open("shutdown.exe", "/h", false),
+        "Shut down" => programs::open("shutdown.exe", "/s /t 0", false),
+        "Restart" => programs::open("shutdown.exe", "/r /t 0", false),
+        _ => {}
+    }
+}
+
+fn power_glyph(id: &str) -> char {
+    match id {
+        "Restart" => '\u{E777}',
+        "Sleep" => '\u{E708}',
+        "Sign out" => '\u{F3B1}',
+        "Hibernate" => '\u{E823}',
+        _ => '\u{E7E8}',
+    }
+}
+
+fn row_height(r: &Row) -> f32 {
+    match r {
+        Row::Item(_) => ITEM,
+        Row::Letter(_) => LETTER,
+        Row::Heading(_) => HEADING,
+        Row::Note(_) => NOTE,
+    }
+}
+
+/// What is under the mouse.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Spot {
+    Row(usize),
+    Switch,
+    Field,
+    User,
+    Place(usize, usize),
+    PowerMain,
+    Lock,
+    PowerMenu,
+}
+
+/// Where everything is, for the size of the window.
+struct Frame {
+    height: f32,
+    side: Rect,
+    list: Rect,
+    switch: Option<Rect>,
+    field: Rect,
+    user: Option<Rect>,
+    /// The places: (group, item) and the place of each.
+    places: Vec<((usize, usize), Rect)>,
+    /// The lines between the groups.
+    lines: Vec<Rect>,
+    power: Vec<(Spot, Rect)>,
+}
+
+fn frame(s: &Settings, height: f32, searching: bool) -> Frame {
+    let side_w = s.classic_side_width.clamp(160, 320) as f32;
+    let (side_x, main_x) = if s.classic_side_left {
+        (0.0, side_w)
+    } else {
+        (WIDTH - side_w, 0.0)
+    };
+    let side = Rect::new(side_x, 0.0, side_w, height);
+    let main = Rect::new(main_x + 10.0, 12.0, WIDTH - side_w - 20.0, height - 24.0);
+    let field = Rect::new(main.x + 2.0, main.y + main.h - FIELD, main.w - 4.0, FIELD);
+    let switch_top = field.y - 8.0 - SWITCH - 7.0;
+    let switch =
+        (!searching).then(|| Rect::new(main.x + 4.0, switch_top + 7.0, main.w - 8.0, SWITCH));
+    let list_bottom = if searching {
+        field.y - 8.0
+    } else {
+        switch_top - 6.0
+    };
+    let list = Rect::new(main.x, main.y, main.w, list_bottom - main.y);
+
+    let inner = Rect::new(side.x + 10.0, 14.0, side.w - 20.0, height - 26.0);
+    let mut y = inner.y;
+    let mut lines = vec![];
+    let user = s.start_show_user.then(|| {
+        let r = Rect::new(inner.x, y, inner.w, 56.0);
+        y += 56.0 + 10.0;
+        lines.push(Rect::new(inner.x + 6.0, y, inner.w - 12.0, 1.0));
+        y += 9.0;
+        r
+    });
+    let mut places = vec![];
+    for (g, group) in shown_places(s).iter().enumerate() {
+        if g > 0 {
+            lines.push(Rect::new(inner.x + 6.0, y + 6.0, inner.w - 12.0, 1.0));
+            y += 13.0;
+        }
+        for i in 0..group.len() {
+            places.push(((g, i), Rect::new(inner.x, y, inner.w, PLACE)));
+            y += PLACE;
+        }
+    }
+    let mut power = vec![];
+    let items: Vec<&str> = if s.start_show_power {
+        shown_power(s).concat()
+    } else {
+        vec![]
+    };
+    if !items.is_empty() {
+        let bottom = inner.y + inner.h - POWER;
+        let main_item = items.iter().any(|&p| p != "Lock");
+        let lock = items.contains(&"Lock");
+        let more = items.len() > usize::from(main_item) + usize::from(lock);
+        let mut right = inner.x + inner.w;
+        if more {
+            right -= SMALL_POWER;
+            power.push((
+                Spot::PowerMenu,
+                Rect::new(right, bottom, SMALL_POWER, POWER),
+            ));
+            right -= 4.0;
+        }
+        if lock {
+            right -= SMALL_POWER;
+            power.push((Spot::Lock, Rect::new(right, bottom, SMALL_POWER, POWER)));
+            right -= 4.0;
+        }
+        if main_item {
+            power.push((
+                Spot::PowerMain,
+                Rect::new(inner.x, bottom, right - inner.x, POWER),
+            ));
+        }
+    }
+    Frame {
+        height,
+        side,
+        list,
+        switch,
+        field,
+        user,
+        places,
+        lines,
+        power,
+    }
+}
+
+/// The main power item: shut down, else the first one that is not the lock.
+fn main_power(s: &Settings) -> Option<&'static str> {
+    let items = shown_power(s).concat();
+    items
+        .iter()
+        .copied()
+        .find(|&p| p == "Shut down")
+        .or_else(|| items.iter().copied().find(|&p| p != "Lock"))
+}
+
+fn user_name() -> String {
+    std::env::var("USERNAME").unwrap_or_default()
+}
+
+/// Loads the apps on a thread of its own, the window learns it by its waker.
+type Loaded = Arc<Mutex<Option<(Vec<catalog::App>, Vec<catalog::Folder>)>>>;
+
+pub struct Start {
+    me: RefCell<Weak<Start>>,
+    window: Rc<Window>,
+    menu: Rc<Menu>,
+    model: RefCell<Model>,
+    loaded: Loaded,
+    settings: RefCell<Settings>,
+    field: RefCell<TextField>,
+    back: RefCell<Option<Layer>>,
+    caret: RefCell<Option<Layer>>,
+    height: Cell<f32>,
+    scroll: Cell<f32>,
+    hot: Cell<Option<Spot>>,
+    /// The chosen result for Enter.
+    selected: Cell<Option<usize>>,
+    icons: RefCell<HashMap<String, Option<Rc<Pixels>>>>,
+}
+
+impl Start {
+    /// `folder` holds `startpins.json` and `app-usage.json`.
+    pub fn new(ui: &Rc<Ui>, folder: &std::path::Path) -> Result<Rc<Start>> {
+        let read = |name: &str| std::fs::read_to_string(folder.join(name)).unwrap_or_default();
+        let pins = config::tray::read(&read("startpins.json")).unwrap_or_default();
+        let usage: HashMap<String, u32> =
+            serde_json::from_str(read("app-usage.json").trim_start_matches('\u{feff}'))
+                .unwrap_or_default();
+        let (decimal, group) = system::locale::number_signs();
+        let window = Window::new(ui, "Start", WindowKind::Popup)?;
+        let loaded: Loaded = Arc::default();
+        let (into, waker) = (loaded.clone(), window.waker());
+        std::thread::spawn(move || {
+            let all = catalog::load();
+            *into.lock().unwrap_or_else(PoisonError::into_inner) = Some(all);
+            waker.wake();
+        });
+        let start = Rc::new(Start {
+            me: RefCell::default(),
+            window,
+            menu: Menu::new(ui)?,
+            model: RefCell::new(Model {
+                pins,
+                usage,
+                numbers: Some(logic::number::Numbers { decimal, group }),
+                ..Model::default()
+            }),
+            loaded,
+            settings: RefCell::default(),
+            field: RefCell::default(),
+            back: RefCell::default(),
+            caret: RefCell::default(),
+            height: Cell::new(580.0),
+            scroll: Cell::default(),
+            hot: Cell::default(),
+            selected: Cell::default(),
+            icons: RefCell::default(),
+        });
+        *start.me.borrow_mut() = Rc::downgrade(&start);
+        let weak: Weak<Start> = Rc::downgrade(&start);
+        start.window.set_handler(weak);
+        Ok(start)
+    }
+
+    pub fn shown(&self) -> bool {
+        self.window.visible()
+    }
+
+    /// Over the point of the screen (pixels), as a fresh Start: pinned apps, empty search.
+    pub fn toggle(&self, at: POINT, settings: &Settings) -> Result<()> {
+        if self.window.visible() {
+            self.window.hide();
+            return Ok(());
+        }
+        *self.settings.borrow_mut() = settings.clone();
+        self.field.borrow_mut().clear();
+        {
+            let mut m = self.model.borrow_mut();
+            m.page = Page::Pinned;
+            m.open.clear();
+        }
+        self.scroll.set(0.0);
+        self.selected.set(None);
+        self.hot.set(None);
+        let (work, scale) = monitor_work_area(Some(at));
+        let room = (work.bottom - work.top) as f32 / scale - 110.0;
+        let height = (settings.start_height as f32).min(room).max(400.0);
+        self.height.set(height);
+        let (w, h) = (
+            (WIDTH * scale).round() as i32,
+            (height * scale).round() as i32,
+        );
+        let left = (at.x - w / 2).clamp(work.left, (work.right - w).max(work.left));
+        let bottom = at.y - (2.0 * scale) as i32;
+        self.window.place(RECT {
+            left,
+            top: bottom - h,
+            right: left + w,
+            bottom,
+        });
+        let ui = self.window.ui();
+        self.window.clear()?;
+        let back = Layer::new(ui, WIDTH, height, scale)?;
+        let caret = Layer::new(ui, 1.0, 18.0, scale)?;
+        self.window.add(&back.visual()?)?;
+        self.window.add(&caret.visual()?)?;
+        *self.back.borrow_mut() = Some(back);
+        *self.caret.borrow_mut() = Some(caret);
+        self.take_loaded();
+        self.redraw()?;
+        let from = Vector2 {
+            X: 0.0,
+            Y: 14.0 * scale,
+        };
+        let content = self.window.content().cast()?;
+        motion::come_in(&content, from, Vector2::default(), 190.0 * ui.speed())?;
+        self.window.show();
+        self.window.activate();
+        Ok(())
+    }
+
+    /// A picture of a page without showing the window, for comparing.
+    #[cfg(test)]
+    pub fn picture(
+        &self,
+        settings: &Settings,
+        all: bool,
+        query: &str,
+        c: &Palette,
+        back: Color,
+    ) -> Result<Pixels> {
+        *self.settings.borrow_mut() = settings.clone();
+        let (apps, folders) = catalog::load();
+        {
+            let mut m = self.model.borrow_mut();
+            (m.apps, m.folders, m.loaded) = (apps, folders, true);
+            m.page = if all { Page::All } else { Page::Pinned };
+        }
+        self.field.borrow_mut().clear();
+        self.field.borrow_mut().insert(query);
+        self.selected.set(None);
+        self.typed();
+        self.hot.set(Some(Spot::Row(1)));
+        let gfx = self.window.ui().gfx();
+        let (f, rows) = (self.frame(), self.rows());
+        gfx.off_screen(WIDTH, f.height, 1.5, back, |p| {
+            self.paint(p, &f, &rows, 42, c)
+        })
+    }
+
+    fn take_loaded(&self) {
+        let all = self
+            .loaded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some((apps, folders)) = all {
+            let mut m = self.model.borrow_mut();
+            m.apps = apps;
+            m.folders = folders;
+            m.loaded = true;
+        }
+    }
+
+    fn frame(&self) -> Frame {
+        let searching = !self.field.borrow().text().trim().is_empty();
+        frame(&self.settings.borrow(), self.height.get(), searching)
+    }
+
+    fn rows(&self) -> Vec<Row> {
+        self.model.borrow().rows(self.field.borrow().text())
+    }
+
+    fn icon(&self, key: &str, px: u32) -> Option<Rc<Pixels>> {
+        let mut icons = self.icons.borrow_mut();
+        let found = icons
+            .entry(key.to_string())
+            .or_insert_with(|| shell_icon(key, px).ok().map(Rc::new));
+        found.clone()
+    }
+
+    fn redraw(&self) -> Result<()> {
+        let back = self.back.borrow();
+        let Some(back) = back.as_ref() else {
+            return Ok(());
+        };
+        let ui = self.window.ui();
+        let (c, f) = (ui.palette(), self.frame());
+        let rows = self.rows();
+        let px = (ICON * self.window.scale()).round() as u32;
+        back.draw(ui, |p| self.paint(p, &f, &rows, px, &c))?;
+        let caret = self.caret.borrow();
+        if let Some(caret) = caret.as_ref() {
+            let line = Rect::new(0.0, 0.0, 1.0, 18.0);
+            caret.draw(ui, |p| p.fill(line, 0.0, c.text))?;
+            let text = field_text(f.field);
+            let x = text.x + self.field.borrow().caret_x(ui.gfx()).min(text.w);
+            let y = text.y + (text.h - 18.0) / 2.0;
+            caret.place(x, y)?;
+            self.window.caret(x, y);
+            motion::blink(&caret.visual()?)?;
+        }
+        Ok(())
+    }
+
+    fn paint(&self, p: &Painter, f: &Frame, rows: &[Row], px: u32, c: &Palette) {
+        let s = self.settings.borrow();
+        let hot = self.hot.get();
+        let lit = |spot: Spot, r: Rect, fill: Option<Color>| {
+            if let Some(fill) = fill {
+                p.fill(r, 4.0, fill);
+            }
+            if hot == Some(spot) {
+                p.fill(r, 4.0, c.hover);
+            }
+        };
+        // the side column
+        p.fill(f.side, 0.0, side_fill(c));
+        let edge = if s.classic_side_left {
+            f.side.x + f.side.w - 1.0
+        } else {
+            f.side.x
+        };
+        p.fill(Rect::new(edge, 0.0, 1.0, f.height), 0.0, c.divider);
+        if let Some(r) = f.user {
+            lit(Spot::User, r, None);
+            let circle = Rect::new(r.x + 8.0, r.y + 8.0, 40.0, 40.0);
+            p.fill(circle, 20.0, c.control);
+            p.glyph('\u{E77B}', circle, 18.0, c.text);
+            let name = Rect::new(circle.x + 51.0, r.y, r.w - 67.0, r.h);
+            p.text(&user_name(), name, USER_STYLE, c.text);
+        }
+        for line in &f.lines {
+            p.fill(*line, 0.0, c.divider);
+        }
+        let groups = shown_places(&s);
+        for &((g, i), r) in &f.places {
+            let place = groups[g][i];
+            lit(Spot::Place(g, i), r, None);
+            p.glyph(
+                place.glyph,
+                Rect::new(r.x + 10.0, r.y, 22.0, r.h),
+                15.0,
+                c.text2,
+            );
+            p.text(
+                t(place.id),
+                Rect::new(r.x + 42.0, r.y, r.w - 52.0, r.h),
+                NAME,
+                c.text,
+            );
+        }
+        for &(spot, r) in &f.power {
+            lit(spot, r, Some(c.control));
+            match spot {
+                Spot::PowerMain => {
+                    let id = main_power(&s).unwrap_or("Shut down");
+                    p.glyph(
+                        power_glyph(id),
+                        Rect::new(r.x + 9.0, r.y, 16.0, r.h),
+                        15.0,
+                        c.text,
+                    );
+                    p.text(
+                        t(id),
+                        Rect::new(r.x + 32.0, r.y, r.w - 34.0, r.h),
+                        NAME,
+                        c.text,
+                    );
+                }
+                Spot::Lock => p.glyph('\u{E72E}', r, 15.0, c.text),
+                _ => p.glyph('\u{E70D}', r, 10.0, c.text),
+            }
+        }
+        // the list
+        p.clip(f.list, |p| {
+            let mut y = f.list.y - self.scroll.get();
+            for (i, row) in rows.iter().enumerate() {
+                let h = row_height(row);
+                if y + h >= f.list.y && y <= f.list.y + f.list.h {
+                    let r = Rect::new(f.list.x, y, f.list.w, h);
+                    self.paint_row(p, row, r, Spot::Row(i), px, c);
+                }
+                y += h;
+            }
+        });
+        if let Some(r) = f.switch {
+            p.fill(Rect::new(r.x, r.y - 7.0, r.w, 1.0), 0.0, c.divider);
+            lit(Spot::Switch, r, None);
+            let all = self.model.borrow().page == Page::All;
+            let (text, glyph) = if all {
+                ("Back", '\u{E76B}')
+            } else {
+                ("All apps", '\u{E76C}')
+            };
+            let text_x = if all { r.x + 32.0 } else { r.x + 10.0 };
+            p.text(
+                t(text),
+                Rect::new(text_x, r.y, r.w - 40.0, r.h),
+                SWITCH_STYLE,
+                c.text,
+            );
+            let glyph_x = if all { r.x + 10.0 } else { r.x + r.w - 20.0 };
+            p.glyph(glyph, Rect::new(glyph_x, r.y, 10.0, r.h), 10.0, c.text);
+        }
+        let field = f.field;
+        p.fill(field, 4.0, c.control);
+        p.outline(field, 4.0, c.control_stroke);
+        p.fill(
+            Rect::new(field.x + 1.0, field.y + field.h - 2.0, field.w - 2.0, 2.0),
+            1.0,
+            c.accent,
+        );
+        p.glyph(
+            '\u{E721}',
+            Rect::new(field.x + 8.0, field.y, 18.0, field.h),
+            13.0,
+            c.text2,
+        );
+        self.field
+            .borrow()
+            .paint(p, field_text(field), t("Search"), c);
+    }
+
+    fn paint_row(&self, p: &Painter, row: &Row, r: Rect, spot: Spot, px: u32, c: &Palette) {
+        let hot = self.hot.get() == Some(spot);
+        let Spot::Row(i) = spot else { return };
+        match row {
+            Row::Letter(l) => {
+                let w = p.gfx.measure(l, LETTER_STYLE).ceil() + 16.0;
+                let b = Rect::new(r.x + 4.0, r.y + 10.0, w, r.h - 12.0);
+                if hot {
+                    p.fill(b, 4.0, c.hover);
+                }
+                p.text(l, Rect::new(b.x + 8.0, b.y, w, b.h), LETTER_STYLE, c.text);
+            }
+            Row::Heading(h) => p.text(
+                h,
+                Rect::new(r.x + 4.0, r.y + 6.0, r.w, r.h - 10.0),
+                HEADING_STYLE,
+                c.text,
+            ),
+            Row::Note(n) => p.text(
+                n,
+                Rect::new(r.x + 12.0, r.y, r.w - 12.0, r.h),
+                NAME,
+                c.text3,
+            ),
+            Row::Item(item) => {
+                let indent = if item.indent { 22.0 } else { 0.0 };
+                let b = Rect::new(r.x + indent, r.y, r.w - indent, r.h);
+                if self.selected.get() == Some(i) {
+                    p.fill(b, 4.0, c.hover);
+                }
+                if hot {
+                    p.fill(b, 4.0, c.hover);
+                }
+                let icon = Rect::new(b.x + 8.0, b.y + (b.h - ICON) / 2.0, ICON, ICON);
+                match item.what {
+                    What::Number => p.glyph('\u{E8EF}', icon, 18.0, c.text),
+                    _ => match self.icon(&item.key, px) {
+                        Some(pixels) => p.picture(&pixels, icon),
+                        None => p.glyph('\u{E71D}', icon, 18.0, c.text),
+                    },
+                }
+                let chevron = if let What::Folder(open) = item.what {
+                    let glyph = if open { '\u{E70E}' } else { '\u{E70D}' };
+                    p.glyph(
+                        glyph,
+                        Rect::new(b.x + b.w - 26.0, b.y, 18.0, b.h),
+                        10.0,
+                        c.text2,
+                    );
+                    26.0
+                } else {
+                    0.0
+                };
+                let text = Rect::new(icon.x + ICON + 11.0, b.y, b.w - ICON - 27.0 - chevron, b.h);
+                p.text(&item.name, text, NAME, c.text);
+            }
+        }
+    }
+
+    fn under(&self, x: f32, y: f32) -> Option<Spot> {
+        let f = self.frame();
+        let inside = |r: &Rect| r.contains(x, y);
+        if f.list.contains(x, y) {
+            let mut top = f.list.y - self.scroll.get();
+            for (i, row) in self.rows().iter().enumerate() {
+                let h = row_height(row);
+                let clickable = matches!(row, Row::Item(_) | Row::Letter(_));
+                if y >= top && y < top + h {
+                    return clickable.then_some(Spot::Row(i));
+                }
+                top += h;
+            }
+            return None;
+        }
+        if f.switch.as_ref().is_some_and(inside) {
+            return Some(Spot::Switch);
+        }
+        if inside(&f.field) {
+            return Some(Spot::Field);
+        }
+        if f.user.as_ref().is_some_and(inside) {
+            return Some(Spot::User);
+        }
+        if let Some((at, _)) = f.places.iter().find(|(_, r)| inside(r)) {
+            return Some(Spot::Place(at.0, at.1));
+        }
+        f.power.iter().find(|(_, r)| inside(r)).map(|(s, _)| *s)
+    }
+
+    /// The whole list fits, or the scroll stays within it.
+    fn scroll_by(&self, by: f32) {
+        let f = self.frame();
+        let total: f32 = self.rows().iter().map(row_height).sum();
+        let most = (total - f.list.h).max(0.0);
+        self.scroll.set((self.scroll.get() + by).clamp(0.0, most));
+    }
+
+    fn close(&self) {
+        self.menu_hide();
+        self.window.hide();
+    }
+
+    fn menu_hide(&self) {
+        self.menu.hide();
+    }
+
+    fn launch(&self, i: usize, admin: bool) {
+        let rows = self.rows();
+        let Some(item) = rows.get(i).and_then(Row::item) else {
+            return;
+        };
+        match item.what {
+            What::Folder(open) => {
+                let mut m = self.model.borrow_mut();
+                if open {
+                    m.open.remove(&item.key);
+                } else {
+                    m.open.insert(item.key.clone());
+                }
+            }
+            What::Number => {
+                ui::copy_text(self.window.hwnd(), &item.key);
+                self.close();
+            }
+            What::App => {
+                self.close();
+                programs::open(&item.key, "", admin);
+            }
+        }
+    }
+
+    fn click(&self, spot: Spot, x: f32) {
+        let s = self.settings.borrow().clone();
+        match spot {
+            Spot::Row(i) => {
+                // a letter goes back to the top of all apps there (the letter index comes later)
+                if let Some(Row::Letter(_)) = self.rows().get(i) {
+                    return;
+                }
+                self.launch(i, admin_keys());
+            }
+            Spot::Switch => {
+                let mut m = self.model.borrow_mut();
+                m.page = if m.page == Page::All {
+                    Page::Pinned
+                } else {
+                    Page::All
+                };
+                drop(m);
+                self.scroll.set(0.0);
+            }
+            Spot::Field => {
+                let gfx = self.window.ui().gfx();
+                let text = field_text(self.frame().field);
+                self.field.borrow_mut().click(gfx, x - text.x, false);
+            }
+            Spot::User => {
+                self.close();
+                programs::open("ms-settings:yourinfo", "", false);
+            }
+            Spot::Place(g, i) => {
+                let place = shown_places(&s)[g][i];
+                self.close();
+                match place.open {
+                    // Win+R
+                    "" => tap_run(),
+                    open if open.starts_with("shell:") => {
+                        programs::open("explorer.exe", open, false)
+                    }
+                    open => programs::open(open, "", false),
+                }
+            }
+            Spot::PowerMain => {
+                self.close();
+                run_power(main_power(&s).unwrap_or("Shut down"));
+            }
+            Spot::Lock => {
+                self.close();
+                run_power("Lock");
+            }
+            Spot::PowerMenu => self.power_menu(),
+        }
+    }
+
+    fn power_menu(&self) {
+        let s = self.settings.borrow().clone();
+        let mut items = vec![];
+        for group in shown_power(&s) {
+            if !items.is_empty() {
+                items.push(MenuItem::line());
+            }
+            for id in group {
+                let me = self.me.borrow().clone();
+                items.push(MenuItem::new(power_glyph(id), t(id), move || {
+                    if let Some(start) = me.upgrade() {
+                        start.window.hide();
+                    }
+                    run_power(id);
+                }));
+            }
+        }
+        let f = self.frame();
+        if let Some((_, r)) = f.power.iter().find(|(s, _)| *s == Spot::PowerMenu) {
+            let at = self.window.to_screen(*r);
+            let point = POINT {
+                x: (at.left + at.right) / 2,
+                y: at.top,
+            };
+            let _ = self.menu.open(items, point);
+        }
+    }
+
+    fn entry_menu(&self, i: usize) {
+        let rows = self.rows();
+        let Some(item) = rows
+            .get(i)
+            .and_then(Row::item)
+            .filter(|i| i.what == What::App)
+        else {
+            return;
+        };
+        let key = item.key.clone();
+        let me = self.me.borrow().clone();
+        let run = move |admin: bool| {
+            let (me, key) = (me.clone(), key.clone());
+            move || {
+                if let Some(start) = me.upgrade() {
+                    start.window.hide();
+                }
+                programs::open(&key, "", admin);
+            }
+        };
+        let mut items = vec![
+            MenuItem::new('\u{E8A7}', t("Open"), run(false)),
+            MenuItem::new('\u{E7EF}', t("Run as administrator"), run(true)),
+        ];
+        let model = self.model.borrow();
+        let exe = model
+            .apps
+            .iter()
+            .find(|a| a.key == item.key)
+            .and_then(|a| a.exe.clone());
+        let exe = exe.or_else(|| (!item.key.starts_with("shell:")).then(|| item.key.clone()));
+        if let Some(exe) = exe {
+            items.push(MenuItem::new(
+                '\u{ED43}',
+                t("Open file location"),
+                move || {
+                    programs::open("explorer.exe", &format!("/select,\"{exe}\""), false);
+                },
+            ));
+        }
+        drop(model);
+        let mut at = POINT::default();
+        // SAFETY: a local struct.
+        let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut at) };
+        let _ = self.menu.open(items, at);
+    }
+
+    fn first_item(&self) -> Option<usize> {
+        self.rows().iter().position(|r| r.item().is_some())
+    }
+
+    /// The chosen result moves by `by` items and stays in view.
+    fn select(&self, by: i32) {
+        let rows = self.rows();
+        let items: Vec<usize> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.item().is_some())
+            .map(|(i, _)| i)
+            .collect();
+        if items.is_empty() {
+            return;
+        }
+        let now = self
+            .selected
+            .get()
+            .and_then(|s| items.iter().position(|&i| i == s));
+        let next = match now {
+            Some(n) => (n as i32 + by).clamp(0, items.len() as i32 - 1) as usize,
+            None => 0,
+        };
+        let row = items[next];
+        self.selected.set(Some(row));
+        let f = self.frame();
+        let top: f32 = rows[..row].iter().map(row_height).sum();
+        let h = row_height(&rows[row]);
+        if top < self.scroll.get() {
+            self.scroll.set(top);
+        } else if top + h > self.scroll.get() + f.list.h {
+            self.scroll.set(top + h - f.list.h);
+        }
+    }
+
+    fn typed(&self) {
+        self.scroll.set(0.0);
+        let searching = !self.field.borrow().text().trim().is_empty();
+        self.selected
+            .set(if searching { self.first_item() } else { None });
+    }
+
+    fn key(&self, k: VIRTUAL_KEY, m: Mods) {
+        let searching = !self.field.borrow().text().trim().is_empty();
+        match k {
+            VK_ESCAPE => {
+                if !self.field.borrow().text().is_empty() {
+                    self.field.borrow_mut().clear();
+                    self.typed();
+                } else if self.model.borrow().page == Page::All {
+                    self.model.borrow_mut().page = Page::Pinned;
+                    self.scroll.set(0.0);
+                } else {
+                    self.close();
+                }
+            }
+            VK_DOWN => self.select(1),
+            VK_UP => self.select(-1),
+            VK_NEXT => self.select(6),
+            VK_PRIOR => self.select(-6),
+            VK_TAB if searching => self.select(if m.shift { -1 } else { 1 }),
+            VK_RETURN => {
+                if let Some(i) = self.selected.get() {
+                    self.launch(i, m.ctrl && m.shift);
+                }
+            }
+            _ => {
+                let before = self.field.borrow().text().to_string();
+                if self.field.borrow_mut().key(self.window.hwnd(), k, m)
+                    && self.field.borrow().text() != before
+                {
+                    self.typed();
+                }
+            }
+        }
+    }
+}
+
+/// The place of the text in the search field.
+fn field_text(field: Rect) -> Rect {
+    Rect::new(field.x + 34.0, field.y, field.w - 42.0, field.h)
+}
+
+/// Ctrl+Shift with a click starts an app as administrator.
+fn admin_keys() -> bool {
+    // SAFETY: plain calls.
+    unsafe { GetKeyState(VK_CONTROL.0.into()) < 0 && GetKeyState(VK_SHIFT.0.into()) < 0 }
+}
+
+/// Win+R opens Run of Windows.
+fn tap_run() {
+    let key = |k: VIRTUAL_KEY, up: bool| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: k,
+                dwFlags: if up {
+                    KEYEVENTF_KEYUP
+                } else {
+                    KEYBD_EVENT_FLAGS(0)
+                },
+                ..Default::default()
+            },
+        },
+    };
+    let all = [
+        key(VK_LWIN, false),
+        key(VK_R, false),
+        key(VK_R, true),
+        key(VK_LWIN, true),
+    ];
+    // SAFETY: a local array with its size.
+    unsafe { SendInput(&all, size_of::<INPUT>() as i32) };
+}
+
+impl Handler for Start {
+    fn event(&self, e: Event) {
+        match e {
+            Event::Wake => {
+                self.take_loaded();
+                if !self.window.visible() {
+                    return;
+                }
+            }
+            Event::Char(c) => {
+                self.field.borrow_mut().insert(c.encode_utf8(&mut [0; 4]));
+                self.typed();
+            }
+            Event::Key(k, m) => self.key(k, m),
+            Event::Active(false) if !self.menu.shown() => return self.close(),
+            Event::Close => return self.close(),
+            Event::Move(x, y) => {
+                let spot = self.under(x, y);
+                if self.hot.replace(spot) == spot {
+                    return;
+                }
+            }
+            Event::Leave => self.hot.set(None),
+            Event::Wheel(w) => self.scroll_by(-w * 100.0),
+            Event::Up(Button::Left, x, y) => {
+                if let Some(spot) = self.under(x, y) {
+                    self.click(spot, x);
+                }
+            }
+            Event::Up(Button::Right, x, y) => {
+                if let Some(Spot::Row(i)) = self.under(x, y) {
+                    self.entry_menu(i);
+                }
+                return;
+            }
+            Event::Theme => {}
+            _ => return,
+        }
+        if self.window.visible()
+            && let Err(err) = self.redraw()
+        {
+            eprintln!("start: {err}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_frame_fits() {
+        let s = Settings::default();
+        let f = frame(&s, 580.0, false);
+        assert!(f.list.y + f.list.h < f.switch.unwrap().y);
+        assert!(f.switch.unwrap().y + f.switch.unwrap().h < f.field.y);
+        assert!(f.field.y + f.field.h <= 580.0 - 12.0);
+        let last_place = f.places.last().unwrap().1;
+        let power = f.power.iter().map(|(_, r)| r.y).fold(f32::MAX, f32::min);
+        assert!(
+            last_place.y + last_place.h <= power,
+            "{last_place:?} {power}"
+        );
+        // shut down, lock and the arrow
+        assert_eq!(f.power.len(), 3);
+        assert_eq!(main_power(&s), Some("Shut down"));
+        assert_eq!(shown_places(&s).concat().len(), 8);
+        // while searching the list is longer
+        assert!(frame(&s, 580.0, true).list.h > f.list.h);
+    }
+}

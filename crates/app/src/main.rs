@@ -6,7 +6,7 @@ mod clock;
 mod dock;
 mod layout;
 mod preview;
-mod search;
+mod start;
 mod status;
 mod tray;
 
@@ -131,7 +131,7 @@ fn start(o: Options) -> Result<ExitCode> {
         watchdog::start(before)?;
     }
     let taskbar = o.hide_taskbar.then(|| HiddenTaskbar::new(before));
-    let dock = Dock::new(&ui, settings, pins, save, o.monitor, taskbar)?;
+    let dock = Dock::new(&ui, settings, pins, &folder, save, o.monitor, taskbar)?;
     if o.tray {
         let pins = std::fs::read_to_string(folder.join("tray.json"));
         let pins = pins.ok().and_then(|t| config::tray::read(&t));
@@ -177,10 +177,15 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
     use dock::{Look, Part};
-    use ui::{Color, Menu, MenuItem, Palette, TextField};
+    use ui::{Color, Menu, MenuItem, Palette};
 
     /// The interface in pictures: to look at it and to compare it without opening any window.
-    fn render(ui: &Ui, folder: &Path, settings: &Settings, pins: &[Pin]) -> Result<()> {
+    fn render(
+        ui: &std::rc::Rc<Ui>,
+        folder: &Path,
+        settings: &Settings,
+        pins: &[Pin],
+    ) -> Result<()> {
         let gfx = ui.gfx();
         let window = |app: &str, flashing: bool, progress: Option<f32>| shell::tasks::TaskWindow {
             app: app.into(),
@@ -248,12 +253,15 @@ mod tests {
             let draw = |p: &ui::Painter| Menu::paint(p, &items, Some(0), w, &colors);
             let menu = gfx.off_screen(w, h, 1.5, back, draw)?;
             menu.save_png(&folder.join(format!("menu-{name}.png")))?;
-            let mut field = TextField::default();
-            field.insert("příliš žluťoučký kůň 😀");
-            let (w, h) = search::SIZE;
-            let draw = |p: &ui::Painter| search::paint(p, &field, &colors);
-            let search = gfx.off_screen(w, h, 1.5, back, draw)?;
-            search.save_png(&folder.join(format!("search-{name}.png")))?;
+            let start = start::Start::new(ui, &config::test_folder())?;
+            for (page, all, query) in [
+                ("pinned", false, ""),
+                ("all", true, ""),
+                ("search", false, "po"),
+            ] {
+                let picture = start.picture(settings, all, query, &colors, back)?;
+                picture.save_png(&folder.join(format!("start-{page}-{name}.png")))?;
+            }
         }
         Ok(())
     }

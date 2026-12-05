@@ -58,6 +58,10 @@ impl Menu {
         Ok(menu)
     }
 
+    pub fn hide(&self) {
+        self.window.hide();
+    }
+
     pub fn shown(&self) -> bool {
         self.window.visible()
     }

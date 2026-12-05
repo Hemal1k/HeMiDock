@@ -4,7 +4,7 @@ use crate::apps::{self, Entry, Kind, Known};
 use crate::clock;
 use crate::layout::{Content, Places, Sizes, places};
 use crate::preview::{self, Preview};
-use crate::search::Search;
+use crate::start::Start;
 use crate::status::{self, Language, Signs};
 use crate::tray::{Clicks, Items, Overflow, cursor};
 use config::{Pin, Settings};
@@ -308,7 +308,7 @@ pub struct Dock {
     taskbar: RefCell<Option<Rc<HiddenTaskbar>>>,
     window: Rc<Window>,
     menu: Rc<Menu>,
-    search: Rc<Search>,
+    start: Rc<Start>,
     tasks: Tasks,
     known: Known,
     pins: RefCell<Vec<Pin>>,
@@ -352,6 +352,7 @@ impl Dock {
         ui: &Rc<Ui>,
         settings: Settings,
         pins: Vec<Pin>,
+        folder: &Path,
         save: Option<PathBuf>,
         monitor: Option<POINT>,
         taskbar: Option<HiddenTaskbar>,
@@ -376,7 +377,7 @@ impl Dock {
             taskbar: RefCell::new(taskbar.map(Rc::new)),
             window,
             menu: Menu::new(ui)?,
-            search: Search::new(ui)?,
+            start: Start::new(ui, folder)?,
             look: RefCell::new(Rc::new(Look::new(settings, entries, scale, None))),
             tasks,
             known,
@@ -959,7 +960,11 @@ impl Dock {
             Part::Lang => self
                 .menu
                 .open(self.language_menu(), self.above(r.x + r.w / 2.0)),
-            Part::Start => self.search.toggle(self.above(r.x + r.w / 2.0)),
+            Part::Start => {
+                let look = self.look();
+                self.start
+                    .toggle(self.above(r.x + r.w / 2.0), &look.settings)
+            }
             Part::App(i) => {
                 let look = self.look();
                 match look.entries[i].windows.as_slice() {
@@ -1202,20 +1207,20 @@ impl Dock {
     /// A popup or a menu of the dock is open, or something is dragged.
     fn busy(&self) -> bool {
         self.menu.shown()
-            || self.search.shown()
+            || self.start.shown()
             || self.preview.shown().is_some()
             || self.drag.get().is_some()
     }
 
     fn check_full_screen(&self) -> Result<()> {
         let mut check = self.full_screen.borrow_mut();
-        if self.search.shown() {
+        if self.start.shown() {
             check.forget();
         }
         // SAFETY: a plain call.
         let monitor = unsafe { MonitorFromWindow(self.window.hwnd(), MONITOR_DEFAULTTONEAREST) };
         let (bounds, _) = monitor_bounds(self.monitor);
-        let full = !self.search.shown() && !self.menu.shown() && check.check(monitor, bounds);
+        let full = !self.start.shown() && !self.menu.shown() && check.check(monitor, bounds);
         drop(check);
         if self.away_full.replace(full) == full {
             return Ok(());

@@ -338,6 +338,17 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// What `draw` draws is cut at the edges of `r`.
+    pub fn clip(&self, r: Rect, draw: impl FnOnce(&Painter)) {
+        // SAFETY: COM calls on a live object; every push is followed by its pop.
+        unsafe {
+            self.ctx
+                .PushAxisAlignedClip(&rect(r), D2D1_ANTIALIAS_MODE_ALIASED);
+            draw(self);
+            self.ctx.PopAxisAlignedClip();
+        }
+    }
+
     fn brush(&self, c: Color) -> Option<ID2D1SolidColorBrush> {
         // SAFETY: a COM call on a live object.
         unsafe { self.ctx.CreateSolidColorBrush(&color(c), None) }.ok()

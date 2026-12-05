@@ -1,7 +1,9 @@
 //! The state of the PC for the status icons.
 
 pub mod keyboard;
+pub mod locale;
 mod network;
+pub mod power;
 mod privacy;
 pub mod quiet;
 pub mod sound;
