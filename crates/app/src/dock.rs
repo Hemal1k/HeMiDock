@@ -360,6 +360,7 @@ pub struct Dock {
     tray: RefCell<Option<Rc<TrayParts>>>,
     items: RefCell<Rc<Items>>,
     tip: Rc<Tooltip>,
+    info: Rc<Info>,
     /// Before the window: it goes first.
     bar: AppBar,
     taskbar: RefCell<Option<Rc<HiddenTaskbar>>>,
@@ -457,6 +458,7 @@ impl Dock {
             tray: RefCell::default(),
             items: RefCell::default(),
             tip: Tooltip::new(ui)?,
+            info: Info::new(ui)?,
             bar: AppBar::new(window.hwnd()),
             taskbar: RefCell::new(taskbar.map(Rc::new)),
             window,
@@ -1425,9 +1427,15 @@ impl Dock {
             "zones" => self.change_settings(|s| s.zones_on = !s.zones_on),
             "zonelayout" => {
                 let s = &self.look().settings;
-                let (layout, _name) = logic::zones::next(s.zone_layout, &s.zone_custom);
+                let (layout, name) = logic::zones::next(s.zone_layout, &s.zone_custom);
                 self.change_settings(|s| s.zone_layout = layout)?;
-                // the name of the layout in a small window comes with the settings
+                // an own layout has its own name, not translated
+                let known = logic::zones::NAMES.iter().chain(&["Custom"]);
+                let shown: &str = match known.copied().find(|&n| n == name) {
+                    Some(n) => t(n),
+                    None => &name,
+                };
+                self.info.show(&t1("Zones: {0}", shown))?;
                 shell::zones::preview();
                 Ok(())
             }
