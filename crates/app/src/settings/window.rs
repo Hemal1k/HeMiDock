@@ -171,33 +171,6 @@ impl SettingsWindow {
         cache.as_ref().and_then(|c| c.1.clone())
     }
 
-    /// Windows' dialog for a file, with the pictures and programs a picture can be made of.
-    fn ask_picture(&self) -> Option<String> {
-        use windows::Win32::UI::Controls::Dialogs::{
-            GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OPENFILENAMEW,
-        };
-        let filter: Vec<u16> = format!(
-            "{}\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.ico;*.exe;*.lnk\0\0",
-            t("Pictures")
-        )
-        .encode_utf16()
-        .collect();
-        let mut file = vec![0u16; 1024];
-        let mut dialog = OPENFILENAMEW {
-            lStructSize: size_of::<OPENFILENAMEW>() as u32,
-            hwndOwner: self.window.hwnd(),
-            lpstrFilter: windows::core::PCWSTR(filter.as_ptr()),
-            lpstrFile: windows::core::PWSTR(file.as_mut_ptr()),
-            nMaxFile: file.len() as u32,
-            Flags: OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR,
-            ..Default::default()
-        };
-        // SAFETY: the struct, the filter and the buffer live during the call.
-        let chosen = unsafe { GetOpenFileNameW(&mut dialog) }.as_bool();
-        let end = file.iter().position(|&c| c == 0).unwrap_or(file.len());
-        chosen.then(|| String::from_utf16_lossy(&file[..end]))
-    }
-
     pub fn set_tray_source(&self, source: impl Fn() -> Vec<String> + 'static) {
         *self.tray_source.borrow_mut() = Some(Box::new(source));
     }
@@ -1231,7 +1204,7 @@ impl SettingsWindow {
             }
             Row::Picture => {
                 self.note.take();
-                if let Some(file) = self.ask_picture() {
+                if let Some(file) = crate::own_picture::ask(self.window.hwnd()) {
                     if crate::own_picture::load(&file, 56).is_none() {
                         let note = t("This file cannot be used as a picture.");
                         *self.note.borrow_mut() = Some((i, note.into()));

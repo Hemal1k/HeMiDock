@@ -1377,6 +1377,42 @@ impl Dock {
             let show = move || programs::open("explorer.exe", &select, false);
             items.push(MenuItem::new('\u{E838}', t("Open file location"), show));
         }
+        // own picture of a pinned icon (edit mode of the dock)
+        if let Some(pin) = e
+            .pin
+            .filter(|_| e.kind == Kind::App && look.settings.dock_edit_mode)
+        {
+            let change = self.later(move |d| {
+                let Some(file) = crate::own_picture::ask(d.window.hwnd()) else {
+                    return Ok(());
+                };
+                match crate::own_picture::import_icon(&file, d.save.as_deref()) {
+                    Ok(path) if crate::own_picture::load(&path, 32).is_some() => {
+                        d.change_pins(|pins| {
+                            if let Some(p) = pins.get_mut(pin) {
+                                p.icon_path = Some(path.clone());
+                            }
+                        })
+                    }
+                    Ok(_) => Ok(()),
+                    Err(e) => {
+                        eprintln!("change icon: {e}");
+                        Ok(())
+                    }
+                }
+            });
+            items.push(MenuItem::new('\u{E8B9}', t("Change icon…"), change));
+            if e.own_icon.is_some() {
+                let original = self.later(move |d| {
+                    d.change_pins(|pins| {
+                        if let Some(p) = pins.get_mut(pin) {
+                            p.icon_path = None;
+                        }
+                    })
+                });
+                items.push(MenuItem::new('\u{E7A7}', t("Original icon"), original));
+            }
+        }
         if let Some(pin) = e.pin {
             let text = match e.kind {
                 Kind::App => "Unpin from taskbar",
@@ -1419,6 +1455,30 @@ impl Dock {
             }
         }
         items
+    }
+
+    /// The items of the edit mode in the menu of the dock.
+    fn edit_items(&self) -> Vec<MenuItem> {
+        if !self.look().settings.dock_edit_mode {
+            return vec![];
+        }
+        let add = |line: bool| {
+            self.later(move |d| {
+                let gap = Pin {
+                    spacer: true,
+                    line,
+                    ..Default::default()
+                };
+                d.change_pins(|pins| pins.push(gap.clone()))
+            })
+        };
+        let finish = self.later(|d| d.change_settings(|s| s.dock_edit_mode = false));
+        vec![
+            MenuItem::new('\u{E710}', t("Add space"), add(false)),
+            MenuItem::new('\u{E738}', t("Add separator"), add(true)),
+            MenuItem::new('\u{E73E}', t("Finish editing"), finish),
+            MenuItem::line(),
+        ]
     }
 
     /// Over the Start button, or at the start of the dock without it.
@@ -1644,19 +1704,24 @@ impl Dock {
         }
         let items = match part {
             Some(Part::App(i)) => self.app_menu(i),
-            // a right click on the dock itself: Task Manager, the settings, quit (the taskbar of Windows comes back)
-            _ => vec![
-                MenuItem::new('\u{E9D9}', t("Task Manager"), || {
-                    programs::open("taskmgr.exe", "", false);
-                }),
-                MenuItem::new(
-                    '\u{E713}',
-                    t("Settings"),
-                    self.later(|d| d.open_settings(None)),
-                ),
-                MenuItem::line(),
-                MenuItem::new('\u{E7E8}', t("Quit"), quit),
-            ],
+            // a right click on the dock itself: in edit mode spaces and lines (after the pinned apps, then dragged where
+            // they belong), Task Manager, the settings, quit (the taskbar of Windows comes back)
+            _ => self
+                .edit_items()
+                .into_iter()
+                .chain([
+                    MenuItem::new('\u{E9D9}', t("Task Manager"), || {
+                        programs::open("taskmgr.exe", "", false);
+                    }),
+                    MenuItem::new(
+                        '\u{E713}',
+                        t("Settings"),
+                        self.later(|d| d.open_settings(None)),
+                    ),
+                    MenuItem::line(),
+                    MenuItem::new('\u{E7E8}', t("Quit"), quit),
+                ])
+                .collect(),
         };
         self.menu.open(items, self.above(x))
     }

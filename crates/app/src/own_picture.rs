@@ -2,6 +2,7 @@
 //! as its picture. Images are copied into the settings folder (they stay when the original is moved or deleted),
 //! programs and shortcuts are kept by their path (their icon is used).
 
+use logic::text::t;
 use std::path::{Path, PathBuf};
 use ui::{Color, Painter, Palette, Pixels, Rect};
 
@@ -26,6 +27,33 @@ fn extension(file: &str) -> String {
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default()
+}
+
+/// Windows' dialog for a file, with the pictures and programs a picture can be made of.
+pub fn ask(owner: windows::Win32::Foundation::HWND) -> Option<String> {
+    use windows::Win32::UI::Controls::Dialogs::{
+        GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OPENFILENAMEW,
+    };
+    let filter: Vec<u16> = format!(
+        "{}\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.ico;*.exe;*.lnk\0\0",
+        t("Pictures")
+    )
+    .encode_utf16()
+    .collect();
+    let mut file = vec![0u16; 1024];
+    let mut dialog = OPENFILENAMEW {
+        lStructSize: size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: owner,
+        lpstrFilter: windows::core::PCWSTR(filter.as_ptr()),
+        lpstrFile: windows::core::PWSTR(file.as_mut_ptr()),
+        nMaxFile: file.len() as u32,
+        Flags: OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR,
+        ..Default::default()
+    };
+    // SAFETY: the struct, the filter and the buffer live during the call.
+    let chosen = unsafe { GetOpenFileNameW(&mut dialog) }.as_bool();
+    let end = file.iter().position(|&c| c == 0).unwrap_or(file.len());
+    chosen.then(|| String::from_utf16_lossy(&file[..end]))
 }
 
 /// An image file, or the icon of a program, shortcut or .ico; None when it cannot be read.
@@ -58,6 +86,24 @@ pub fn import_start(file: &str, folder: Option<&Path>) -> std::io::Result<String
         }
     }
     let target: PathBuf = folder.join(format!("start-button.{ext}"));
+    std::fs::copy(file, &target)?;
+    Ok(target.to_string_lossy().to_string())
+}
+
+/// The picture of a dock icon: a copy with its own name in the folder Icons of the settings; a program or shortcut stays
+/// where it is.
+pub fn import_icon(file: &str, folder: Option<&Path>) -> std::io::Result<String> {
+    let ext = extension(file);
+    let Some(folder) = folder.filter(|_| !ICON_FILES.contains(&ext.as_str()) || ext == "ico")
+    else {
+        return Ok(file.to_string());
+    };
+    let dir = folder.join("Icons");
+    std::fs::create_dir_all(&dir)?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let target = dir.join(format!("{stamp:x}.{ext}"));
     std::fs::copy(file, &target)?;
     Ok(target.to_string_lossy().to_string())
 }
