@@ -14,6 +14,7 @@ pub mod quiet;
 pub mod radios;
 pub mod sound;
 pub mod web;
+pub mod wifi;
 
 pub use network::Network;
 

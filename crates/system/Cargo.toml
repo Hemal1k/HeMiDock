@@ -36,6 +36,8 @@ features = [
     "Win32_UI_Accessibility",
     "Win32_UI_Shell_PropertiesSystem",
     "Networking_Connectivity",
+    "Devices_WiFi",
+    "Security_Credentials",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Media_Audio",

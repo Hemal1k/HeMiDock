@@ -19,6 +19,8 @@ pub struct TextField {
     anchor: usize,
     /// The bigger text of the quick search.
     big: bool,
+    /// A key: shown as dots, never copied.
+    secret: bool,
 }
 
 impl TextField {
@@ -29,6 +31,23 @@ impl TextField {
         TextField {
             big: true,
             ..TextField::default()
+        }
+    }
+
+    /// For a key: shown as dots, never copied.
+    pub fn secret() -> TextField {
+        TextField {
+            secret: true,
+            ..TextField::default()
+        }
+    }
+
+    /// What is drawn: the text, or a dot for each of its characters.
+    fn shown(&self) -> std::borrow::Cow<'_, str> {
+        if self.secret {
+            "\u{2022}".repeat(self.text.chars().count()).into()
+        } else {
+            self.text.as_str().into()
         }
     }
 
@@ -43,6 +62,7 @@ impl TextField {
     pub fn clear(&mut self) {
         *self = TextField {
             big: self.big,
+            secret: self.secret,
             ..TextField::default()
         };
     }
@@ -110,7 +130,7 @@ impl TextField {
             VK_A if m.ctrl => (self.anchor, self.caret) = (0, self.text.len()),
             VK_C | VK_X if m.ctrl => {
                 // not cut when the clipboard did not take it
-                if !r.is_empty() && copy(hwnd, &self.text[r]) && key == VK_X {
+                if !r.is_empty() && !self.secret && copy(hwnd, &self.text[r]) && key == VK_X {
                     self.insert("");
                 }
             }
@@ -126,7 +146,7 @@ impl TextField {
 
     /// The caret goes where the mouse is (`x` from the start of the text).
     pub fn click(&mut self, gfx: &Gfx, x: f32, select: bool) {
-        let Ok(l) = gfx.layout(&self.text, self.style(), 10_000.0, 20.0) else {
+        let Ok(l) = gfx.layout(&self.shown(), self.style(), 10_000.0, 20.0) else {
             return;
         };
         let mut m = DWRITE_HIT_TEST_METRICS::default();
@@ -145,16 +165,21 @@ impl TextField {
             if n >= unit {
                 return i;
             }
-            n += c.len_utf16();
+            // a dot is one unit
+            n += if self.secret { 1 } else { c.len_utf16() };
         }
         self.text.len()
     }
 
     fn x_of(&self, gfx: &Gfx, at: usize) -> f32 {
-        let unit = self.text[..at].encode_utf16().count() as u32;
+        let unit = if self.secret {
+            self.text[..at].chars().count() as u32
+        } else {
+            self.text[..at].encode_utf16().count() as u32
+        };
         let mut m = DWRITE_HIT_TEST_METRICS::default();
         let (mut x, mut y) = (0.0, 0.0);
-        if let Ok(l) = gfx.layout(&self.text, self.style(), 10_000.0, 20.0) {
+        if let Ok(l) = gfx.layout(&self.shown(), self.style(), 10_000.0, 20.0) {
             // SAFETY: a COM call into local values.
             let _ = unsafe { l.HitTestTextPosition(unit, false, &mut x, &mut y, &mut m) };
         }
@@ -177,7 +202,7 @@ impl TextField {
             let back = Rect::new(r.x + a, r.y + (r.h - h) / 2.0, b - a, h);
             p.fill(back, 2.0, c.accent.with_alpha(110));
         }
-        p.text(&self.text, r, self.style(), c.text);
+        p.text(&self.shown(), r, self.style(), c.text);
     }
 }
 

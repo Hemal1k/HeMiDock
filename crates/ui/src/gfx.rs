@@ -159,6 +159,28 @@ impl Gfx {
         }
     }
 
+    /// Text wrapped into lines of `width`, from the top.
+    fn wrapped(&self, text: &str, style: Style, width: f32) -> Result<IDWriteTextLayout> {
+        let l = self.layout(text, style, width.max(1.0), 10_000.0)?;
+        // SAFETY: COM calls on a live object.
+        unsafe {
+            l.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
+            l.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
+        }
+        Ok(l)
+    }
+
+    /// The height of text wrapped into lines of `width`.
+    pub fn wrapped_height(&self, text: &str, style: Style, width: f32) -> f32 {
+        let Ok(l) = self.wrapped(text, style, width) else {
+            return 0.0;
+        };
+        let mut m = DWRITE_TEXT_METRICS::default();
+        // SAFETY: a COM call into a local struct.
+        let _ = unsafe { l.GetMetrics(&mut m) };
+        m.height.ceil()
+    }
+
     /// The width of a line of text.
     pub fn measure(&self, text: &str, style: Style) -> f32 {
         let start = Style {
@@ -441,6 +463,20 @@ impl<'a> Painter<'a> {
             if let Ok(sign) = self.gfx.write.CreateEllipsisTrimmingSign(&l) {
                 let _ = l.SetTrimming(&trim, &sign);
             }
+            self.ctx
+                .DrawTextLayout(Vector2 { X: r.x, Y: r.y }, &l, &b, options);
+        }
+    }
+
+    /// Text in lines as wide as `r`, from its top.
+    pub fn text_wrapped(&self, text: &str, r: Rect, style: Style, c: Color) {
+        let Ok(l) = self.gfx.wrapped(text, style, r.w) else {
+            return;
+        };
+        let Some(b) = self.brush(c) else { return };
+        let options = D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT;
+        // SAFETY: a COM call on live objects.
+        unsafe {
             self.ctx
                 .DrawTextLayout(Vector2 { X: r.x, Y: r.y }, &l, &b, options);
         }

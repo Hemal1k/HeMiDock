@@ -1,6 +1,8 @@
 //! The control center: the quick buttons in the order and choice of the settings, the sound with the microphone and the
 //! battery, the apps using the microphone, camera or location on top, and the settings of Windows at the bottom.
 
+mod wifi;
+
 use config::Settings;
 use logic::text::t;
 use shell::programs;
@@ -339,6 +341,7 @@ enum Spot {
     AppMute(usize),
     AppVolume(usize),
     MicVolume,
+    Wifi(wifi::Spot),
     Microphone,
     SoundSettings,
     BatterySettings,
@@ -717,6 +720,7 @@ pub struct Control {
     power_came: Arc<Mutex<Option<Option<PowerMode>>>>,
     /// The page shown instead of the main one.
     page: RefCell<Option<SoundPage>>,
+    wifi: RefCell<Option<wifi::Page>>,
     devices_came: Arc<Mutex<Option<SoundPage>>>,
     awake: Cell<bool>,
     /// The last place of the mouse.
@@ -740,6 +744,7 @@ impl Control {
             media_came: Arc::default(),
             power_came: Arc::default(),
             page: RefCell::default(),
+            wifi: RefCell::default(),
             devices_came: Arc::default(),
             awake: Cell::default(),
             mouse: Cell::default(),
@@ -866,6 +871,7 @@ impl Control {
         self.hot.set(None);
         self.dragged.set(None);
         *self.page.borrow_mut() = None;
+        *self.wifi.borrow_mut() = None;
         self.read();
         self.read_light();
         self.read_media();
@@ -891,6 +897,14 @@ impl Control {
         }
         let before = self.height();
         self.read();
+        // the radio switched elsewhere (a key of the keyboard, Settings)
+        let radio = self.state.borrow().status.wifi_radio;
+        if let Some(page) = self.wifi.borrow_mut().as_mut()
+            && page.radio != radio
+            && radio.is_some()
+        {
+            page.switched(radio == Some(true));
+        }
         // not while a slider moves: each step of it is a change
         if self.page.borrow().is_some() && self.dragged.get().is_none() {
             self.read_devices();
@@ -933,6 +947,9 @@ impl Control {
     }
 
     fn height(&self) -> f32 {
+        if let Some(page) = &*self.wifi.borrow() {
+            return page.height(self.window.ui().gfx());
+        }
         match &*self.page.borrow() {
             Some(page) => page_frame(page).height,
             None => self.frame().height,
@@ -967,6 +984,31 @@ impl Control {
                 true
             }
             _ => false,
+        }
+    }
+
+    fn show_wifi(&self, on: bool) {
+        let radio = self.state.borrow().status.wifi_radio;
+        *self.wifi.borrow_mut() = on.then(|| wifi::Page::new(self.window.waker(), radio));
+        self.hot.set(None);
+        if let Err(err) = self.place() {
+            eprintln!("control center: {err}");
+        }
+    }
+
+    fn wifi_click(&self, spot: wifi::Spot) {
+        match spot {
+            wifi::Spot::Back => return self.show_wifi(false),
+            wifi::Spot::Footer => return self.open("ms-settings:network-wifi"),
+            wifi::Spot::Status => return self.open("ms-settings:privacy-location"),
+            _ => {}
+        }
+        let mut page = self.wifi.borrow_mut();
+        let Some(page) = page.as_mut() else { return };
+        if page.click(spot) {
+            let on = page.radio != Some(true);
+            self.watch.set_radio(Radio::Wifi, on);
+            page.switched(on);
         }
     }
 
@@ -1181,6 +1223,13 @@ impl Control {
         };
         let ui = self.window.ui();
         let c = ui.palette();
+        if let Some(page) = &*self.wifi.borrow() {
+            let hot = match self.hot.get() {
+                Some(Spot::Wifi(s)) => Some(s),
+                _ => None,
+            };
+            return back.draw(ui, |p| page.paint(p, &c, hot));
+        }
         if let Some(page) = self.page.borrow().clone() {
             return back.draw(ui, |p| self.paint_page(p, &page, &c));
         }
@@ -1220,6 +1269,17 @@ impl Control {
         let f = self.frame();
         let gfx = self.window.ui().gfx();
         gfx.off_screen(WIDTH, f.height, 1.5, back, |p| self.paint(p, &f, c))
+    }
+
+    /// A picture of the page of the Wi-Fi with sample networks, one unfolded with a wrong key.
+    #[cfg(test)]
+    pub fn wifi_picture(&self, c: &Palette, back: Color) -> Result<Pixels> {
+        let mut page = wifi::Page::sample(self.window.waker());
+        page.type_key("heslo123");
+        let gfx = self.window.ui().gfx();
+        let h = page.height(gfx);
+        let hot = Some(wifi::Spot::Row(1));
+        gfx.off_screen(WIDTH, h, 1.5, back, |p| page.paint(p, c, hot))
     }
 
     /// A picture of the page of the sound with sample devices.
@@ -1515,6 +1575,9 @@ impl Control {
     }
 
     fn under(&self, x: f32, y: f32) -> Option<Spot> {
+        if let Some(page) = &*self.wifi.borrow() {
+            return page.under(self.window.ui().gfx(), x, y).map(Spot::Wifi);
+        }
         if let Some(page) = &*self.page.borrow() {
             return self.under_page(page, x, y);
         }
@@ -1592,6 +1655,8 @@ impl Control {
                     "ms-settings:privacy-microphone"
                 });
             }
+            Spot::Arrow("net") if now.wifi_radio.is_some() => self.show_wifi(true),
+            Spot::Wifi(spot) => self.wifi_click(spot),
             Spot::Arrow(id) => {
                 let s = self.settings.borrow().clone();
                 if let Some(page) = tile(id, &st, &s).and_then(|t| t.arrow) {
@@ -1762,8 +1827,31 @@ fn paint_slider(p: &Painter, r: Rect, level: f32, c: &Palette) {
 impl Handler for Control {
     fn event(&self, e: Event) {
         match e {
+            Event::Key(VK_ESCAPE, _) if self.wifi.borrow().is_some() => {
+                return self.show_wifi(false);
+            }
             Event::Key(VK_ESCAPE, _) if self.page.borrow().is_some() => {
                 return self.show_page(None);
+            }
+            Event::Key(k, m) if self.wifi.borrow().is_some() => {
+                let hwnd = self.window.hwnd();
+                let typed = self
+                    .wifi
+                    .borrow_mut()
+                    .as_mut()
+                    .is_some_and(|p| p.key(hwnd, k, m));
+                if !typed {
+                    return;
+                }
+            }
+            Event::Char(ch) => {
+                let typed = self.wifi.borrow_mut().as_mut().is_some_and(|p| p.char(ch));
+                if !typed {
+                    return;
+                }
+                // the page may grow (connecting): placed again below
+                let _ = self.place();
+                return;
             }
             Event::Key(VK_ESCAPE, _) | Event::Close => return self.close(),
             Event::Active(false) => return self.close(),
@@ -1804,6 +1892,17 @@ impl Handler for Control {
                     self.click(spot);
                 }
             }
+            Event::Wheel(w) if self.wifi.borrow().is_some() => {
+                let gfx = self.window.ui().gfx();
+                let moved = self
+                    .wifi
+                    .borrow_mut()
+                    .as_mut()
+                    .is_some_and(|p| p.wheel(gfx, w));
+                if !moved {
+                    return;
+                }
+            }
             Event::Wheel(w) => {
                 let (x, y) = self.mouse.get();
                 let main = self.page.borrow().is_none();
@@ -1818,7 +1917,12 @@ impl Handler for Control {
                 let media = self.take_media();
                 let power = self.take_power();
                 let devices = self.take_devices();
-                if (light || media || power || devices) && self.window.visible() {
+                let wifi = self
+                    .wifi
+                    .borrow_mut()
+                    .as_mut()
+                    .is_some_and(wifi::Page::take);
+                if (light || media || power || devices || wifi) && self.window.visible() {
                     let _ = self.place();
                 }
                 return;
