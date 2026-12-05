@@ -33,6 +33,11 @@ const MEDIA_SUB: Style = Style::new(Font::Text, 12.5, Align::Start);
 /// The brightness is set after the slider settles: the monitor is slow.
 const LIGHT_TIMER: usize = 1;
 const FOOTER: f32 = 32.0;
+/// The head of a page: the arrow back and the title.
+const PAGE_HEAD: f32 = 36.0;
+const PAGE_ROW: f32 = 40.0;
+const PAGE_TITLE: Style = Style::new(Font::Semibold, 16.0, Align::Start);
+const ROW_ON: Style = Style::new(Font::Semibold, 12.5, Align::Start);
 
 const TITLE: Style = Style::new(Font::Semibold, 14.0, Align::Start);
 const TILE_NAME: Style = Style::new(Font::Semibold, 12.5, Align::Start);
@@ -328,6 +333,9 @@ enum Spot {
     Media(system::media::Command),
     Power(PowerMode),
     Device,
+    /// On a page: back to the main page, a device (outputs first, then inputs).
+    Back,
+    Choose(usize),
     Microphone,
     SoundSettings,
     BatterySettings,
@@ -345,6 +353,70 @@ struct Frame {
     power: Option<Rect>,
     battery: Option<Rect>,
     settings: Rect,
+}
+
+/// The page of the sound: the devices to choose for the output and the input.
+#[derive(Clone, Debug, Default)]
+struct SoundPage {
+    outputs: Vec<system::sound::Device>,
+    inputs: Vec<system::sound::Device>,
+}
+
+impl SoundPage {
+    fn device(&self, n: usize) -> Option<&system::sound::Device> {
+        self.outputs.iter().chain(&self.inputs).nth(n)
+    }
+}
+
+/// Where everything of a page is.
+struct PageFrame {
+    height: f32,
+    back: Rect,
+    /// The titles and the cards under them.
+    cards: Vec<(&'static str, Rect)>,
+    rows: Vec<Rect>,
+    footer: Rect,
+}
+
+fn page_frame(page: &SoundPage) -> PageFrame {
+    let inner_w = WIDTH - 2.0 * PAD;
+    let back = Rect::new(PAD, PAD, 32.0, 32.0);
+    let mut y = PAD + PAGE_HEAD + 8.0;
+    let (mut cards, mut rows) = (vec![], vec![]);
+    for (title, list) in [("Output", &page.outputs), ("Input", &page.inputs)] {
+        if list.is_empty() {
+            continue;
+        }
+        y += 24.0;
+        let card = Rect::new(PAD, y, inner_w, list.len() as f32 * PAGE_ROW + 8.0);
+        for n in 0..list.len() {
+            rows.push(Rect::new(
+                card.x + 4.0,
+                card.y + 4.0 + n as f32 * PAGE_ROW,
+                card.w - 8.0,
+                PAGE_ROW,
+            ));
+        }
+        cards.push((title, card));
+        y += card.h + GAP;
+    }
+    let footer = Rect::new(PAD + inner_w - 200.0, y, 200.0, FOOTER);
+    PageFrame {
+        height: y + FOOTER + PAD,
+        back,
+        cards,
+        rows,
+        footer,
+    }
+}
+
+/// The ink of the accent on a card: darker on the light theme, to be read.
+fn accent_ink(c: &Palette) -> Color {
+    if !c.light {
+        return c.accent;
+    }
+    let darker = |shift: u32| (((c.accent.0 >> shift) & 0xFF) * 3 / 4) << shift;
+    Color(0xFF00_0000 | darker(16) | darker(8) | darker(0))
 }
 
 /// The parts of the sound card.
@@ -536,6 +608,9 @@ pub struct Control {
     light_wish: Cell<Option<u8>>,
     media_came: Arc<Mutex<Option<Option<system::media::Media>>>>,
     power_came: Arc<Mutex<Option<Option<PowerMode>>>>,
+    /// The page shown instead of the main one.
+    page: RefCell<Option<SoundPage>>,
+    devices_came: Arc<Mutex<Option<SoundPage>>>,
     awake: Cell<bool>,
     /// The last place of the mouse.
     mouse: Cell<(f32, f32)>,
@@ -557,6 +632,8 @@ impl Control {
             light_wish: Cell::default(),
             media_came: Arc::default(),
             power_came: Arc::default(),
+            page: RefCell::default(),
+            devices_came: Arc::default(),
             awake: Cell::default(),
             mouse: Cell::default(),
         });
@@ -681,6 +758,7 @@ impl Control {
         self.at.set(at);
         self.hot.set(None);
         self.dragged.set(None);
+        *self.page.borrow_mut() = None;
         self.read();
         self.read_light();
         self.read_media();
@@ -704,9 +782,12 @@ impl Control {
         if !self.window.visible() {
             return Ok(());
         }
-        let before = self.frame().height;
+        let before = self.height();
         self.read();
-        if self.frame().height == before {
+        if self.page.borrow().is_some() {
+            self.read_devices();
+        }
+        if self.height() == before {
             self.redraw()
         } else {
             self.place()
@@ -717,10 +798,10 @@ impl Control {
     fn place(&self) -> Result<()> {
         let at = self.at.get();
         let (work, scale) = monitor_work_area(Some(at));
-        let f = self.frame();
+        let height = self.height();
         let (w, h) = (
             (WIDTH * scale).round() as i32,
-            (f.height * scale).round() as i32,
+            (height * scale).round() as i32,
         );
         let gap = (10.0 * scale) as i32;
         let left = (at.x - w / 2).clamp(work.left + gap, (work.right - w - gap).max(work.left));
@@ -733,7 +814,7 @@ impl Control {
         });
         let ui = self.window.ui();
         self.window.clear()?;
-        let back = Layer::new(ui, WIDTH, f.height, self.window.scale())?;
+        let back = Layer::new(ui, WIDTH, height, self.window.scale())?;
         self.window.add(&back.visual()?)?;
         *self.back.borrow_mut() = Some(back);
         self.redraw()
@@ -743,13 +824,124 @@ impl Control {
         frame(&self.settings.borrow(), &self.state.borrow())
     }
 
+    fn height(&self) -> f32 {
+        match &*self.page.borrow() {
+            Some(page) => page_frame(page).height,
+            None => self.frame().height,
+        }
+    }
+
+    /// The devices for the page of the sound.
+    fn read_devices(&self) {
+        let (into, waker) = (self.devices_came.clone(), self.window.waker());
+        std::thread::spawn(move || {
+            let (outputs, inputs) = system::sound::all_devices();
+            *into.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some(SoundPage { outputs, inputs });
+            waker.wake();
+        });
+    }
+
+    fn take_devices(&self) -> bool {
+        let came = self
+            .devices_came
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let mut page = self.page.borrow_mut();
+        match (came, page.as_mut()) {
+            (Some(came), Some(page)) => {
+                *page = came;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn show_page(&self, page: Option<SoundPage>) {
+        let going = page.is_some();
+        *self.page.borrow_mut() = page;
+        self.hot.set(None);
+        if going {
+            self.read_devices();
+        }
+        if let Err(err) = self.place() {
+            eprintln!("control center: {err}");
+        }
+    }
+
+    fn paint_page(&self, p: &Painter, page: &SoundPage, c: &Palette) {
+        let f = page_frame(page);
+        let hot = self.hot.get();
+        let lit = |spot: Spot, r: Rect| {
+            if hot == Some(spot) {
+                p.fill(r, 4.0, c.hover);
+            }
+        };
+        lit(Spot::Back, f.back);
+        p.glyph('\u{E72B}', f.back, 14.0, c.text);
+        let title = Rect::new(f.back.x + f.back.w + 8.0, PAD, 200.0, 32.0);
+        p.text(t("Sound"), title, PAGE_TITLE, c.text);
+        for (name, card) in &f.cards {
+            let head = Rect::new(card.x + 4.0, card.y - 24.0, card.w, 20.0);
+            p.text(t(name), head, TILE_NAME, c.text);
+            p.fill(*card, 8.0, card_fill(c));
+            p.outline(*card, 8.0, card_stroke(c));
+        }
+        let inputs_from = page.outputs.len();
+        for (n, row) in f.rows.iter().enumerate() {
+            let Some(device) = page.device(n) else {
+                continue;
+            };
+            lit(Spot::Choose(n), *row);
+            let ink = if device.default {
+                accent_ink(c)
+            } else {
+                c.text
+            };
+            let glyph = if n < inputs_from {
+                '\u{E7F5}'
+            } else {
+                '\u{E720}'
+            };
+            p.glyph(glyph, Rect::new(row.x + 8.0, row.y, 26.0, row.h), 15.0, ink);
+            let style = if device.default { ROW_ON } else { ROW };
+            let text = Rect::new(row.x + 44.0, row.y, row.w - 44.0 - 30.0, row.h);
+            p.text(&device.name, text, style, c.text);
+            if device.default {
+                let check = Rect::new(row.x + row.w - 28.0, row.y, 20.0, row.h);
+                p.glyph('\u{E73E}', check, 12.0, accent_ink(c));
+            }
+        }
+        lit(Spot::SoundSettings, f.footer);
+        let link = Rect::new(f.footer.x, f.footer.y, f.footer.w - 30.0, f.footer.h);
+        p.text(t("More sound settings"), link, LINK, c.text2);
+        let gear = Rect::new(f.footer.x + f.footer.w - 26.0, f.footer.y, 20.0, f.footer.h);
+        p.glyph('\u{E9E9}', gear, 14.0, c.text2);
+    }
+
+    fn under_page(&self, page: &SoundPage, x: f32, y: f32) -> Option<Spot> {
+        let f = page_frame(page);
+        if f.back.contains(x, y) {
+            return Some(Spot::Back);
+        }
+        if let Some(n) = f.rows.iter().position(|r| r.contains(x, y)) {
+            return Some(Spot::Choose(n));
+        }
+        f.footer.contains(x, y).then_some(Spot::SoundSettings)
+    }
+
     fn redraw(&self) -> Result<()> {
         let back = self.back.borrow();
         let Some(back) = back.as_ref() else {
             return Ok(());
         };
         let ui = self.window.ui();
-        let (c, f) = (ui.palette(), self.frame());
+        let c = ui.palette();
+        if let Some(page) = self.page.borrow().clone() {
+            return back.draw(ui, |p| self.paint_page(p, &page, &c));
+        }
+        let f = self.frame();
         back.draw(ui, |p| self.paint(p, &f, &c))
     }
 
@@ -785,6 +977,28 @@ impl Control {
         let f = self.frame();
         let gfx = self.window.ui().gfx();
         gfx.off_screen(WIDTH, f.height, 1.5, back, |p| self.paint(p, &f, c))
+    }
+
+    /// A picture of the page of the sound with sample devices.
+    #[cfg(test)]
+    pub fn page_picture(&self, c: &Palette, back: Color) -> Result<Pixels> {
+        use system::sound::Device;
+        let device = |name: &str, default: bool| Device {
+            id: name.into(),
+            name: name.into(),
+            default,
+        };
+        let page = SoundPage {
+            outputs: vec![
+                device("Reproduktory (Realtek(R) Audio)", true),
+                device("Sluchátka (WH-1000XM4)", false),
+            ],
+            inputs: vec![device("Mikrofon (Realtek(R) Audio)", true)],
+        };
+        self.hot.set(Some(Spot::Choose(1)));
+        let h = page_frame(&page).height;
+        let gfx = self.window.ui().gfx();
+        gfx.off_screen(WIDTH, h, 1.5, back, |p| self.paint_page(p, &page, c))
     }
 
     fn paint(&self, p: &Painter, f: &Frame, c: &Palette) {
@@ -1042,6 +1256,9 @@ impl Control {
     }
 
     fn under(&self, x: f32, y: f32) -> Option<Spot> {
+        if let Some(page) = &*self.page.borrow() {
+            return self.under_page(page, x, y);
+        }
         let f = self.frame();
         let inside = |r: &Rect| r.contains(x, y);
         if f.privacy.as_ref().is_some_and(inside) {
@@ -1123,7 +1340,32 @@ impl Control {
                 }
             }
             Spot::Tile(id) => self.tile_click(id, &st),
-            Spot::SoundMore | Spot::Device | Spot::SoundSettings => self.open("ms-settings:sound"),
+            Spot::SoundMore | Spot::Device => self.show_page(Some(SoundPage::default())),
+            Spot::SoundSettings => self.open("ms-settings:sound"),
+            Spot::Back => self.show_page(None),
+            Spot::Choose(n) => {
+                let page = self.page.borrow().clone();
+                let Some(device) = page.as_ref().and_then(|p| p.device(n)) else {
+                    return;
+                };
+                if device.default {
+                    return;
+                }
+                let (id, into, waker) = (
+                    device.id.clone(),
+                    self.devices_came.clone(),
+                    self.window.waker(),
+                );
+                std::thread::spawn(move || {
+                    if let Err(err) = system::sound::set_default(&id) {
+                        eprintln!("sound device: {err}");
+                    }
+                    let (outputs, inputs) = system::sound::all_devices();
+                    *into.lock().unwrap_or_else(PoisonError::into_inner) =
+                        Some(SoundPage { outputs, inputs });
+                    waker.wake();
+                });
+            }
             Spot::Mute => self.watch.toggle_mute(),
             Spot::Microphone => self.watch.toggle_microphone(),
             Spot::BatterySettings => self.open("ms-settings:powersleep"),
@@ -1239,6 +1481,9 @@ fn paint_slider(p: &Painter, r: Rect, level: f32, c: &Palette) {
 impl Handler for Control {
     fn event(&self, e: Event) {
         match e {
+            Event::Key(VK_ESCAPE, _) if self.page.borrow().is_some() => {
+                return self.show_page(None);
+            }
             Event::Key(VK_ESCAPE, _) | Event::Close => return self.close(),
             Event::Active(false) => return self.close(),
             Event::Move(x, y) => {
@@ -1274,7 +1519,8 @@ impl Handler for Control {
             }
             Event::Wheel(w) => {
                 let (x, y) = self.mouse.get();
-                if self.frame().sound.is_some_and(|r| r.contains(x, y)) {
+                let main = self.page.borrow().is_none();
+                if main && self.frame().sound.is_some_and(|r| r.contains(x, y)) {
                     self.watch.change_volume(w.signum() * 0.02);
                 }
                 return;
@@ -1284,7 +1530,8 @@ impl Handler for Control {
                 let light = self.take_light();
                 let media = self.take_media();
                 let power = self.take_power();
-                if (light || media || power) && self.window.visible() {
+                let devices = self.take_devices();
+                if (light || media || power || devices) && self.window.visible() {
                     let _ = self.place();
                 }
                 return;

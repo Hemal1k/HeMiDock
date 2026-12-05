@@ -66,6 +66,146 @@ fn friendly_name(device: &IMMDevice) -> Option<String> {
     }
 }
 
+/// A device to choose for the sound.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+    /// The default device of Windows now.
+    pub default: bool,
+}
+
+/// The active devices of the output or the input. COM must be ready on the thread.
+pub fn devices(kind: Kind) -> Vec<Device> {
+    let flow = match kind {
+        Kind::Output => eRender,
+        Kind::Input => eCapture,
+    };
+    let default = device(kind).ok().and_then(|d| id(&d).ok());
+    let mut list = vec![];
+    // SAFETY: COM calls on live objects.
+    unsafe {
+        let Ok(all) =
+            CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
+        else {
+            return list;
+        };
+        let Ok(found) = all.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE) else {
+            return list;
+        };
+        for i in 0..found.GetCount().unwrap_or(0) {
+            let Ok(d) = found.Item(i) else { continue };
+            let Ok(device_id) = id(&d) else { continue };
+            list.push(Device {
+                name: friendly_name(&d).unwrap_or_else(|| device_id.clone()),
+                default: default.as_deref() == Some(device_id.as_str()),
+                id: device_id,
+            });
+        }
+    }
+    list
+}
+
+/// The devices of the output and of the input, on a thread of its own (it gets COM ready).
+pub fn all_devices() -> (Vec<Device>, Vec<Device>) {
+    // SAFETY: the apartment of this thread.
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    (devices(Kind::Output), devices(Kind::Input))
+}
+
+/// The interface Windows itself uses to choose the default device; it does not document it.
+mod policy {
+    #![allow(non_snake_case)]
+    use windows::Win32::Media::Audio::ERole;
+
+    #[windows_core::interface("f8679f50-850a-41cf-9c72-430f290290c8")]
+    pub unsafe trait IPolicyConfig: windows_core::IUnknown {
+        fn GetMixFormat(
+            &self,
+            id: windows_core::PCWSTR,
+            format: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT;
+        fn GetDeviceFormat(
+            &self,
+            id: windows_core::PCWSTR,
+            default: i32,
+            format: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT;
+        fn ResetDeviceFormat(&self, id: windows_core::PCWSTR) -> windows_core::HRESULT;
+        fn SetDeviceFormat(
+            &self,
+            id: windows_core::PCWSTR,
+            a: *mut core::ffi::c_void,
+            b: *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT;
+        fn GetProcessingPeriod(
+            &self,
+            id: windows_core::PCWSTR,
+            default: i32,
+            a: *mut i64,
+            b: *mut i64,
+        ) -> windows_core::HRESULT;
+        fn SetProcessingPeriod(
+            &self,
+            id: windows_core::PCWSTR,
+            a: *mut i64,
+        ) -> windows_core::HRESULT;
+        fn GetShareMode(
+            &self,
+            id: windows_core::PCWSTR,
+            mode: *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT;
+        fn SetShareMode(
+            &self,
+            id: windows_core::PCWSTR,
+            mode: *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT;
+        fn GetPropertyValue(
+            &self,
+            id: windows_core::PCWSTR,
+            key: *const core::ffi::c_void,
+            value: *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT;
+        fn SetPropertyValue(
+            &self,
+            id: windows_core::PCWSTR,
+            key: *const core::ffi::c_void,
+            value: *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT;
+        pub fn SetDefaultEndpoint(
+            &self,
+            id: windows_core::PCWSTR,
+            role: ERole,
+        ) -> windows_core::HRESULT;
+        fn SetEndpointVisibility(
+            &self,
+            id: windows_core::PCWSTR,
+            visible: i32,
+        ) -> windows_core::HRESULT;
+    }
+}
+use policy::IPolicyConfig;
+
+const POLICY_CONFIG: windows_core::GUID =
+    windows_core::GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
+
+/// The device becomes the default one for everything, as the quick settings of Windows do it.
+pub fn set_default(device: &str) -> Result<()> {
+    let id = windows_core::HSTRING::from(device);
+    // SAFETY: the apartment of this thread.
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    // SAFETY: COM calls on a live object with a text that lives during them.
+    unsafe {
+        let policy: IPolicyConfig = CoCreateInstance(&POLICY_CONFIG, None, CLSCTX_ALL)?;
+        for role in [eConsole, eMultimedia, eCommunications] {
+            policy
+                .SetDefaultEndpoint(windows_core::PCWSTR(id.as_ptr()), role)
+                .ok()?;
+        }
+    }
+    Ok(())
+}
+
 /// The open device, until another one is the default.
 struct Open {
     id: String,
