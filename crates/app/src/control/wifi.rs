@@ -95,6 +95,8 @@ pub(super) struct Page {
     message: Option<String>,
     busy: bool,
     scroll: f32,
+    /// When the radio was switched here.
+    switched_at: Option<Instant>,
 }
 
 fn push(into: &Arc<Mutex<Vec<Came>>>, waker: Waker, came: Came) {
@@ -627,6 +629,20 @@ impl Page {
         self.scan_again = true;
     }
 
+    pub fn switched_here(&mut self) {
+        self.switched_at = Some(Instant::now());
+    }
+
+    /// The radio as Windows tells it; for a moment after a switch here Windows still tells the old state.
+    pub fn follow(&mut self, radio: Option<bool>) {
+        let waiting = self
+            .switched_at
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(4));
+        if radio.is_some() && radio != self.radio && !waiting {
+            self.switched(radio == Some(true));
+        }
+    }
+
     /// Typing goes into the key of the network unfolded.
     pub fn typing(&self) -> bool {
         self.key_shown
@@ -696,6 +712,7 @@ impl Page {
             message: None,
             busy: false,
             scroll: 0.0,
+            switched_at: None,
         }
     }
 

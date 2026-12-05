@@ -899,11 +899,8 @@ impl Control {
         self.read();
         // the radio switched elsewhere (a key of the keyboard, Settings)
         let radio = self.state.borrow().status.wifi_radio;
-        if let Some(page) = self.wifi.borrow_mut().as_mut()
-            && page.radio != radio
-            && radio.is_some()
-        {
-            page.switched(radio == Some(true));
+        if let Some(page) = self.wifi.borrow_mut().as_mut() {
+            page.follow(radio);
         }
         // not while a slider moves: each step of it is a change
         if self.page.borrow().is_some() && self.dragged.get().is_none() {
@@ -1009,6 +1006,7 @@ impl Control {
             let on = page.radio != Some(true);
             self.watch.set_radio(Radio::Wifi, on);
             page.switched(on);
+            page.switched_here();
         }
     }
 
