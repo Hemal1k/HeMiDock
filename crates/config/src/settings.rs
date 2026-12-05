@@ -7,6 +7,7 @@ use serde_json::{Map, Value};
 trait Field: Sized {
     fn read(v: &Value) -> Option<Self>;
     fn write(&self, out: &mut String);
+    fn value(&self) -> Value;
 }
 
 /// A number also from a switch or a text.
@@ -28,6 +29,9 @@ impl Field for bool {
     fn write(&self, out: &mut String) {
         out.push_str(if *self { "true" } else { "false" });
     }
+    fn value(&self) -> Value {
+        Value::Bool(*self)
+    }
 }
 
 impl Field for i32 {
@@ -38,6 +42,9 @@ impl Field for i32 {
     fn write(&self, out: &mut String) {
         out.push_str(&self.to_string());
     }
+    fn value(&self) -> Value {
+        Value::from(*self)
+    }
 }
 
 impl Field for f64 {
@@ -46,6 +53,9 @@ impl Field for f64 {
     }
     fn write(&self, out: &mut String) {
         out.push_str(&self.to_string());
+    }
+    fn value(&self) -> Value {
+        Value::from(*self)
     }
 }
 
@@ -59,6 +69,9 @@ impl Field for String {
     }
     fn write(&self, out: &mut String) {
         json::text(out, self);
+    }
+    fn value(&self) -> Value {
+        Value::String(self.clone())
     }
 }
 
@@ -84,6 +97,26 @@ macro_rules! settings {
                     self.$name = v $(.clamp($low, $high))?;
                     self.fix(stringify!($key));
                 })*
+            }
+
+            /// The value of a key of the file; None for a key that is not there.
+            pub fn get(&self, key: &str) -> Option<Value> {
+                match key {
+                    $(stringify!($key) => Some(self.$name.value()),)*
+                    _ => None,
+                }
+            }
+
+            /// Sets a key of the file as reading the file would (limits and the values it changes); false for an unknown
+            /// key or a value of another kind.
+            pub fn set(&mut self, key: &str, v: &Value) -> bool {
+                $(if key == stringify!($key) {
+                    let Some(v) = <$kind>::read(v) else { return false };
+                    self.$name = v $(.clamp($low, $high))?;
+                    self.fix(stringify!($key));
+                    return true;
+                })*
+                false
             }
 
             /// The text of the file, exactly as HeMiDock writes it.
@@ -511,6 +544,21 @@ fn convert(v: &mut Map<String, Value>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn get_and_set_by_key() {
+        let mut s = Settings::default();
+        for key in Settings::KEYS {
+            let v = s.get(key).unwrap();
+            assert!(s.set(key, &v), "{key}");
+        }
+        assert_eq!(s, Settings::default());
+        assert!(s.set("HoverEffect", &Value::from(9)));
+        assert_eq!(s.hover_effect, 2);
+        assert!(!s.set("Nothing", &Value::from(1)));
+        assert!(!s.set("ShowClock", &Value::Null));
+        assert_eq!(s.get("ShowClock"), Some(Value::Bool(true)));
+    }
 
     fn read(json: &str) -> Settings {
         Settings::from_json(json).expect("settings")

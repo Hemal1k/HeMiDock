@@ -9,6 +9,7 @@ mod control;
 mod dock;
 mod layout;
 mod preview;
+mod settings;
 mod spotlight;
 mod start;
 mod status;

@@ -1,0 +1,904 @@
+//! The pages of the settings as data, in the order and with the texts of HeMiDock (Settings/SettingsPages.cs): each row
+//! says which key of `settings.json` it changes and when it is shown.
+
+use config::Settings;
+use logic::text::t;
+
+/// What the PC has; some rows are only for it.
+#[derive(Clone, Debug, Default)]
+pub struct Facts {
+    /// "Main monitor (2560 × 1440)", "Monitor 2 (…)".
+    pub monitors: Vec<String>,
+    pub battery: bool,
+    pub bluetooth: bool,
+    /// More than one keyboard layout.
+    pub keyboards: bool,
+    pub outlook: bool,
+    pub launcher: bool,
+    pub legacy_gpu: bool,
+}
+
+pub type When = fn(&Settings, &Facts) -> bool;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Row {
+    Header,
+    Hint,
+    Toggle(&'static str),
+    Choice(&'static str, Vec<String>),
+    /// Key, lowest, highest, step, decimals shown, unit.
+    Slider(&'static str, f64, f64, f64, usize, &'static str),
+    Text(&'static str),
+    /// A time "HH:mm".
+    Time(&'static str),
+    /// Two buttons Left and Right for a switch.
+    Side(&'static str),
+    /// A keyboard shortcut of `shell::keys::ACTIONS`.
+    Key(&'static str),
+    /// A text without a setting (the version).
+    Info(String),
+    /// A part of the page HeMiDockRs does not have yet: only its title.
+    Later,
+}
+
+#[derive(Clone, Debug)]
+pub struct Item {
+    /// The title; the text of a header or a hint.
+    pub title: &'static str,
+    /// Not shown under the title (the user wants only titles), the search finds it.
+    pub note: Option<&'static str>,
+    pub row: Row,
+    pub when: Option<When>,
+    /// At the bottom of its page under "More options".
+    pub more: bool,
+}
+
+impl Item {
+    fn when(&mut self, when: When) {
+        self.when = Some(when);
+    }
+
+    pub fn shown(&self, s: &Settings, f: &Facts) -> bool {
+        self.when.is_none_or(|w| w(s, f))
+    }
+}
+
+pub struct Page {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub glyph: char,
+    pub items: Vec<Item>,
+}
+
+/// The fine tuning, under "More options".
+const MORE: [&str; 30] = [
+    "Corner radius",
+    "Shadow",
+    "Width of the magnification under the mouse",
+    "Magnify only inside the dock",
+    "Padding at the ends",
+    "Icon spacing",
+    "App icon size",
+    "Size of the Start, Search and Task view icons",
+    "Divide the parts of the dock",
+    "Click and launch animation",
+    "Animation speed",
+    "Transparency intensity",
+    "In low battery mode",
+    "Hide after",
+    "Only when a window covers it",
+    "Font size",
+    "Arrangement",
+    "Custom format",
+    "Week numbers",
+    "First day of the week",
+    "Caps Lock",
+    "Num Lock",
+    "Status indicators",
+    "Removable drives",
+    "Win + number",
+    "Length of the dock",
+    "Widening spreads the icons",
+    "Distance from the screen edge",
+    "Icon size in the Start menu",
+    "Notification position",
+];
+
+type Shortcut = (
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+    &'static str,
+);
+
+/// The shortcuts: id, name, description, page.
+pub const KEYS: [Shortcut; 15] = [
+    ("start", "Open Start", None, "start"),
+    (
+        "spotlight",
+        "Quick search",
+        Some("A search box in the middle of the screen"),
+        "start",
+    ),
+    ("powermenu", "Start button menu", None, "start"),
+    (
+        "autohide",
+        "Automatically hide the dock",
+        Some("On / off"),
+        "dock",
+    ),
+    (
+        "desktop",
+        "Show desktop",
+        Some("Hides all windows; again brings them back"),
+        "dock",
+    ),
+    ("control", "Control center", None, "quick"),
+    ("mute", "Mute sound", None, "quick"),
+    ("calendar", "Notifications and calendar", None, "clock"),
+    ("dnd", "Do not disturb", Some("On / off"), "clock"),
+    ("zones", "Window zones", Some("On / off"), "windows"),
+    (
+        "zonelayout",
+        "Switch the zone layout",
+        Some("To the next one; its name and zones are shown for a moment"),
+        "windows",
+    ),
+    (
+        "ontop",
+        "Always on top",
+        Some("The active window stays above the others"),
+        "windows",
+    ),
+    ("wsave", "Save a workspace", None, "windows"),
+    ("wopen", "Open a workspace", None, "windows"),
+    ("settings", "App settings", None, "general"),
+];
+
+pub fn top_bar_on(s: &Settings) -> bool {
+    s.top_bar && s.dock_position != 3
+}
+
+pub fn vertical(s: &Settings) -> bool {
+    matches!(s.dock_position, 1 | 2)
+}
+
+fn highlight_only(s: &Settings) -> bool {
+    s.hover_effect == 1 || (s.dock_full != 0 && !vertical(s))
+}
+
+/// Lighter drawing now: on by the user, or an old driver (the battery is left out: the page does not change by it).
+fn lighter(s: &Settings, f: &Facts) -> bool {
+    s.low_graphics_on || f.legacy_gpu
+}
+
+fn options(list: &[&'static str]) -> Vec<String> {
+    list.iter().map(|o| t(o).to_string()).collect()
+}
+
+/// The rows of one page, written one after another.
+struct Rows(Vec<Item>);
+
+impl Rows {
+    fn add(&mut self, title: &'static str, note: Option<&'static str>, row: Row) -> &mut Item {
+        self.0.push(Item {
+            title,
+            note,
+            row,
+            when: None,
+            more: MORE.contains(&title),
+        });
+        let last = self.0.len() - 1;
+        &mut self.0[last]
+    }
+    fn header(&mut self, title: &'static str) {
+        self.add(title, None, Row::Header);
+    }
+    fn hint(&mut self, text: &'static str) -> &mut Item {
+        self.add(text, None, Row::Hint)
+    }
+    fn toggle(
+        &mut self,
+        title: &'static str,
+        note: Option<&'static str>,
+        key: &'static str,
+    ) -> &mut Item {
+        self.add(title, note, Row::Toggle(key))
+    }
+    fn choice(
+        &mut self,
+        title: &'static str,
+        key: &'static str,
+        list: &[&'static str],
+    ) -> &mut Item {
+        self.add(title, None, Row::Choice(key, options(list)))
+    }
+    fn slider(
+        &mut self,
+        title: &'static str,
+        key: &'static str,
+        range: [f64; 3],
+        unit: &'static str,
+    ) -> &mut Item {
+        let [low, high, step] = range;
+        let decimals = if step >= 1.0 {
+            0
+        } else if step >= 0.1 {
+            1
+        } else {
+            2
+        };
+        self.add(
+            title,
+            None,
+            Row::Slider(key, low, high, step, decimals, unit),
+        )
+    }
+    fn later(&mut self, title: &'static str) -> &mut Item {
+        self.add(title, None, Row::Later)
+    }
+    fn shortcuts(&mut self, group: &str) {
+        for (id, name, note, _) in KEYS.iter().filter(|k| k.3 == group) {
+            self.add(name, *note, Row::Key(id));
+        }
+    }
+    fn keys(&mut self, group: &str) {
+        self.header("Keyboard shortcuts");
+        self.shortcuts(group);
+    }
+    fn start_keys(&mut self) {
+        let on: When = |s, _| s.replace_start_menu;
+        self.toggle("Win", Some("Opens Start"), "KeyStart").when(on);
+        self.toggle("Win + S", Some("Opens Start with the search"), "KeySearch")
+            .when(on);
+        self.toggle("Win + X", Some("Menu of the Start button"), "KeyPowerMenu")
+            .when(on);
+    }
+}
+
+fn page(id: &'static str, title: &'static str, glyph: char, build: impl FnOnce(&mut Rows)) -> Page {
+    let mut rows = Rows(vec![]);
+    build(&mut rows);
+    Page {
+        id,
+        title,
+        glyph,
+        items: rows.0,
+    }
+}
+
+fn general(r: &mut Rows, f: &Facts) {
+    r.later("Setup guide");
+    r.choice("Language", "Language", &["Automatic", "English", "Čeština"]);
+    // the start at sign-in is the one of HeMiDock: the test version does not change it
+    r.later("Start at sign-in");
+    r.toggle(
+        "Turn off the highlight of windows and the dock",
+        None,
+        "NoOutline",
+    );
+    let edit = "Move the parts of the dock and the top bar with the mouse and change their size, rename apps in Start and change their icons";
+    r.toggle("Advanced editing", Some(edit), "DockEditMode");
+    let saving = if f.battery {
+        "In energy saver mode or with a low battery"
+    } else {
+        "In energy saver mode"
+    };
+    let note = Some("Solid panels without shadows, frosted glass and animations");
+    let choice = Row::Choice("LowGraphicsChoice", options(&["Off", "On", saving]));
+    r.add("Lighter drawing", note, choice);
+    r.hint("Turned on automatically: this PC's graphics card probably can't render transparency.")
+        .when(|_, f| f.legacy_gpu);
+    let places = [
+        "Automatic",
+        "At the clock",
+        "Top right",
+        "Top left",
+        "Bottom right",
+        "Bottom left",
+    ];
+    r.choice("Notification position", "ToastPosition", &places)
+        .note = Some("At the clock, top right with the top bar");
+    r.header("Updates");
+    // the test version never updates itself
+    r.later(if f.launcher {
+        "Updates by HeMi Launcher"
+    } else {
+        "Check for updates"
+    });
+    r.header("Colors and effects");
+    r.choice("App theme", "ThemeMode", &["Automatic", "Light", "Dark"]);
+    let os = ["Light", "Dark", "Sunrise and sunset", "Custom interval"];
+    r.choice("Windows theme", "OsTheme", &os);
+    r.add("Light from", None, Row::Time("OsThemeLightAt"))
+        .when(|s, _| s.os_theme_schedule == 2);
+    r.add("Dark from", None, Row::Time("OsThemeDarkAt"))
+        .when(|s, _| s.os_theme_schedule == 2);
+    r.choice("Color palette", "AccentMode", &["Automatic", "Custom"]);
+    r.later("Color").when(|s, _| s.accent_mode == 1);
+    r.choice("Transparency", "GlassMode", &["Automatic", "On", "Off"])
+        .when(|s, f| !lighter(s, f));
+    r.slider(
+        "Transparency intensity",
+        "Transparency",
+        [0.0, 90.0, 1.0],
+        " %",
+    )
+    .when(|s, f| s.glass_mode != 2 && !lighter(s, f));
+    let speeds = ["Slow", "Normal", "Fast", "Off"];
+    r.choice("Animation speed", "AnimationSpeed", &speeds)
+        .when(|s, f| !lighter(s, f));
+    r.keys("general");
+}
+
+fn windows(r: &mut Rows) {
+    let on: When = |s, _| s.zones_on;
+    r.header("Zones");
+    let note = Some("Drag a window with the chosen key held and drop it into a part of the screen");
+    r.toggle("Window zones", note, "ZonesOn");
+    r.choice(
+        "Key for dragging into zones",
+        "ZoneKey",
+        &["Shift", "Ctrl", "Alt"],
+    )
+    .when(on);
+    r.choice("Zone layout", "ZoneLayoutChoice", &logic::zones::NAMES)
+        .when(on);
+    r.later("Custom zone layouts").when(on);
+    r.header("List of workspaces");
+    r.later("Save the open apps and their places");
+    r.header("Rules for apps");
+    r.later("Where the windows of an app open");
+    r.keys("windows");
+}
+
+fn search(r: &mut Rows) {
+    r.header("Search results");
+    r.toggle("Apps", None, "SearchApps");
+    let rates = Some("Exchange rates from the European Central Bank");
+    r.toggle("Unit and currency conversion", rates, "SearchConversions");
+    r.toggle("Windows settings and tools", None, "SearchWindowsSettings");
+    r.toggle("App settings", None, "SearchDockSettings");
+    let index = Some("From the Windows search index");
+    r.toggle("Files and folders", index, "SearchFiles");
+    let note = Some("Texts copied since the app started; kept only in memory");
+    r.toggle("Clipboard history", note, "SearchClipboard");
+}
+
+fn dock(r: &mut Rows, f: &Facts) {
+    let free: When = |s, _| vertical(s) || s.dock_full == 0;
+    r.header("Placement");
+    if f.monitors.len() > 1 {
+        r.toggle("On all monitors", None, "DockAllMonitors");
+        let monitors = Row::Choice("DockMonitor", f.monitors.clone());
+        r.add("Monitor", None, monitors)
+            .when(|s, _| !s.dock_all_monitors);
+        let mut list = options(&["On the main dock", "On all monitors"]);
+        list.extend(f.monitors.iter().cloned());
+        let note = Some("On which monitor; another monitor gets a dock of its own for them");
+        r.add(
+            "Status icons and clock",
+            note,
+            Row::Choice("StatusMonitor", list),
+        )
+        .when(|s, _| !top_bar_on(s));
+    }
+    let sides = ["Bottom", "Left", "Right", "Top"];
+    r.choice("Position on screen", "DockPosition", &sides).note =
+        Some("At the top only without the top bar");
+    let widths = [
+        "Automatic, dock mode",
+        "Full width, icons on the left",
+        "Full width, icons in the middle",
+    ];
+    r.choice("Dock width", "DockFull", &widths)
+        .when(|s, _| !vertical(s));
+    r.slider(
+        "Distance from the screen edge",
+        "BottomMargin",
+        [0.0, 60.0, 1.0],
+        " px",
+    )
+    .when(free);
+    r.slider(
+        "Length of the dock",
+        "DockMinLength",
+        [0.0, 3000.0, 10.0],
+        " px",
+    )
+    .when(free);
+    let note = "Dragging the ends of the dock in Advanced editing changes the spacing of the icons instead of adding free room";
+    r.toggle(
+        "Widening spreads the icons",
+        Some(note),
+        "WidenSpreadsIcons",
+    )
+    .when(free);
+    r.toggle("Automatically hide the dock", None, "AutoHide");
+    r.toggle("Only when a window covers it", None, "AutoHideDodge")
+        .when(|s, _| s.auto_hide);
+    r.slider("Hide after", "AutoHideDelay", [0.2, 3.0, 0.1], " s")
+        .when(|s, _| s.auto_hide);
+
+    r.header("Size");
+    r.slider("Dock size", "IconSize", [24.0, 96.0, 1.0], " px")
+        .note = Some("Size of the dock with its icons");
+    r.slider("App icon size", "IconScale", [50.0, 150.0, 1.0], " %");
+    let system = "Size of the Start, Search and Task view icons";
+    r.slider(system, "SysIconScale", [50.0, 150.0, 1.0], " %");
+    r.slider("Icon spacing", "IconSpacing", [0.0, 40.0, 1.0], " px");
+    r.slider("Padding at the ends", "EndPadding", [0.0, 32.0, 1.0], " px");
+
+    r.header("Look of the dock");
+    r.slider("Corner radius", "Rounding", [0.0, 40.0, 1.0], " px")
+        .when(free);
+    r.slider("Shadow", "DockShadow", [0.0, 100.0, 5.0], " %");
+    let hover = ["Magnification", "Highlight", "Magnification and highlight"];
+    r.choice("Animation under the mouse", "HoverEffect", &hover)
+        .when(free);
+    r.slider("Magnification", "Magnification", [1.0, 2.0, 0.05], "×")
+        .when(|s, _| !highlight_only(s));
+    let spread = "Width of the magnification under the mouse";
+    r.slider(spread, "MagnificationSpread", [1.5, 6.0, 0.5], "")
+        .when(|s, _| !highlight_only(s) && s.magnification > 1.001 && !s.magnify_inside);
+    r.toggle("Magnify only inside the dock", None, "MagnifyInside")
+        .when(|s, _| !highlight_only(s) && s.magnification > 1.001);
+    r.toggle("Click and launch animation", None, "LaunchAnimation");
+
+    r.header("Items on the dock");
+    r.toggle("Start button", None, "ShowStartButton");
+    let looks = [
+        "Default",
+        "Default, monochrome",
+        "App grid",
+        "App grid, monochrome",
+        "Custom image",
+    ];
+    r.choice("Start button look", "StartIconLook", &looks)
+        .when(|s, _| s.show_start_button);
+    r.later("Custom image")
+        .when(|s, _| s.show_start_button && s.start_icon_look == 4);
+    r.later("Start button menu").when(|s, _| !top_bar_on(s));
+    r.toggle("Search button", None, "ShowSearchButtons");
+    r.toggle("Task view button", None, "ShowTaskViewButton");
+    r.toggle("Recycle Bin", None, "ShowRecycleBin");
+    r.toggle("Downloads", None, "ShowDownloads");
+    r.choice(
+        "Place of these buttons",
+        "SysIconsPlace",
+        &["Dock", "Top bar"],
+    )
+    .when(|s, _| top_bar_on(s));
+    r.toggle("Virtual desktops", None, "ShowDesktops");
+    let end = Some("At the end of the dock, or of the top bar");
+    r.toggle("Show desktop button", end, "ShowDesktopButton");
+    r.toggle("Divide the parts of the dock", None, "ShowSeparators");
+    r.toggle("Running indicator", None, "ShowRunningIndicator");
+    r.toggle("App names", None, "ShowAppNames");
+
+    r.header("Behavior");
+    r.toggle("Window previews", None, "ShowPreviews");
+    r.keys("dock");
+    let numbers = Some("Win+1 … 9 open the apps of the dock");
+    r.toggle("Win + number", numbers, "AppShortcuts");
+}
+
+fn top_bar(r: &mut Rows) {
+    let on: When = |s, _| top_bar_on(s);
+    r.toggle("Top bar", None, "TopBar");
+    r.choice(
+        "Clock",
+        "TopBarClockPos",
+        &["Left", "In the middle", "Right"],
+    )
+    .when(on);
+    r.toggle("Name of the active app", None, "TopBarAppName")
+        .when(on);
+    r.toggle("System menu", None, "TopBarSystemMenu").when(on);
+    r.toggle("System menu instead of Start", None, "TopBarSystemStart")
+        .when(|s, _| top_bar_on(s) && s.top_bar_system_menu);
+    r.later("Start button menu").when(on);
+    r.slider("Height", "TopBarHeight", [24.0, 44.0, 1.0], " px")
+        .when(on);
+    r.toggle("Automatically hide the top bar", None, "TopBarAutoHide")
+        .when(on);
+    r.hint("Double-click an empty area: maximize the window. Mouse wheel: volume control.")
+        .when(on);
+}
+
+fn start(r: &mut Rows) {
+    let on: When = |s, _| s.replace_start_menu;
+    r.toggle("Start menu", None, "ReplaceStartMenu");
+    let looks = ["Modern", "Two columns", "Full screen"];
+    r.choice("Look", "StartLayout", &looks).when(on);
+    // options of one look only while that look is chosen
+    let side = Row::Side("ClassicSideLeft");
+    r.add("Side column with the user and places", None, side)
+        .when(|s, _| s.replace_start_menu && s.start_layout == 1);
+    r.toggle("Recent files", None, "StartShowRecent")
+        .when(|s, _| s.replace_start_menu && s.start_layout <= 1);
+    r.toggle("All apps as a grid", None, "StartAppsGrid")
+        .when(|s, _| s.replace_start_menu && s.start_layout == 0);
+    r.toggle("User", None, "StartShowUser").when(on);
+    r.toggle("Power button", None, "StartShowPower").when(on);
+    r.header("Size");
+    r.slider("Width", "StartWidth", [460.0, 960.0, 10.0], " px")
+        .when(|s, _| s.replace_start_menu && s.start_layout == 0);
+    r.slider("Height", "StartHeight", [440.0, 960.0, 10.0], " px")
+        .when(|s, _| s.replace_start_menu && s.start_layout <= 1);
+    let icons = "Icon size in the Start menu";
+    r.slider(icons, "StartIconSize", [24.0, 56.0, 1.0], " px")
+        .when(on);
+    r.later("Start menu side column")
+        .when(|s, _| s.replace_start_menu && s.start_layout == 1);
+    r.later("Items of the power button");
+    r.keys("start");
+    r.start_keys();
+}
+
+fn status(r: &mut Rows, f: &Facts) {
+    r.slider(
+        "Icon size",
+        "StatusAndTrayIconSize",
+        [12.0, 28.0, 1.0],
+        " px",
+    );
+    r.header("System tray");
+    r.toggle("System tray icons", None, "ShowTrayArea");
+    r.later("Choice of icons").when(|s, _| s.show_tray_area);
+    r.hint("Drag an icon onto the arrow or back to hide or show it (or Ctrl + click).");
+    r.header("Status icons");
+    r.hint("A click on them opens the control center.");
+    let orange = Some("Orange icon while an app uses it");
+    r.toggle("Microphone in use", orange, "ShowPrivacy");
+    r.toggle("Camera in use", orange, "ShowCameraUse");
+    r.toggle("Location in use", orange, "ShowLocationUse");
+    let shield = Some(
+        "Shield of Microsoft Defender with its state; its icon in the notification area is hidden",
+    );
+    r.toggle("Windows Security", shield, "ShowSecurity");
+    r.toggle("Network", None, "ShowWifi");
+    if f.bluetooth {
+        r.toggle("Bluetooth", None, "ShowBluetooth");
+        let note = Some("On the top bar – next to the Bluetooth icon");
+        r.toggle("Bluetooth device battery", note, "ShowBluetoothBattery")
+            .when(|s, _| s.show_bluetooth && top_bar_on(s));
+    }
+    r.toggle("Volume", None, "ShowVolume");
+    r.toggle("Volume level", None, "ShowVolumePercent")
+        .when(|s, _| s.show_volume);
+    if f.battery {
+        r.toggle("Battery", None, "ShowBattery");
+        r.toggle("Battery percentage", None, "ShowBatteryPercent")
+            .when(|s, _| s.show_battery);
+    }
+    if f.keyboards {
+        r.toggle("Keyboard language", None, "ShowInputLanguage");
+    }
+    r.toggle("Removable drives", None, "ShowRemovable");
+    let note = Some("On the top bar – title and play / pause");
+    r.toggle("Now playing", note, "TopBarMedia")
+        .when(|s, _| top_bar_on(s));
+    r.header("Weather");
+    let note = Some("From the service Open-Meteo; the name of the city is sent to it");
+    r.toggle("Weather", note, "WeatherOn");
+    r.add("City", None, Row::Text("WeatherCity"))
+        .when(|s, _| s.weather_on);
+    r.header("Indicators");
+    let note = Some("Do not disturb, VPN, muted microphone, restart for updates");
+    r.toggle("Status indicators", note, "ShowStatusSigns");
+    r.toggle("Caps Lock", None, "ShowCapsLock");
+    r.toggle("Num Lock", None, "ShowNumLock");
+    r.header("System monitor");
+    r.toggle("System monitor", None, "ShowSystemMonitor");
+    let on: When = |s, _| s.show_system_monitor;
+    r.toggle("Processor", Some("CPU"), "MonitorCpu").when(on);
+    r.toggle("Memory", Some("RAM"), "MonitorRam").when(on);
+    r.toggle("Graphics card", Some("GPU"), "MonitorGpu")
+        .when(on);
+    let vram = Some("VRAM of the graphics card");
+    r.toggle("Video memory", vram, "MonitorVram").when(on);
+    let speed = Some("↓ download, ↑ upload");
+    r.toggle("Network speed", speed, "MonitorNet").when(on);
+}
+
+fn quick(r: &mut Rows) {
+    // the parts and quick buttons: shown, hidden and moved with the pencil of the control center for now
+    r.header("Parts");
+    r.later("Quick options");
+    r.keys("quick");
+    let note = Some("Opens the control center instead of the quick settings of Windows");
+    r.toggle("Win + A", note, "KeyControl");
+}
+
+fn clock(r: &mut Rows) {
+    let on: When = |s, _| s.show_clock;
+    let date: When = |s, _| s.show_clock && s.show_date;
+    r.header("Time");
+    r.toggle("Show clock", None, "ShowClock");
+    let formats = ["Automatic", "24-hour", "12-hour"];
+    r.choice("Time format", "ClockMode", &formats).when(on);
+    r.toggle("Show seconds", None, "ShowSeconds").when(on);
+    r.slider("Font size", "ClockFontSize", [10.0, 28.0, 1.0], " pt")
+        .when(on);
+    r.header("Date");
+    r.toggle("Show date", None, "ShowDate").when(on);
+    let modes = ["Weekday and date", "Long", "Short", "Custom"];
+    r.choice("Date format", "DateMode", &modes).when(date);
+    let order = ["Automatic", "Day first (10. 11.)", "Month first (11/10)"];
+    r.choice("Order of day and month", "DateOrder", &order)
+        .when(|s, _| s.show_clock && s.show_date && s.date_mode != 3);
+    let note = Some("e.g. d MMM yyyy · dddd d. MMMM · MM/dd/yyyy");
+    r.add("Custom format", note, Row::Text("CustomDateFormat"))
+        .when(|s, _| s.show_clock && s.show_date && s.date_mode == 3);
+    let lines = ["Date below, right-aligned", "One line"];
+    r.choice("Arrangement", "ClockLine", &lines)
+        .when(|s, _| s.show_clock && s.show_date && !top_bar_on(s));
+    r.header("Calendar");
+    let sources = ["Calendar only", "Outlook", "Internet calendar (.ics)"];
+    r.choice("Calendar data", "CalendarSource", &sources);
+    r.hint("Classic Outlook was not found. The new Outlook cannot be read – publish its calendar and use the internet calendar.")
+        .when(|s, f| s.calendar_source == 1 && !f.outlook);
+    let address = Some("https://… or an .ics file");
+    r.add("Address of the calendar", address, Row::Text("CalendarIcs"))
+        .when(|s, _| s.calendar_source == 2);
+    r.hint("Addresses with http:// are not read because they are not encrypted. Use the https:// or webcal:// address of the calendar.")
+        .when(|s, _| {
+            let address = s.calendar_ics.trim().to_lowercase();
+            s.calendar_source == 2 && address.starts_with("http://")
+        });
+    r.later("Calendars")
+        .when(|s, f| f.outlook && s.calendar_source == 1);
+    let days = ["Automatic", "Monday", "Sunday"];
+    r.choice("First day of the week", "CalendarFirstDay", &days);
+    r.toggle("Week numbers", None, "CalendarWeekNumbers");
+    r.header("Notifications");
+    r.toggle("Notification count", None, "ShowNotificationCount")
+        .when(on);
+    r.toggle(
+        "Remove notifications of read mail",
+        Some("Outlook"),
+        "RemoveReadMail",
+    )
+    .when(|_, f| f.outlook);
+    r.keys("clock");
+}
+
+fn keys(r: &mut Rows) {
+    let groups = [
+        ("start", "Start menu"),
+        ("dock", "Dock"),
+        ("quick", "Control center"),
+        ("clock", "Clock and calendar"),
+        ("windows", "Window manager"),
+        ("general", "General"),
+    ];
+    for (group, title) in groups {
+        r.header(title);
+        r.shortcuts(group);
+        match group {
+            "start" => r.start_keys(),
+            "quick" => {
+                let note =
+                    Some("Opens the control center instead of the quick settings of Windows");
+                r.toggle("Win + A", note, "KeyControl");
+            }
+            "dock" => {
+                let note = Some("Win+1 … 9 open the apps of the dock");
+                r.toggle("Win + number", note, "AppShortcuts");
+            }
+            "windows" => {
+                let keys = ["Shift", "Ctrl", "Alt"];
+                r.choice("Key for dragging into zones", "ZoneKey", &keys);
+            }
+            _ => {}
+        }
+    }
+    // an overview: nothing of it under "More options"
+    for item in &mut r.0 {
+        item.more = false;
+    }
+}
+
+fn about(r: &mut Rows) {
+    r.header("HeMiDock");
+    r.add("Author", None, Row::Info("Richard Hemala".into()));
+    let version = format!("{} (HeMiDockRs)", env!("CARGO_PKG_VERSION"));
+    r.add("Version", None, Row::Info(version));
+    r.header("Links");
+    r.later("GitHub");
+    r.header("Diagnostics");
+    r.toggle("Debug mode", None, "DebugMode");
+}
+
+/// All pages in the order of the list on the left.
+pub fn pages(f: &Facts) -> Vec<Page> {
+    vec![
+        page("general", "General", '\u{E713}', |r| general(r, f)),
+        page("windows", "Window manager", '\u{E737}', windows),
+        page("search", "Search options", '\u{E721}', search),
+        page("dock", "Dock", '\u{E8A9}', |r| dock(r, f)),
+        page("topbar", "Top bar", '\u{E7F4}', top_bar),
+        page("start", "Start menu", '\u{E700}', start),
+        page("status", "Status icons", '\u{E9F5}', |r| status(r, f)),
+        page("quick", "Control center", '\u{E9E9}', quick),
+        page("clock", "Clock and calendar", '\u{E823}', clock),
+        page("keys", "Keyboard shortcuts", '\u{E765}', keys),
+        page("about", "About HeMiDock", '\u{E946}', about),
+    ]
+}
+
+/// Choices of HeMiDock that are not stored: made of other keys.
+const VIRTUAL: [&str; 7] = [
+    "OsTheme",
+    "LowGraphicsChoice",
+    "ZoneLayoutChoice",
+    "NoOutline",
+    "Transparency",
+    "SysIconsPlace",
+    "StatusAndTrayIconSize",
+];
+
+/// The value of a row: the stored one, or one made of several (as the choices of HeMiDock that are not stored).
+pub fn value(s: &Settings, key: &str, windows_light: bool) -> f64 {
+    match key {
+        "OsTheme" => match s.os_theme_schedule {
+            1 => 2.0,
+            2 => 3.0,
+            _ => f64::from(u8::from(!windows_light)),
+        },
+        "LowGraphicsChoice" => match (s.low_graphics_on, s.low_graphics_on_battery) {
+            (true, _) => 1.0,
+            (false, true) => 2.0,
+            _ => 0.0,
+        },
+        "ZoneLayoutChoice" => match s.zone_layout {
+            5 => 4.0,
+            n => f64::from(n),
+        },
+        "NoOutline" => f64::from(u8::from(!s.dock_outline)),
+        "Transparency" => 100.0 - s.background_opacity,
+        "SysIconsPlace" => f64::from(u8::from(s.sys_icons_on_bar)),
+        "StatusAndTrayIconSize" => s.status_icon_size,
+        _ => match s.get(key) {
+            Some(serde_json::Value::Bool(b)) => f64::from(u8::from(b)),
+            Some(v) => v.as_f64().unwrap_or_default(),
+            None => 0.0,
+        },
+    }
+}
+
+/// The text of a text row.
+pub fn text(s: &Settings, key: &str) -> String {
+    match s.get(key) {
+        Some(serde_json::Value::String(text)) => text,
+        _ => String::new(),
+    }
+}
+
+/// What else a change asks for, besides the settings.
+#[derive(Debug, PartialEq)]
+pub enum Also {
+    Nothing,
+    /// Windows light (true) or dark now.
+    WindowsTheme(bool),
+}
+
+/// Sets a row; the choices that are not stored change the keys they are made of.
+pub fn set_value(s: &mut Settings, key: &str, v: f64) -> Also {
+    let number = |n: i32| serde_json::Value::from(n);
+    let n = v.round() as i32;
+    match key {
+        "OsTheme" if n <= 1 => {
+            s.os_theme_schedule = 0;
+            return Also::WindowsTheme(n == 0);
+        }
+        "OsTheme" => {
+            s.set("OsThemeSchedule", &number(n - 1));
+        }
+        "LowGraphicsChoice" => {
+            s.low_graphics_on = n == 1;
+            s.low_graphics_on_battery = n == 2;
+        }
+        // the ready-made layouts only: the own ones (10 and more) come with their editor
+        "ZoneLayoutChoice" => {
+            s.set("ZoneLayout", &number(if n == 4 { 5 } else { n }));
+        }
+        "NoOutline" => s.dock_outline = v == 0.0,
+        "Transparency" => {
+            s.set("BackgroundOpacity", &serde_json::Value::from(100.0 - v));
+        }
+        "SysIconsPlace" => s.sys_icons_on_bar = n == 1,
+        "StatusAndTrayIconSize" => {
+            s.set("StatusIconSize", &serde_json::Value::from(v));
+            s.set("TrayIconSize", &serde_json::Value::from(v));
+        }
+        _ => {
+            let value = match s.get(key) {
+                Some(serde_json::Value::Bool(_)) => serde_json::Value::Bool(v != 0.0),
+                _ => serde_json::Value::from(v),
+            };
+            s.set(key, &value);
+        }
+    }
+    Also::Nothing
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn facts() -> Facts {
+        Facts {
+            monitors: vec![
+                "Main monitor (2560 × 1440)".into(),
+                "Monitor 2 (1920 × 1080)".into(),
+            ],
+            battery: true,
+            bluetooth: true,
+            keyboards: true,
+            ..Facts::default()
+        }
+    }
+
+    #[test]
+    fn every_row_has_a_key_of_the_file() {
+        let virtual_keys = VIRTUAL;
+        let s = Settings::default();
+        let mut missing = vec![];
+        for p in pages(&facts()) {
+            for item in &p.items {
+                let key = match &item.row {
+                    Row::Toggle(k)
+                    | Row::Choice(k, _)
+                    | Row::Text(k)
+                    | Row::Time(k)
+                    | Row::Side(k) => k,
+                    Row::Slider(k, ..) => k,
+                    _ => continue,
+                };
+                if !(virtual_keys.contains(key) || s.get(key).is_some()) {
+                    missing.push(format!("{} {key}", p.id));
+                }
+            }
+        }
+        assert!(missing.is_empty(), "{missing:?}");
+    }
+
+    #[test]
+    fn the_choices_that_are_not_stored() {
+        let mut s = Settings::default();
+        assert_eq!(set_value(&mut s, "OsTheme", 2.0), Also::Nothing);
+        assert_eq!((s.os_theme_schedule, value(&s, "OsTheme", true)), (1, 2.0));
+        assert_eq!(set_value(&mut s, "OsTheme", 1.0), Also::WindowsTheme(false));
+        assert_eq!(s.os_theme_schedule, 0);
+        set_value(&mut s, "LowGraphicsChoice", 2.0);
+        assert!(!s.low_graphics_on && s.low_graphics_on_battery);
+        assert_eq!(value(&s, "LowGraphicsChoice", true), 2.0);
+        set_value(&mut s, "ZoneLayoutChoice", 4.0);
+        assert_eq!(
+            (s.zone_layout, value(&s, "ZoneLayoutChoice", true)),
+            (5, 4.0)
+        );
+        set_value(&mut s, "ShowClock", 0.0);
+        assert!(!s.show_clock);
+        set_value(&mut s, "IconSize", 50.0);
+        assert_eq!(value(&s, "IconSize", true), 50.0);
+    }
+
+    #[test]
+    fn rows_by_the_settings_and_the_pc() {
+        let s = Settings::default();
+        let one = Facts::default();
+        let pages = pages(&one);
+        let dock = pages.iter().find(|p| p.id == "dock").unwrap();
+        // one monitor: no choice of it
+        assert!(!dock.items.iter().any(|i| i.title == "Monitor"));
+        let corner = dock
+            .items
+            .iter()
+            .find(|i| i.title == "Corner radius")
+            .unwrap();
+        assert!(corner.more && corner.shown(&s, &one));
+    }
+}
