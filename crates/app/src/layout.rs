@@ -106,6 +106,8 @@ pub struct Places {
     pub clock: Option<Rect>,
     pub monitor: Option<Rect>,
     pub keys: Option<Rect>,
+    /// The buttons of the virtual desktops and the one adding a desktop.
+    pub desks: Vec<Rect>,
     /// Show desktop: the thin strip at the very end, like the taskbar of Windows.
     pub desktop: Option<Rect>,
     pub width: f32,
@@ -164,9 +166,14 @@ pub struct Content<'a> {
     /// The width of the system monitor and of Caps / Num Lock, 0 without them.
     pub monitor: f32,
     pub keys: f32,
+    /// The number of virtual desktops, 0 when they are not shown.
+    pub desks: usize,
     /// The width of the monitor, for a full-width dock (`DockFull`); 0 = as long as its content.
     pub screen: f32,
 }
+
+/// The width of a button of a virtual desktop.
+pub const DESK: f32 = 24.0;
 
 /// The parts of the dock in their default order (`Parts` of the original); their ids are stored in `DockOrder`.
 /// desks, monitor, keys, usb and desktop are not in HeMiDockRs yet: they keep their place in the order.
@@ -368,6 +375,7 @@ fn lay(
         clock,
         monitor,
         keys,
+        desks,
         ..
     } = content;
     // one under another: the clock as long as an icon, the language as a tray icon
@@ -458,6 +466,13 @@ fn lay(
             "monitor" if monitor > 0.0 && !side => {
                 p.monitor = Some(cell(from, monitor));
                 monitor
+            }
+            "desks" if desks > 0 && !side => {
+                let step = DESK + GAP;
+                p.desks = (0..=desks)
+                    .map(|i| cell(from + i as f32 * step, DESK))
+                    .collect();
+                (desks + 1) as f32 * step - GAP
             }
             "keys" if keys > 0.0 && !side => {
                 p.keys = Some(cell(from, keys));
@@ -563,11 +578,15 @@ mod tests {
         let texts = Content {
             monitor: 120.0,
             keys: 30.0,
+            desks: 2,
             ..content
         };
         let p = places(&s, &z, texts);
         let (monitor, keys) = (p.monitor.unwrap(), p.keys.unwrap());
         assert!(monitor.x + monitor.w <= keys.x && keys.x + keys.w <= p.arrow.unwrap().x);
+        // two desktops and the button of a new one, before the system monitor
+        assert_eq!(p.desks.len(), 3);
+        assert!(p.desks[2].x + p.desks[2].w <= monitor.x);
         let side = Settings {
             dock_position: 1,
             ..s

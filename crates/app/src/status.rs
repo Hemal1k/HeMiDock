@@ -400,6 +400,57 @@ pub fn monitor_text(s: &Settings, m: &system::monitor::Sample, bar: bool) -> Str
     parts.join(if bar { "   " } else { "  " })
 }
 
+/// The buttons of the virtual desktops: their numbers, the current one bold on a lighter surface, then the one adding a
+/// desktop. `hot`: the button under the mouse.
+pub fn paint_desks(
+    p: &Painter,
+    rects: &[Rect],
+    desks: &shell::virtual_desktops::Desktops,
+    hot: Option<usize>,
+    c: &Palette,
+) {
+    for (i, &r) in rects.iter().enumerate() {
+        let current = i == desks.current;
+        if current {
+            p.fill(r, 4.0, c.control);
+        }
+        if hot == Some(i) {
+            p.fill(r, 4.0, c.hover);
+        }
+        if i < desks.names.len() {
+            let font = if current { Font::Semibold } else { Font::Text };
+            p.text(
+                &(i + 1).to_string(),
+                r,
+                Style::new(font, 12.0, Align::Middle),
+                c.text,
+            );
+        } else {
+            p.glyph('\u{E710}', r, 11.0, c.text);
+        }
+    }
+}
+
+/// What the button of a desktop says: its name, "Desktop 2", or "New desktop".
+pub fn desk_tip(desks: &shell::virtual_desktops::Desktops, i: usize) -> String {
+    match desks.names.get(i) {
+        Some(Some(name)) => name.clone(),
+        Some(None) => logic::text::t1("Desktop {0}", i + 1),
+        None => t("New desktop").into(),
+    }
+}
+
+/// A click on the button of a desktop: there, or a new one; the middle button closes it.
+pub fn desk_click(desks: &shell::virtual_desktops::Desktops, i: usize, middle: bool) {
+    use shell::virtual_desktops as vd;
+    match (i < desks.names.len(), middle) {
+        (true, false) => vd::switch_to(i),
+        (true, true) => vd::close(i),
+        (false, false) => vd::add(),
+        (false, true) => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

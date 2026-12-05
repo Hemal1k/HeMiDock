@@ -124,6 +124,8 @@ pub enum Hit {
     Keys,
     /// The system monitor: Task Manager.
     Monitor,
+    /// The button of a virtual desktop (after the last one: a new desktop).
+    Desk(usize),
     Lang,
     Extra(Extra),
     Status,
@@ -291,6 +293,7 @@ impl TopBar {
             app: self.app.borrow().1.clone(),
             keys: self.keys.borrow().clone(),
             monitor: self.monitor_text(d),
+            desks: d.desks.borrow().clone(),
         }
     }
 
@@ -445,6 +448,10 @@ impl TopBar {
             Hit::Widget(n) => d.control.toggle_with(at, &s, WIDGETS[n].0),
             Hit::Monitor => {
                 programs::open("taskmgr.exe", "", false);
+                Ok(())
+            }
+            Hit::Desk(i) => {
+                status::desk_click(&d.desks.borrow(), i, false);
                 Ok(())
             }
             Hit::Tray(_) | Hit::Keys => Ok(()),
@@ -658,6 +665,7 @@ impl TopBar {
                 Hit::Status => status::explain(&d.watch.last()),
                 Hit::Desktop => t("Show desktop").into(),
                 Hit::Monitor => t("Task Manager").into(),
+                Hit::Desk(i) => status::desk_tip(&d.desks.borrow(), i),
                 Hit::Widget(n) => t(WIDGETS[n].2).into(),
                 _ => return None,
             })
@@ -849,6 +857,10 @@ impl TopBar {
                 Ok(())
             }
             (Button::Right, hit) => self.menu(hit, x),
+            (Button::Middle, Some(Hit::Desk(i))) => {
+                status::desk_click(&d.desks.borrow(), i, true);
+                Ok(())
+            }
             _ => Ok(()),
         }
     }
@@ -866,7 +878,7 @@ impl TopBar {
                     self.redraw()?;
                 }
             }
-            Event::Down(Button::Left | Button::Right, x, y) => self.press(x, y),
+            Event::Down(_, x, y) => self.press(x, y),
             Event::Up(button, x, y) => self.release(button, x, y)?,
             // the wheel sets the volume
             Event::Wheel(wheel) => {
@@ -912,6 +924,7 @@ pub struct View {
     pub keys: String,
     /// The system monitor in one line, empty when it is off.
     pub monitor: String,
+    pub desks: shell::virtual_desktops::Desktops,
 }
 
 /// The width of a part, 0 when it is not shown.
@@ -928,6 +941,10 @@ fn width(v: &View, gfx: &Gfx, id: &str) -> f32 {
             v.items.pinned.len() as f32 * (v.tray_icon + 8.0) + arrow
         }
         "keys" if !v.keys.is_empty() => gfx.measure(&v.keys, KEYS).ceil() + 8.0,
+        "desks" if s.show_desktops => {
+            let step = crate::layout::DESK + SPACING;
+            (v.desks.names.len() + 1) as f32 * step - SPACING
+        }
         // on a capsule, 4 from the parts beside it
         "monitor" if !v.monitor.is_empty() => gfx.measure(&v.monitor, MONITOR).ceil() + 28.0,
         "lang" => v.language.as_ref().map_or(0.0, |l| l.width(s, gfx)),
@@ -999,6 +1016,14 @@ fn lay_out(v: &View, gfx: &Gfx, w: f32, h: f32) -> (Parts, Hits) {
                 }
                 continue;
             }
+            "desks" => {
+                let step = crate::layout::DESK + SPACING;
+                for i in 0..=v.desks.names.len() {
+                    let x = r.x + i as f32 * step;
+                    hits.push((Hit::Desk(i), Rect::new(x, r.y, crate::layout::DESK, r.h)));
+                }
+                continue;
+            }
             "keys" => Hit::Keys,
             "monitor" => Hit::Monitor,
             "lang" => Hit::Lang,
@@ -1036,7 +1061,7 @@ fn paint(
         p.fill(Rect::new(0.0, h - 1.0, w, 1.0), 0.0, c.divider);
     }
     for &(hit, r) in hits {
-        if hot == Some(hit) && !matches!(hit, Hit::Tray(_) | Hit::Monitor) {
+        if hot == Some(hit) && !matches!(hit, Hit::Tray(_) | Hit::Monitor | Hit::Desk(_)) {
             p.fill(r, 4.0, c.hover);
         }
     }
@@ -1061,6 +1086,18 @@ fn paint(
                 }
             }
             "keys" => p.text(&v.keys, r, KEYS, c.text),
+            "desks" => {
+                let rects: Vec<Rect> = hits
+                    .iter()
+                    .filter(|h| matches!(h.0, Hit::Desk(_)))
+                    .map(|h| h.1)
+                    .collect();
+                let hot = match hot {
+                    Some(Hit::Desk(i)) => Some(i),
+                    _ => None,
+                };
+                status::paint_desks(p, &rects, &v.desks, hot, c);
+            }
             "monitor" => {
                 // on a slightly lighter surface, so its text does not run into the icons
                 let capsule = Rect::new(r.x + 4.0, r.y + 1.0, r.w - 8.0, r.h - 2.0);

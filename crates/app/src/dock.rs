@@ -66,6 +66,8 @@ pub enum Part {
     Lang,
     Clock,
     Desktop,
+    /// The button of a virtual desktop (after the last one: a new desktop).
+    Desk(usize),
 }
 
 /// What is drawn, also without any window.
@@ -149,6 +151,7 @@ impl Look {
     }
 
     /// `screen`: the width of the monitor in points, for a full-width dock.
+    #[allow(clippy::too_many_arguments)]
     pub fn places(
         &self,
         gfx: &Gfx,
@@ -156,6 +159,7 @@ impl Look {
         arrow: bool,
         signs: &Signs,
         texts: [f32; 3],
+        desks: usize,
         screen: f32,
     ) -> Places {
         let [lang, monitor, keys] = texts;
@@ -188,6 +192,7 @@ impl Look {
             status_thick,
             monitor,
             keys,
+            desks,
         };
         places(&self.settings, &self.sizes, content)
     }
@@ -390,6 +395,7 @@ fn place_of(p: &Places, part: Part) -> Option<Rect> {
         Part::Lang => p.lang,
         Part::Clock => p.clock,
         Part::Desktop => p.desktop,
+        Part::Desk(i) => p.desks.get(i).copied(),
     }
 }
 
@@ -432,6 +438,7 @@ struct Layers {
     clock: Option<Layer>,
     monitor: Option<Layer>,
     keys: Option<Layer>,
+    desks: Option<Layer>,
 }
 
 /// The notification area in place of the one of Windows.
@@ -486,6 +493,8 @@ pub struct Dock {
     folder: PathBuf,
     /// The top bar, while it is on.
     top_bar: RefCell<Option<Rc<top_bar::TopBar>>>,
+    /// The virtual desktops.
+    desks: RefCell<shell::virtual_desktops::Desktops>,
     /// The system monitor: its readings, the last one, and the texts in the dock with Caps / Num Lock.
     monitor_sampler: RefCell<system::monitor::Monitor>,
     sample: Cell<system::monitor::Sample>,
@@ -545,6 +554,9 @@ impl Dock {
         let tasks = Tasks::new(move || waker.wake())?;
         let watch = Rc::new(Watch::new(move || waker.wake()));
         let start = Start::new(ui, folder, save.as_deref())?;
+        // the virtual desktops: Windows tells when they change
+        let desks_waker = window.waker();
+        shell::virtual_desktops::watch(move || desks_waker.wake());
         apply_keys(&settings);
         // the quick search has a shortcut by default, so the hook is always on, as in the original; only in place of
         // the taskbar while this is a test
@@ -591,6 +603,7 @@ impl Dock {
             save,
             folder: folder.to_path_buf(),
             top_bar: RefCell::default(),
+            desks: RefCell::new(shell::virtual_desktops::read()),
             monitor_sampler: RefCell::default(),
             sample: Cell::default(),
             monitor_text: RefCell::default(),
@@ -1223,6 +1236,7 @@ impl Dock {
             !items.hidden.is_empty(),
             &self.signs.borrow(),
             self.texts_width(),
+            self.desks_shown(),
             (screen.right - screen.left) as f32 / scale,
         );
         let px = |points: f32| (points * scale).round() as i32;
@@ -1346,7 +1360,12 @@ impl Dock {
         let clock = places.clock.map(add).transpose()?;
         let monitor = places.monitor.map(add).transpose()?;
         let keys = places.keys.map(add).transpose()?;
+        let desks = match (places.desks.first(), places.desks.last()) {
+            (Some(a), Some(b)) => Some(add(Rect::new(a.x, a.y, b.x + b.w - a.x, a.h))?),
+            _ => None,
+        };
         *self.layers.borrow_mut() = Some(Rc::new(Layers {
+            desks,
             monitor,
             keys,
             places,
@@ -1370,7 +1389,55 @@ impl Dock {
         self.draw_status()?;
         self.draw_language()?;
         self.draw_texts()?;
+        self.draw_desks()?;
         self.draw_clock()
+    }
+
+    fn draw_desks(&self) -> Result<()> {
+        self.redraw_bar();
+        let Some(l) = self.layers() else {
+            return Ok(());
+        };
+        let (Some(layer), Some(first)) = (&l.desks, l.places.desks.first()) else {
+            return Ok(());
+        };
+        let ui = self.window.ui();
+        let colors = ui.palette();
+        // in the layer: from its start
+        let rects: Vec<Rect> = l
+            .places
+            .desks
+            .iter()
+            .map(|r| Rect::new(r.x - first.x, 0.0, r.w, r.h))
+            .collect();
+        let hot = match self.hot.get() {
+            Some(Part::Desk(i)) => Some(i),
+            _ => None,
+        };
+        let desks = self.desks.borrow();
+        layer.draw(ui, |p| status::paint_desks(p, &rects, &desks, hot, &colors))
+    }
+
+    /// The desktops changed (Windows tells): a different number places the dock again.
+    fn update_desks(&self) -> Result<()> {
+        let new = shell::virtual_desktops::read();
+        let old = self.desks.replace(new.clone());
+        if old == new {
+            Ok(())
+        } else if old.names.len() == new.names.len() {
+            self.draw_desks()
+        } else {
+            self.build()
+        }
+    }
+
+    /// The number of desktops in the dock, 0 when they are not there.
+    fn desks_shown(&self) -> usize {
+        if self.look().settings.show_desktops {
+            self.desks.borrow().names.len()
+        } else {
+            0
+        }
     }
 
     /// The system monitor and Caps / Num Lock in the dock.
@@ -1505,7 +1572,8 @@ impl Dock {
             Part::Desktop,
         ]
         .into_iter();
-        let mut parts = single.chain(extras).chain(apps).chain(tray);
+        let desks = (0..p.desks.len()).map(Part::Desk);
+        let mut parts = single.chain(extras).chain(apps).chain(tray).chain(desks);
         parts.find(|part| place_of(p, *part).is_some_and(|r| r.contains(x, y)))
     }
 
@@ -1547,6 +1615,7 @@ impl Dock {
             self.draw_tray()?;
             self.draw_status()?;
             self.draw_language()?;
+            self.draw_desks()?;
             self.draw_clock()?;
         }
         Ok(())
@@ -1586,6 +1655,12 @@ impl Dock {
                 n if n > 0 => format!("{} ({n})", t("Recycle Bin")),
                 _ => t("Recycle Bin").to_string(),
             };
+            self.tip.show(&text, self.above(self.mid(r)));
+        }
+        if let Some(Part::Desk(i)) = new
+            && let Some(r) = self.layers().and_then(|l| l.places.desks.get(i).copied())
+        {
+            let text = status::desk_tip(&self.desks.borrow(), i);
             self.tip.show(&text, self.above(self.mid(r)));
         }
         if new == Some(Part::Lang)
@@ -1678,6 +1753,10 @@ impl Dock {
             (Button::Left, Some(p)) => self.click(p),
             (Button::Right, _) => self.open_menu(part, self.along(x, y)),
             (Button::Middle, Some(Part::App(i))) => self.start_app(i, true),
+            (Button::Middle, Some(Part::Desk(i))) => {
+                status::desk_click(&self.desks.borrow(), i, true);
+                Ok(())
+            }
             _ => Ok(()),
         }
     }
@@ -1772,6 +1851,10 @@ impl Dock {
                 .open(self.language_menu(), self.above(self.mid(r))),
             Part::Extra(Extra::Search) => {
                 self.start.toggle(self.start_point(), &self.look().settings)
+            }
+            Part::Desk(i) => {
+                status::desk_click(&self.desks.borrow(), i, false);
+                Ok(())
             }
             // Win + D
             Part::Desktop => {
@@ -2846,6 +2929,7 @@ impl Dock {
                 self.soon();
                 // the foreground changed, or a window moved
                 self.check_full_screen()?;
+                self.update_desks()?;
                 self.update_language()
             }
             // nothing moves under a pressed button, the click would be lost
@@ -2897,6 +2981,7 @@ impl Dock {
                     arrow,
                     &self.signs.borrow(),
                     self.texts_width(),
+                    self.desks_shown(),
                     (screen.right - screen.left) as f32 / scale,
                 );
                 if self.layers().is_some_and(|l| l.places == places) {
