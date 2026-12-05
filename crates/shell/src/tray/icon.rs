@@ -1,11 +1,10 @@
 //! The icons of the notification area and what apps say about them. No windows of the dock here.
 
 use std::sync::Arc;
-use windows::Win32::Foundation::{CloseHandle, HWND, POINT, RECT};
-use windows::Win32::System::Threading::*;
+use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{GUID, PWSTR};
+use windows::core::GUID;
 
 /// What an app sends with `Shell_NotifyIcon`. Handles have 32 bits in it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -99,7 +98,7 @@ impl Message {
 pub struct IconHandle(usize);
 
 impl IconHandle {
-    fn copy(icon: usize) -> Option<Arc<IconHandle>> {
+    pub(crate) fn copy(icon: usize) -> Option<Arc<IconHandle>> {
         // SAFETY: a plain call, it fails for an icon that is gone.
         let copy = unsafe { CopyIcon(HICON(icon as *mut _)) }.ok()?;
         Some(Arc::new(IconHandle(copy.0 as usize)))
@@ -415,18 +414,7 @@ impl TrayIcon {
 
 /// The program file of a window.
 pub fn program_of(window: HWND) -> Option<String> {
-    let mut path = [0u16; 1024];
-    let (mut process, mut len) = (0, path.len() as u32);
-    // SAFETY: the buffer passes its length; the handle is closed after its use.
-    unsafe {
-        GetWindowThreadProcessId(window, Some(&mut process));
-        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process).ok()?;
-        let out = PWSTR(path.as_mut_ptr());
-        let read = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, out, &mut len);
-        let _ = CloseHandle(p);
-        read.ok()?;
-    }
-    Some(String::from_utf16_lossy(&path[..len as usize]))
+    crate::programs::program(crate::taskbar::process_of(window))
 }
 
 #[cfg(test)]

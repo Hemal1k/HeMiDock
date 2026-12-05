@@ -9,6 +9,7 @@ path = "src/main.rs"
 
 [dependencies]
 config.workspace = true
+logic.workspace = true
 shell.workspace = true
 ui.workspace = true
 windows-numerics.workspace = true

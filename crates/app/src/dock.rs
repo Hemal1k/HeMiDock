@@ -1,16 +1,24 @@
 //! The dock: the Start button, pinned apps and the clock.
 
+use crate::apps::{self, Entry, Kind, Known};
 use crate::clock;
 use crate::layout::{Content, Places, Sizes, places};
 use crate::search::Search;
 use crate::tray::{Clicks, Items, Overflow, cursor};
 use config::{Pin, Settings};
+use logic::text::{t, t1};
+use shell::programs;
+use shell::tasks::{TaskWindow, Tasks};
 use shell::tray::{MouseEvent, Tray};
 use shell::{AppBar, Edge, HiddenTaskbar};
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
+use std::time::{Duration, Instant};
 use ui::*;
 use windows::Win32::Foundation::{POINT, RECT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_SHIFT};
 use windows::core::Result;
 
 /// What the mouse can point at.
@@ -27,35 +35,36 @@ pub enum Part {
 pub struct Look {
     settings: Settings,
     pub sizes: Sizes,
-    icons: Vec<Pixels>,
-    names: Vec<String>,
+    pub entries: Vec<Entry>,
+    icons: Vec<Option<Rc<Pixels>>>,
     time: RefCell<(String, String)>,
 }
 
 impl Look {
-    pub fn new(settings: Settings, pins: &[Pin], scale: f32) -> Look {
+    /// `old` = its icons are used again.
+    pub fn new(settings: Settings, entries: Vec<Entry>, scale: f32, old: Option<&Look>) -> Look {
         let sizes = Sizes::new(&settings);
         // sharp also when magnified
         let px = (sizes.icon * sizes.magnification * scale).round() as u32;
-        let mut look = Look {
+        let icon = |e: &Entry| {
+            let known = old.and_then(|o| {
+                let i = o.entries.iter().position(|k| k.icon == e.icon)?;
+                o.icons[i].clone()
+            });
+            let read = || shell_icon(&e.icon, px).ok().map(Rc::new);
+            match known.filter(|k| k.w == px) {
+                _ if e.kind != Kind::App => None,
+                None => read(),
+                known => known,
+            }
+        };
+        let look = Look {
+            icons: entries.iter().map(icon).collect(),
+            entries,
             settings,
             sizes,
-            icons: vec![],
-            names: vec![],
             time: RefCell::default(),
         };
-        for pin in pins {
-            let path = match (&pin.path, &pin.app_id) {
-                (Some(p), _) => p.clone(),
-                (None, Some(id)) => format!(r"shell:AppsFolder\{id}"),
-                _ => continue,
-            };
-            // an app that is gone has no icon and no place
-            if let Ok(icon) = shell_icon(&path, px) {
-                look.icons.push(icon);
-                look.names.push(pin.name.clone().unwrap_or_default());
-            }
-        }
         look.tick();
         look
     }
@@ -80,8 +89,15 @@ impl Look {
         let time = self.time.borrow();
         let [a, b] = self.clock_styles();
         let clock = gfx.measure(&time.0, a).max(gfx.measure(&time.1, b)) + 16.0;
+        let slot = self.sizes.slot;
+        let width = |e: &Entry| match e.kind {
+            Kind::App => slot,
+            Kind::Space => slot * 0.5,
+            Kind::Line => 13.0,
+        };
+        let apps: Vec<f32> = self.entries.iter().map(width).collect();
         let content = Content {
-            apps: self.icons.len(),
+            apps: &apps,
             tray,
             arrow,
             clock,
@@ -107,6 +123,72 @@ impl Look {
         });
     }
 
+    /// An icon, or a gap between icons, in a place of this width.
+    fn app(&self, p: &Painter, i: usize, width: f32, c: &Palette) {
+        let (slot, size) = (self.sizes.slot, self.sizes.icon);
+        let place = Rect::new(0.0, 0.0, width, slot);
+        let e = &self.entries[i];
+        if e.kind == Kind::Line {
+            let h = slot * 0.6;
+            let r = Rect::new((width - 1.0) / 2.0, (slot - h) / 2.0, 1.0, h);
+            p.fill(r, 0.0, c.divider);
+        }
+        if e.kind != Kind::App {
+            return;
+        }
+        let at = place.inset((slot - size) / 2.0);
+        match &self.icons[i] {
+            Some(icon) => p.picture(icon, at),
+            None => p.glyph('\u{E737}', place, (size * 0.7).round(), c.text),
+        }
+        if let Some(icon) = e.windows.iter().find_map(|w| w.overlay.as_ref()) {
+            let half = size * 0.5;
+            if let Ok(picture) = icon_pixels(icon.get(), (half * 2.0) as u32) {
+                let (x, y) = (at.x + half + 3.0, at.y + half + 3.0);
+                p.picture(&picture, Rect::new(x, y, half, half));
+            }
+        }
+    }
+
+    /// Behind the icons of windows that call for attention.
+    fn attention(&self, p: &Painter, places: &Places) {
+        for (r, e) in places.apps.iter().zip(&self.entries) {
+            if e.flashing() {
+                p.fill(r.inset(2.0), 6.0, Color(0xB2F7_8C1E));
+            }
+        }
+    }
+
+    /// Which apps run, and how far they are.
+    fn marks(
+        &self,
+        p: &Painter,
+        places: &Places,
+        starting: &HashMap<String, Instant>,
+        c: &Palette,
+    ) {
+        for (r, e) in places.apps.iter().zip(&self.entries) {
+            let mark = |w: f32, color| {
+                let place = Rect::new(r.x + (r.w - w) / 2.0, r.y + r.h - 4.0, w, 3.0);
+                p.fill(place, 1.5, color);
+                place
+            };
+            let runs = !e.windows.is_empty() || starting.contains_key(e.key());
+            if let Some(progress) = e.progress() {
+                let mut done = mark(self.sizes.icon, c.text3);
+                done.w *= progress;
+                p.fill(done, 1.5, c.accent);
+            } else if !self.settings.show_running_indicator || !runs {
+            } else if e.flashing() {
+                mark(14.0, c.caution);
+            } else if e.active() {
+                mark(14.0, c.accent);
+            } else {
+                mark(5.0, c.text2);
+            }
+        }
+    }
+
     fn clock(&self, p: &Painter, r: Rect, c: &Palette) {
         let time = self.time.borrow();
         let [a, b] = self.clock_styles();
@@ -125,9 +207,11 @@ impl Look {
         if let Some(r) = places.start {
             p.at(r.x, r.y, |p| self.start(p));
         }
-        for (r, icon) in places.apps.iter().zip(&self.icons) {
-            p.picture(icon, r.inset((r.w - self.sizes.icon) / 2.0));
+        self.attention(p, places);
+        for (i, r) in places.apps.iter().enumerate() {
+            p.at(r.x, r.y, |p| self.app(p, i, r.w, c));
         }
+        self.marks(p, places, &HashMap::new(), c);
         if let Some(r) = places.clock {
             self.clock(p, r, c);
         }
@@ -148,9 +232,12 @@ fn place_of(p: &Places, part: Part) -> Option<Rect> {
 struct Layers {
     places: Places,
     highlight: Layer,
+    /// As wide as the dock, like the two below.
+    attention: Layer,
     start: Option<Layer>,
     apps: Vec<Layer>,
-    /// The tray icons and the arrow, as wide as the dock.
+    marks: Layer,
+    /// The tray icons and the arrow.
     tray: Layer,
     clock: Option<Layer>,
 }
@@ -165,6 +252,7 @@ pub struct TrayParts {
 }
 
 pub struct Dock {
+    me: OnceCell<Weak<Dock>>,
     tray: RefCell<Option<Rc<TrayParts>>>,
     items: RefCell<Rc<Items>>,
     tip: Rc<Tooltip>,
@@ -174,7 +262,17 @@ pub struct Dock {
     window: Rc<Window>,
     menu: Rc<Menu>,
     search: Rc<Search>,
-    pins: Vec<Pin>,
+    tasks: Tasks,
+    known: Known,
+    pins: RefCell<Vec<Pin>>,
+    /// Where changed pins are written.
+    save: Option<PathBuf>,
+    /// Apps started from here that have no window yet.
+    starting: RefCell<HashMap<String, Instant>>,
+    /// The mouse button is down there.
+    pressed: Cell<Option<Part>>,
+    /// An update comes soon.
+    waiting: Cell<bool>,
     look: RefCell<Rc<Look>>,
     layers: RefCell<Option<Rc<Layers>>>,
     hot: Cell<Option<Part>>,
@@ -184,6 +282,8 @@ pub struct Dock {
 }
 
 const TICK: usize = 1;
+/// Many changes come at once: they are shown together.
+const SOON: usize = 2;
 
 impl Dock {
     /// On the monitor with the point, or on the main one.
@@ -191,12 +291,18 @@ impl Dock {
         ui: &Rc<Ui>,
         settings: Settings,
         pins: Vec<Pin>,
+        save: Option<PathBuf>,
         monitor: Option<POINT>,
         taskbar: Option<HiddenTaskbar>,
     ) -> Result<Rc<Dock>> {
         let (_, scale) = monitor_work_area(monitor);
         let window = Window::new(ui, crate::TITLE, WindowKind::Bar)?;
+        let waker = window.waker();
+        let tasks = Tasks::new(move || waker.wake())?;
+        let known = Known::default();
+        let entries = apps::entries(&pins, tasks.list(), &known);
         let dock = Rc::new(Dock {
+            me: OnceCell::new(),
             tray: RefCell::default(),
             items: RefCell::default(),
             tip: Tooltip::new(ui)?,
@@ -205,14 +311,21 @@ impl Dock {
             window,
             menu: Menu::new(ui)?,
             search: Search::new(ui)?,
-            look: RefCell::new(Rc::new(Look::new(settings, &pins, scale))),
-            pins,
+            look: RefCell::new(Rc::new(Look::new(settings, entries, scale, None))),
+            tasks,
+            known,
+            pins: RefCell::new(pins),
+            save,
+            starting: RefCell::default(),
+            pressed: Cell::default(),
+            waiting: Cell::default(),
             layers: RefCell::default(),
             hot: Cell::default(),
             magnifying: Cell::default(),
             monitor,
         });
         let weak: Weak<Dock> = Rc::downgrade(&dock);
+        let _ = dock.me.set(weak.clone());
         dock.window.set_handler(weak);
         dock.build()?;
         dock.window.show();
@@ -223,7 +336,7 @@ impl Dock {
     /// Takes the tray icons over from Explorer.
     pub fn start_tray(&self, pins: Vec<String>) -> Result<()> {
         let waker = self.window.waker();
-        let tray = Rc::new(Tray::new(move || waker.wake())?);
+        let tray = Rc::new(Tray::new(&self.tasks, move || waker.wake())?);
         *self.tray.borrow_mut() = Some(Rc::new(TrayParts {
             overflow: Overflow::new(self.window.ui(), tray.clone())?,
             tray,
@@ -262,6 +375,65 @@ impl Dock {
         } else {
             self.build()
         }
+    }
+
+    fn soon(&self) {
+        // not again and again: the timer would start from the beginning each time
+        if !self.waiting.replace(true) {
+            self.window.timer(SOON, 30);
+        }
+    }
+
+    fn update_apps(&self) -> Result<()> {
+        let old = self.look();
+        let new = apps::entries(&self.pins.borrow().clone(), self.tasks.list(), &self.known);
+        if new == old.entries {
+            return Ok(());
+        }
+        let has_window = |key: &String| new.iter().any(|e| e.key() == key && !e.windows.is_empty());
+        self.starting.borrow_mut().retain(|key, _| !has_window(key));
+        let calls = |e: &Entry| {
+            let already = |o: &Entry| o.flashing() && o.same_icon(e);
+            e.flashing() && !old.entries.iter().any(already)
+        };
+        let calling: Vec<usize> = (0..new.len()).filter(|&i| calls(&new[i])).collect();
+        let pairs = old.entries.iter().zip(&new);
+        let same = old.entries.len() == new.len() && pairs.clone().all(|(a, b)| a.same_icon(b));
+        let picture = |e: &Entry| e.windows.iter().find_map(|w| w.overlay.clone());
+        let other = pairs.map(|(a, b)| picture(a) != picture(b));
+        let redraw: Vec<bool> = other.collect();
+        let scale = self.window.scale();
+        let look = Look::new(old.settings.clone(), new, scale, Some(&old));
+        *self.look.borrow_mut() = Rc::new(look);
+        if same {
+            for i in (0..redraw.len()).filter(|&i| redraw[i]) {
+                self.draw_app(i)?;
+            }
+            self.draw_marks()?;
+        } else {
+            self.build()?;
+        }
+        calling.into_iter().try_for_each(|i| self.hop(i))
+    }
+
+    fn draw_app(&self, i: usize) -> Result<()> {
+        let Some(l) = self.layers() else {
+            return Ok(());
+        };
+        let (ui, look) = (self.window.ui(), self.look());
+        let (layer, r) = (&l.apps[i], l.places.apps[i]);
+        layer.draw(ui, |p| look.app(p, i, r.w, &ui.palette()))
+    }
+
+    fn draw_marks(&self) -> Result<()> {
+        let Some(l) = self.layers() else {
+            return Ok(());
+        };
+        let (ui, look) = (self.window.ui(), self.look());
+        l.attention.draw(ui, |p| look.attention(p, &l.places))?;
+        let starting = self.starting.borrow();
+        l.marks
+            .draw(ui, |p| look.marks(p, &l.places, &starting, &ui.palette()))
     }
 
     fn draw_tray(&self) -> Result<()> {
@@ -327,33 +499,39 @@ impl Dock {
         };
         let highlight = add(slot)?;
         highlight.draw(ui, |p| p.fill(slot, 6.0, ui.palette().hover))?;
+        let whole = Rect::new(0.0, 0.0, places.width, look.sizes.height());
+        let attention = add(whole)?;
+        if ui.speed() > 0.0 {
+            motion::pulse(&attention.visual()?)?;
+        }
         let start = places.start.map(add).transpose()?;
         if let Some(l) = &start {
             l.draw(ui, |p| look.start(p))?;
         }
-        let mut apps = vec![];
-        for (r, icon) in places.apps.iter().zip(&look.icons) {
-            let l = add(*r)?;
-            let at = slot.inset((slot.w - look.sizes.icon) / 2.0);
-            l.draw(ui, |p| p.picture(icon, at))?;
-            apps.push(l);
+        let apps: Vec<Layer> = places.apps.iter().map(|r| add(*r)).collect::<Result<_>>()?;
+        for (i, (l, r)) in apps.iter().zip(&places.apps).enumerate() {
+            l.draw(ui, |p| look.app(p, i, r.w, &ui.palette()))?;
         }
+        let marks = add(whole)?;
         if ui.speed() > 0.0 {
             for l in apps.iter().chain(&start) {
                 motion::soften_scale(&l.visual()?, 100.0 * ui.speed())?;
             }
         }
-        let tray = add(Rect::new(0.0, 0.0, places.width, look.sizes.height()))?;
+        let tray = add(whole)?;
         let clock = places.clock.map(add).transpose()?;
         *self.layers.borrow_mut() = Some(Rc::new(Layers {
             places,
             highlight,
+            attention,
             start,
             apps,
+            marks,
             tray,
             clock,
         }));
         self.point(None)?;
+        self.draw_marks()?;
         self.draw_tray()?;
         self.draw_clock()
     }
@@ -398,7 +576,10 @@ impl Dock {
             return Ok(());
         };
         let look = self.look();
-        let icon = hot.filter(|h| matches!(h, Part::Start | Part::App(_)));
+        let icon = hot.filter(|h| match h {
+            Part::App(i) => look.entries[*i].kind == Kind::App,
+            h => *h == Part::Start,
+        });
         // the magnification starts over an icon and stays until the mouse leaves the dock
         let wave = at.is_some() && (icon.is_some() || self.magnifying.get());
         self.magnifying.set(wave);
@@ -440,10 +621,27 @@ impl Dock {
             at.x = (place.left + place.right) / 2;
             self.tip.show(&icon.title, at);
         }
+        if let Some(Part::App(i)) = new
+            && let Some(l) = self.layers()
+        {
+            let (look, r) = (self.look(), l.places.apps[i]);
+            if look.settings.show_app_names {
+                let e = &look.entries[i];
+                let text = match e.windows.len() {
+                    0 | 1 => e.name.clone(),
+                    n => format!("{} ({n})", e.name),
+                };
+                self.tip.show(&text, self.above(r.x + r.w / 2.0));
+            }
+        }
     }
 
     fn release(&self, button: Button, x: f32, y: f32) -> Result<()> {
         let part = self.under(x, y);
+        // pressed somewhere else
+        if self.pressed.take() != part {
+            return Ok(());
+        }
         if let Some(Part::Tray(i)) = part {
             if let (Some(t), Some((icon, place))) = (self.tray(), self.tray_icon(i)) {
                 self.tip.hide();
@@ -453,10 +651,16 @@ impl Dock {
             }
             return Ok(());
         }
-        match button {
-            Button::Left => part.map_or(Ok(()), |p| self.click(p)),
-            Button::Right => self.open_menu(part, x),
-            Button::Middle => Ok(()),
+        self.tip.hide();
+        match (button, part) {
+            // SAFETY: a plain call.
+            (Button::Left, Some(Part::App(i))) if unsafe { GetKeyState(VK_SHIFT.0.into()) } < 0 => {
+                self.start_app(i, true)
+            }
+            (Button::Left, Some(p)) => self.click(p),
+            (Button::Right, _) => self.open_menu(part, x),
+            (Button::Middle, Some(Part::App(i))) => self.start_app(i, true),
+            _ => Ok(()),
         }
     }
 
@@ -483,26 +687,157 @@ impl Dock {
                 t.overflow.toggle(self.items().hidden.clone(), size, at)
             }),
             Part::Start => self.search.toggle(self.above(r.x + r.w / 2.0)),
-            // the prototype starts nothing, it only shows the hop of a starting app
-            Part::App(i) if self.window.ui().speed() > 0.0 => {
-                let hop = ((r.w - self.look().sizes.icon) / 2.0).max(3.0) * self.window.scale();
-                let at = l.apps[i].pixel_place(r.x, r.y);
-                // HeMiDock has its own speeds for the hop
-                let speed = match self.look().settings.animation_speed {
-                    0 => 1.6,
-                    1 => 1.2,
-                    _ => 1.0,
-                };
-                motion::bounce(&l.apps[i].visual()?, at, hop, speed)
+            Part::App(i) => {
+                let look = self.look();
+                match look.entries[i].windows.as_slice() {
+                    [] => self.start_app(i, false),
+                    [one] => {
+                        one.activate();
+                        Ok(())
+                    }
+                    all => {
+                        let items = all.iter().map(|w| window_item(&look.entries[i], w));
+                        self.menu.open(items.collect(), self.above(r.x + r.w / 2.0))
+                    }
+                }
             }
             _ => Ok(()),
         }
     }
 
-    fn open_menu(&self, part: Option<Part>, x: f32) -> Result<()> {
+    /// The icon jumps: its app starts or calls.
+    fn hop(&self, i: usize) -> Result<()> {
+        let (Some(l), look) = (self.layers(), self.look()) else {
+            return Ok(());
+        };
+        if self.window.ui().speed() <= 0.0 {
+            return Ok(());
+        }
+        let r = l.places.apps[i];
+        let height = ((r.w - look.sizes.icon) / 2.0).max(3.0) * self.window.scale();
+        let at = l.apps[i].pixel_place(r.x, r.y);
+        // HeMiDock has its own speeds for the hop
+        let speed = match look.settings.animation_speed {
+            0 => 1.6,
+            1 => 1.2,
+            _ => 1.0,
+        };
+        motion::bounce(&l.apps[i].visual()?, at, height, speed)
+    }
+
+    fn start_app(&self, i: usize, new_window: bool) -> Result<()> {
+        let look = self.look();
+        let e = &look.entries[i];
+        if e.kind != Kind::App {
+            return Ok(());
+        }
+        let pins = self.pins.borrow();
+        let pin = e.pin.and_then(|p| pins.get(p));
+        let arguments = pin.and_then(|p| p.arguments.as_deref()).unwrap_or_default();
+        match &e.program {
+            // its shortcut only brings up the open window
+            Some(p) if new_window && *p == apps::explorer() => programs::open(p, "", false),
+            Some(p) if pin.is_none() && !e.icon.starts_with("shell:") => {
+                programs::open(p, "", false)
+            }
+            _ => programs::open(&e.icon, arguments, false),
+        }
+        self.starting
+            .borrow_mut()
+            .insert(e.key().into(), Instant::now());
+        self.draw_marks()?;
+        self.hop(i)
+    }
+
+    /// Something for a menu to do with the dock.
+    fn later(&self, run: impl Fn(&Dock) -> Result<()> + 'static) -> impl Fn() + 'static {
+        let me = self.me.get().cloned().unwrap_or_default();
+        move || {
+            if let Some(Err(e)) = me.upgrade().map(|d| run(&d)) {
+                eprintln!("{e}");
+            }
+        }
+    }
+
+    fn change_pins(&self, change: impl FnOnce(&mut Vec<Pin>)) -> Result<()> {
+        change(&mut self.pins.borrow_mut());
+        if let Some(folder) = &self.save {
+            let text = Pin::write_all(&self.pins.borrow());
+            if let Err(e) = std::fs::write(folder.join("pinned.json"), text) {
+                eprintln!("pinned.json: {e}");
+            }
+        }
+        self.update_apps()
+    }
+
+    fn app_menu(&self, i: usize) -> Vec<MenuItem> {
+        let look = self.look();
+        let e = &look.entries[i];
         let mut items = vec![];
-        if let Some(Part::App(i)) = part {
-            items.push(MenuItem::new('\u{E8A7}', &self.look().names[i], || {}));
+        if e.kind == Kind::App {
+            let start = self.later(move |d| d.start_app(i, false));
+            items.push(MenuItem::new('\u{E8A7}', &e.name, start));
+        }
+        if !e.windows.is_empty() {
+            items.push(MenuItem::line());
+            items.extend(e.windows.iter().map(|w| window_item(e, w)));
+        }
+        items.push(MenuItem::line());
+        let file = e.program.clone().filter(|p| Path::new(p).is_file());
+        if let Some(program) = file {
+            let what = match e.pin {
+                Some(_) => e.icon.clone(),
+                None => program.clone(),
+            };
+            let run = move || programs::open(&what, "", true);
+            items.push(MenuItem::new('\u{E7EF}', t("Run as administrator"), run));
+            let select = format!("/select,\"{program}\"");
+            let show = move || programs::open("explorer.exe", &select, false);
+            items.push(MenuItem::new('\u{E838}', t("Open file location"), show));
+        }
+        if let Some(pin) = e.pin {
+            let text = match e.kind {
+                Kind::App => "Unpin from taskbar",
+                Kind::Space => "Remove space",
+                Kind::Line => "Remove separator",
+            };
+            let known = self.pins.borrow().get(pin).cloned();
+            let remove = self.later(move |d| {
+                d.change_pins(|pins| {
+                    // they may have changed while the menu was open
+                    if pins.get(pin) == known.as_ref() {
+                        pins.remove(pin);
+                    }
+                })
+            });
+            items.push(MenuItem::new('\u{E77A}', t(text), remove));
+        } else if let Some(program) = &e.program {
+            let pin = Pin {
+                path: Some(program.clone()),
+                name: Some(e.name.clone()),
+                ..Default::default()
+            };
+            let add = self.later(move |d| d.change_pins(|pins| pins.push(pin.clone())));
+            items.push(MenuItem::new('\u{E718}', t("Pin to taskbar"), add));
+        }
+        if !e.windows.is_empty() {
+            let text = match e.windows.len() {
+                1 => t("Close window").into(),
+                n => t1("Close all windows ({0})", n),
+            };
+            let all = e.windows.clone();
+            let close = move || all.iter().for_each(TaskWindow::close);
+            items.push(MenuItem::new('\u{E8BB}', text, close));
+        }
+        items
+    }
+
+    fn open_menu(&self, part: Option<Part>, x: f32) -> Result<()> {
+        let mut items = match part {
+            Some(Part::App(i)) => self.app_menu(i),
+            _ => vec![],
+        };
+        if !items.is_empty() {
             items.push(MenuItem::line());
         }
         items.push(MenuItem::new('\u{E7E8}', "Ukončit prototyp", quit));
@@ -512,8 +847,12 @@ impl Dock {
     fn handle(&self, e: Event) -> Result<()> {
         match e {
             Event::Move(x, y) => self.point(Some((x, y))),
-            Event::Leave => self.point(None),
+            Event::Leave => {
+                self.pressed.set(None);
+                self.point(None)
+            }
             Event::Down(b, x, y) => {
+                self.pressed.set(self.under(x, y));
                 if let Some(Part::Tray(i)) = self.under(x, y)
                     && let (Some(t), Some((icon, _))) = (self.tray(), self.tray_icon(i))
                 {
@@ -522,16 +861,35 @@ impl Dock {
                 Ok(())
             }
             Event::Up(b, x, y) => self.release(b, x, y),
-            Event::Wake => self.update_tray(),
+            Event::Wake => {
+                self.soon();
+                Ok(())
+            }
+            // nothing moves under a pressed button, the click would be lost
+            Event::Timer(SOON) if self.pressed.get().is_none() => {
+                self.window.stop_timer(SOON);
+                self.waiting.set(false);
+                self.update_apps()?;
+                self.update_tray()
+            }
             Event::Timer(TICK) => {
                 // a copy: Windows can end the session in the middle of the check
                 let taskbar = self.taskbar.borrow().clone();
                 if let Some(t) = taskbar {
                     t.check();
                 }
-                if self.tray().is_some_and(|t| t.tray.forget_dead()) {
-                    self.update_tray()?;
+                if let Some(t) = self.tray() {
+                    t.tray.forget_dead();
                 }
+                let late = |at: &mut Instant| at.elapsed() > Duration::from_secs(8);
+                let mut starting = self.starting.borrow_mut();
+                let gone = starting.extract_if(|_, at| late(at)).count();
+                drop(starting);
+                if gone > 0 {
+                    self.draw_marks()?;
+                }
+                // some windows come and go without a word
+                self.soon();
                 if !self.look().tick() {
                     return Ok(());
                 }
@@ -548,7 +906,9 @@ impl Dock {
             }
             Event::Scale => {
                 let (_, scale) = monitor_work_area(self.monitor);
-                let new = Look::new(self.look().settings.clone(), &self.pins, scale);
+                let old = self.look();
+                let (s, entries) = (old.settings.clone(), old.entries.clone());
+                let new = Look::new(s, entries, scale, None);
                 *self.look.borrow_mut() = Rc::new(new);
                 self.read_tray(scale);
                 self.build()
@@ -571,6 +931,21 @@ impl Dock {
             _ => Ok(()),
         }
     }
+}
+
+fn window_item(e: &Entry, w: &TaskWindow) -> MenuItem {
+    let title = if w.title.trim().is_empty() {
+        &e.name
+    } else {
+        &w.title
+    };
+    let mut text: String = title.chars().take(47).collect();
+    if text.len() < title.len() {
+        text.push('…');
+    }
+    let glyph = if w.active { '\u{E73E}' } else { ' ' };
+    let w = w.clone();
+    MenuItem::new(glyph, text, move || w.activate())
 }
 
 impl Handler for Dock {

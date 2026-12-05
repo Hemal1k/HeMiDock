@@ -1,7 +1,9 @@
 //! What the dock does in place of the taskbar of Windows.
 
 mod appbar;
+pub mod programs;
 mod taskbar;
+pub mod tasks;
 pub mod tray;
 pub mod watchdog;
 

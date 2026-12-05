@@ -1,6 +1,7 @@
 //! HeMiDock in Rust: a try-out next to the real HeMiDock.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod apps;
 mod clock;
 mod dock;
 mod layout;
@@ -14,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use ui::Ui;
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, POINT};
+use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::System::Threading::*;
 use windows::core::{PCWSTR, Result, w};
 
@@ -78,9 +80,27 @@ fn load(folder: &Path) -> (Settings, Vec<Pin>) {
     (settings, pins)
 }
 
+/// The shared language of the HeMi apps comes before the one in the settings.
+fn czech(own: i32) -> bool {
+    let shared = std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join(r"HeMi\language.txt"));
+    let shared = shared.and_then(|f| std::fs::read_to_string(f).ok());
+    match (shared.as_deref().map(str::trim), own) {
+        (Some("cs"), _) => true,
+        (Some("en"), _) => false,
+        (Some("auto"), _) | (_, 0) => {
+            // SAFETY: a plain call; the low bits are the language: Czech or Slovak.
+            matches!(unsafe { GetUserDefaultUILanguage() } & 0x3FF, 0x05 | 0x1B)
+        }
+        (_, own) => own == 2,
+    }
+}
+
 fn start(o: Options) -> Result<ExitCode> {
+    // only the copy for tests is written to
+    let save = o.config.is_none().then(config::test_folder);
     let folder = o.config.unwrap_or_else(config::test_folder);
     let (settings, pins) = load(&folder);
+    logic::text::set_czech(czech(settings.language));
     // two docks would fight for the taskbar
     if runs(w!("HeMiDock_SingleInstance")) {
         eprintln!("HeMiDock is running, close it first.");
@@ -109,7 +129,7 @@ fn start(o: Options) -> Result<ExitCode> {
         watchdog::start(before)?;
     }
     let taskbar = o.hide_taskbar.then(|| HiddenTaskbar::new(before));
-    let dock = Dock::new(&ui, settings, pins, o.monitor, taskbar)?;
+    let dock = Dock::new(&ui, settings, pins, save, o.monitor, taskbar)?;
     if o.tray {
         let pins = std::fs::read_to_string(folder.join("tray.json"));
         let pins = pins.ok().and_then(|t| config::tray::read(&t));
@@ -160,11 +180,26 @@ mod tests {
     /// The interface in pictures: to look at it and to compare it without opening any window.
     fn render(ui: &Ui, folder: &Path, settings: &Settings, pins: &[Pin]) -> Result<()> {
         let gfx = ui.gfx();
+        let window = |app: &str, flashing: bool, progress: Option<f32>| shell::tasks::TaskWindow {
+            app: app.into(),
+            program: app.into(),
+            active: !flashing && progress.is_none(),
+            flashing,
+            progress,
+            ..Default::default()
+        };
+        let windows = vec![
+            window(&apps::explorer(), false, None),
+            window(r"C:\Windows\notepad.exe", true, None),
+            window(r"C:\Windows\regedit.exe", false, Some(0.4)),
+            window(r"C:\nothing.exe", false, None),
+        ];
+        let entries = apps::entries(pins, windows, &apps::Known::default());
         for (light, name, back) in [(false, "dark", 0xFF20_2020), (true, "light", 0xFFF3_F3F3)] {
             let colors = Palette::new(light, ui.palette().accent);
             let back = Color(back);
             for scale in [1.0, 1.5] {
-                let look = Look::new(settings.clone(), pins, scale);
+                let look = Look::new(settings.clone(), entries.clone(), scale, None);
                 let places = look.places(gfx, 0, false);
                 let (w, h) = (places.width, look.sizes.height());
                 let hot = Some(Part::App(0));

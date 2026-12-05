@@ -68,15 +68,16 @@ pub struct Places {
 
 /// What is in the dock.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Content {
-    pub apps: usize,
+pub struct Content<'a> {
+    /// The widths of the icons and gaps.
+    pub apps: &'a [f32],
     pub tray: usize,
     pub arrow: bool,
     /// The width of the clock.
     pub clock: f32,
 }
 
-pub fn places(s: &Settings, sizes: &Sizes, content: Content) -> Places {
+pub fn places(s: &Settings, sizes: &Sizes, content: Content<'_>) -> Places {
     let Content {
         apps,
         tray,
@@ -93,10 +94,13 @@ pub fn places(s: &Settings, sizes: &Sizes, content: Content) -> Places {
     if start.is_some() {
         x += sizes.slot + GAP;
     }
-    let step = sizes.slot + sizes.spacing;
-    let places = (0..apps).map(|i| slot(x + i as f32 * step)).collect();
-    if apps > 0 {
-        x += apps as f32 * step - sizes.spacing;
+    let mut places = vec![];
+    for &w in apps {
+        places.push(Rect::new(x, 3.0, w, sizes.slot));
+        x += w + sizes.spacing;
+    }
+    if !apps.is_empty() {
+        x -= sizes.spacing;
     }
     if tray > 0 || arrow || s.show_clock {
         x += GAP + DIVIDER;
@@ -155,7 +159,7 @@ mod tests {
         let s = Settings::default();
         let z = Sizes::new(&s);
         let content = Content {
-            apps: 3,
+            apps: &[z.slot; 3],
             tray: 2,
             arrow: true,
             clock: 60.0,

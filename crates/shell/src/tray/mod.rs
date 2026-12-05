@@ -10,6 +10,7 @@ pub use follow::follow;
 pub use icon::{IconHandle, MouseButton, MouseEvent, TrayIcon};
 
 use crate::taskbar::explorer_taskbar;
+use crate::tasks::{self, Tasks};
 use icon::{Icons, Message};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -25,6 +26,8 @@ use windows::core::{PCWSTR, Result, w};
 
 const TRAY: PCWSTR = w!("Shell_TrayWnd");
 const NOTIFY: PCWSTR = w!("TrayNotifyWnd");
+/// The window `ITaskbarList` of apps writes to.
+const LIST: PCWSTR = w!("TaskbandHWND");
 
 struct Shared {
     icons: Mutex<Icons>,
@@ -46,8 +49,10 @@ pub struct Tray {
 }
 
 impl Tray {
-    /// `changed` is called on another thread when an icon comes, changes or goes.
-    pub fn new(changed: impl Fn() + Send + Sync + 'static) -> Result<Tray> {
+    /// `changed` is called on another thread when an icon comes, changes or goes. What apps show on their taskbar icon goes to
+    /// `tasks` from now on.
+    pub fn new(tasks: &Tasks, changed: impl Fn() + Send + Sync + 'static) -> Result<Tray> {
+        let list = tasks.window().0 as usize;
         let shared = Arc::new(Shared {
             icons: Mutex::default(),
             auto_hide: AtomicBool::default(),
@@ -58,7 +63,7 @@ impl Tray {
         let thread = std::thread::Builder::new()
             .name("tray".into())
             .spawn(move || {
-                let server = Server::start(for_thread);
+                let server = Server::start(for_thread, list);
                 // SAFETY: a plain call.
                 let id = unsafe { GetCurrentThreadId() };
                 let _ = ready.send(server.as_ref().map(|_| id).map_err(Clone::clone));
@@ -69,6 +74,7 @@ impl Tray {
             })
             .map_err(|_| Error::from_thread())?;
         let id = started.recv().map_err(|_| Error::from_thread())??;
+        tasks::announce();
         Ok(Tray {
             shared,
             thread: Some(thread),
@@ -105,6 +111,7 @@ impl Drop for Tray {
         let asked = unsafe { PostThreadMessageW(self.id, WM_QUIT, WPARAM(0), LPARAM(0)) };
         if let (Ok(()), Some(thread)) = (asked, self.thread.take()) {
             let _ = thread.join();
+            tasks::announce();
         }
     }
 }
@@ -133,7 +140,7 @@ thread_local! {
 }
 
 impl Server {
-    fn start(shared: Arc<Shared>) -> Result<()> {
+    fn start(shared: Arc<Shared>, list: usize) -> Result<()> {
         // SAFETY: plain calls; the window procedure lives as long as the program.
         let tray = unsafe {
             let instance: HINSTANCE = GetModuleHandleW(None)?.into();
@@ -171,6 +178,7 @@ impl Server {
                 let _ = DestroyWindow(tray);
                 return Err(e);
             }
+            SetPropW(tray, LIST, Some(HANDLE(list as *mut _)))?;
             tray
         };
         let server = Rc::new(Server {
@@ -272,7 +280,10 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         // SAFETY: the own window, on its thread; the inner one goes with it.
-        let _ = unsafe { DestroyWindow(self.tray) };
+        unsafe {
+            let _ = RemovePropW(self.tray, LIST);
+            let _ = DestroyWindow(self.tray);
+        }
         // apps give their icons back to Explorer
         announce();
     }

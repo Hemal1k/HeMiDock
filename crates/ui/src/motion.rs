@@ -81,6 +81,18 @@ pub fn soften_scale(v: &Visual, length: f32) -> Result<()> {
     v.SetImplicitAnimations(&all)
 }
 
+/// Calls for attention, again and again.
+pub fn pulse(v: &Visual) -> Result<()> {
+    let c = v.Compositor()?;
+    let a = c.CreateScalarKeyFrameAnimation()?;
+    a.InsertKeyFrame(0.0, 0.45)?;
+    a.InsertKeyFrame(0.5, 1.0)?;
+    a.InsertKeyFrame(1.0, 0.45)?;
+    a.SetDuration(ms(1800.0))?;
+    a.SetIterationBehavior(windows::UI::Composition::AnimationIterationBehavior::Forever)?;
+    v.StartAnimation(h!("Opacity"), &a)
+}
+
 /// The caret of a text field: on and off without any drawing.
 pub fn blink(v: &Visual) -> Result<()> {
     let c = v.Compositor()?;
