@@ -51,6 +51,51 @@ pub enum Page {
     All,
 }
 
+/// Own name and picture of a pin, or a group of pins (`startpins-own.json`, edit mode of the original).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Own {
+    pub name: Option<String>,
+    pub icon: Option<String>,
+    /// The apps of a group (its key in the pins is "group:…").
+    pub items: Vec<String>,
+}
+
+/// `startpins-own.json`: key of a pin → { Name, IconPath, Items }; the keys without regard to case.
+pub fn read_own(text: &str) -> HashMap<String, Own> {
+    let value: serde_json::Value =
+        serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap_or_default();
+    let Some(map) = value.as_object() else {
+        return HashMap::new();
+    };
+    let text = |v: &serde_json::Value, name: &str| {
+        v.get(name)
+            .and_then(|n| n.as_str())
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(String::from)
+    };
+    map.iter()
+        .map(|(key, v)| {
+            let items = v.get("Items").and_then(|i| i.as_array());
+            let items = items.map_or(vec![], |i| {
+                i.iter()
+                    .filter_map(|k| k.as_str().map(String::from))
+                    .collect()
+            });
+            let own = Own {
+                name: text(v, "Name"),
+                icon: text(v, "IconPath"),
+                items,
+            };
+            (key.to_lowercase(), own)
+        })
+        .collect()
+}
+
+pub fn is_group(key: &str) -> bool {
+    key.starts_with("group:")
+}
+
 #[derive(Default)]
 pub struct Model {
     /// The keys of `startpins.json`.
@@ -65,6 +110,8 @@ pub struct Model {
     pub usage: HashMap<String, u32>,
     /// The signs of numbers in Windows.
     pub numbers: Option<logic::number::Numbers>,
+    /// Own names and pictures of the pins and the groups, by the key in small letters.
+    pub own: HashMap<String, Own>,
 }
 
 /// The letter of all apps a name goes under: without accents, a digit or anything else is "#".
@@ -95,6 +142,38 @@ const MOST_APPS: usize = 8;
 
 impl Model {
     /// The name of a pinned app: from the list of apps, else as the shell calls it.
+    pub fn own(&self, key: &str) -> Option<&Own> {
+        self.own.get(&key.to_lowercase())
+    }
+
+    /// The picture of a pin: its own one, else that of its app.
+    pub fn icon_key<'a>(&'a self, key: &'a str) -> &'a str {
+        self.own(key).and_then(|o| o.icon.as_deref()).unwrap_or(key)
+    }
+
+    /// A pin, or a group with its apps under it when open.
+    fn pinned_rows(&self, key: &str) -> Vec<Row> {
+        if !is_group(key) {
+            return self.pinned(key).map(Row::Item).into_iter().collect();
+        }
+        let Some(group) = self.own(key) else {
+            return vec![];
+        };
+        let open = self.open.contains(key);
+        let name = group.name.clone();
+        let mut rows = vec![Row::Item(Item {
+            name: name.unwrap_or_else(|| logic::text::t("Group").into()),
+            key: key.to_string(),
+            what: What::Folder(open),
+            indent: false,
+        })];
+        if open {
+            let items = group.items.iter().filter_map(|k| self.pinned(k));
+            rows.extend(items.map(|i| Row::Item(Item { indent: true, ..i })));
+        }
+        rows
+    }
+
     fn pinned(&self, key: &str) -> Option<Item> {
         let app = self.apps.iter().find(|a| {
             a.key.eq_ignore_ascii_case(key)
@@ -111,6 +190,7 @@ impl Model {
                 Some(file.trim_end_matches(".exe").to_string())
             })?,
         };
+        let name = self.own(key).and_then(|o| o.name.clone()).unwrap_or(name);
         Some(Item {
             name,
             key: key.to_string(),
@@ -239,12 +319,7 @@ impl Model {
             return self.results(query.trim());
         }
         match self.page {
-            Page::Pinned => self
-                .pins
-                .iter()
-                .filter_map(|k| self.pinned(k))
-                .map(Row::Item)
-                .collect(),
+            Page::Pinned => self.pins.iter().flat_map(|k| self.pinned_rows(k)).collect(),
             Page::All => self.all(),
         }
     }
@@ -253,6 +328,30 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn groups_and_own_names() {
+        let own = read_own(
+            r#"{"group:ab":{"Name":"Hry","IconPath":null,"Items":["C:\\a.exe","C:\\b.exe"]},
+                "C:\\Note.EXE":{"Name":"Poznámky","IconPath":"C:\\n.png","Items":null}}"#,
+        );
+        let mut m = Model {
+            pins: vec!["group:ab".into(), r"C:\note.exe".into()],
+            own,
+            ..Model::default()
+        };
+        let names = |m: &Model| -> Vec<String> {
+            m.rows("")
+                .iter()
+                .filter_map(|r| r.item().map(|i| i.name.clone()))
+                .collect()
+        };
+        assert_eq!(names(&m), ["Hry", "Poznámky"]);
+        assert_eq!(m.icon_key(r"C:\note.exe"), r"C:\n.png");
+        m.open.insert("group:ab".into());
+        assert_eq!(names(&m), ["Hry", "a", "b", "Poznámky"]);
+        assert!(m.rows("")[1].item().unwrap().indent);
+    }
 
     fn app(name: &str) -> App {
         App {

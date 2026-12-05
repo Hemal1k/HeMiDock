@@ -434,6 +434,7 @@ impl Start {
     pub fn new(ui: &Rc<Ui>, folder: &std::path::Path) -> Result<Rc<Start>> {
         let read = |name: &str| std::fs::read_to_string(folder.join(name)).unwrap_or_default();
         let pins = config::tray::read(&read("startpins.json")).unwrap_or_default();
+        let own = model::read_own(&read("startpins-own.json"));
         let usage: HashMap<String, u32> =
             serde_json::from_str(read("app-usage.json").trim_start_matches('\u{feff}'))
                 .unwrap_or_default();
@@ -454,6 +455,7 @@ impl Start {
                 pins,
                 usage,
                 numbers: Some(logic::number::Numbers { decimal, group }),
+                own,
                 ..Model::default()
             }),
             loaded,
@@ -818,9 +820,11 @@ impl Start {
                     p.fill(b, 4.0, c.hover);
                 }
                 let icon = Rect::new(b.x + 8.0, b.y + (b.h - ICON) / 2.0, ICON, ICON);
+                let key = self.model.borrow().icon_key(&item.key).to_string();
                 match item.what {
                     What::Number => p.glyph('\u{E8EF}', icon, 18.0, c.text),
-                    _ => match self.icon(&item.key, px) {
+                    _ if model::is_group(&key) => p.glyph('\u{E8B7}', icon, 20.0, c.text),
+                    _ => match self.icon(&key, px) {
                         Some(pixels) => p.picture(&pixels, icon),
                         None => p.glyph('\u{E71D}', icon, 18.0, c.text),
                     },
