@@ -284,12 +284,13 @@ fn wide_text(m: &STGMEDIUM) -> Option<String> {
 
 /// The caption at the cursor (`DROPDESCRIPTION`), shown by the drag image of Windows.
 fn describe(data: &IDataObject, effect: DROPEFFECT, caption: Option<&str>) {
-    let kind = match (caption, effect) {
-        (_, e) if e == DROPEFFECT_NONE => DROPIMAGE_NONE,
-        (Some(_), _) => DROPIMAGE_LABEL,
-        (None, e) if e == DROPEFFECT_COPY => DROPIMAGE_COPY,
-        (None, e) if e == DROPEFFECT_MOVE => DROPIMAGE_MOVE,
-        (None, e) if e == DROPEFFECT_LINK => DROPIMAGE_LINK,
+    // the sign of the operation before the caption, as WinUI shows it
+    let kind = match effect {
+        e if e == DROPEFFECT_NONE => DROPIMAGE_NONE,
+        e if e == DROPEFFECT_COPY => DROPIMAGE_COPY,
+        e if e == DROPEFFECT_MOVE => DROPIMAGE_MOVE,
+        e if e == DROPEFFECT_LINK => DROPIMAGE_LINK,
+        _ if caption.is_some() => DROPIMAGE_LABEL,
         _ => DROPIMAGE_INVALID,
     };
     let mut message = [0u16; 260];
