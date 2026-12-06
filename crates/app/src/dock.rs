@@ -39,6 +39,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::Result;
 
 /// When the notifications were looked at last, as the original keeps it: .NET ticks (100 ns since the year 1).
+mod second;
 pub(crate) mod top_bar;
 
 /// The weather: for which city it was read, where that is, what it was, when; a reading on its way; a new city waiting
@@ -564,6 +565,8 @@ pub struct Dock {
     folder: PathBuf,
     /// The top bar, while it is on.
     top_bar: RefCell<Option<Rc<top_bar::TopBar>>>,
+    /// The docks of the other monitors (`DockAllMonitors`).
+    seconds: RefCell<Vec<Rc<second::SecondDock>>>,
     /// The virtual desktops.
     desks: RefCell<shell::virtual_desktops::Desktops>,
     /// The clock the notifications of Windows went to last.
@@ -684,6 +687,7 @@ impl Dock {
             save,
             folder: folder.to_path_buf(),
             top_bar: RefCell::default(),
+            seconds: RefCell::default(),
             desks: RefCell::new(shell::virtual_desktops::read()),
             quick_armed: RefCell::default(),
             app_updates: RefCell::default(),
@@ -937,7 +941,9 @@ impl Dock {
         };
         let (ui, look) = (self.window.ui(), self.look());
         let (layer, r) = (&l.apps[i], l.places.apps[i]);
-        layer.draw(ui, |p| look.app(p, i, r.w, r.h, &ui.palette()))
+        layer.draw(ui, |p| look.app(p, i, r.w, r.h, &ui.palette()))?;
+        self.redraw_seconds();
+        Ok(())
     }
 
     /// A setting changed here (a shortcut): the dock takes it at once; written only into the test copy.
@@ -1427,9 +1433,13 @@ impl Dock {
         };
         let (ui, look) = (self.window.ui(), self.look());
         l.attention.draw(ui, |p| look.attention(p, &l.places))?;
-        let starting = self.starting.borrow();
-        l.marks
-            .draw(ui, |p| look.marks(p, &l.places, &starting, &ui.palette()))
+        {
+            let starting = self.starting.borrow();
+            l.marks
+                .draw(ui, |p| look.marks(p, &l.places, &starting, &ui.palette()))?;
+        }
+        self.redraw_seconds();
+        Ok(())
     }
 
     fn draw_tray(&self) -> Result<()> {
@@ -1477,7 +1487,55 @@ impl Dock {
     /// Makes the window as long as its content and draws all of it.
     fn build(&self) -> Result<()> {
         self.build_dock()?;
-        self.sync_top_bar()
+        self.sync_top_bar()?;
+        self.sync_seconds()
+    }
+
+    /// A dock on each other monitor while `DockAllMonitors` is on (and there is more than one monitor): new monitors
+    /// get one, the ones of monitors gone (or of the monitor of the main dock now) are closed, the others placed again.
+    fn sync_seconds(&self) -> Result<()> {
+        let s = self.look().settings.clone();
+        let (main, _) = monitor_bounds(self.monitor());
+        let wanted: Vec<POINT> = if s.dock_all_monitors && self.monitor.is_none() {
+            ui::monitor_points()
+                .into_iter()
+                .filter(|p| monitor_bounds(Some(*p)).0 != main)
+                .collect()
+        } else {
+            vec![]
+        };
+        let same = |a: POINT, b: POINT| monitor_bounds(Some(a)).0 == monitor_bounds(Some(b)).0;
+        // out of the cell while windows are made: Windows may send messages to the dock meanwhile
+        let mut seconds = self.seconds.take();
+        seconds.retain(|d| wanted.iter().any(|p| same(*p, d.at)));
+        for d in &seconds {
+            if let Err(e) = d.build() {
+                crate::diag::error("second dock", &e.to_string());
+            }
+        }
+        let me = self.me.get().cloned().unwrap_or_default();
+        for p in wanted {
+            if !seconds.iter().any(|d| same(p, d.at)) {
+                match second::SecondDock::new(self.window.ui(), me.clone(), p) {
+                    Ok(d) => seconds.push(d),
+                    Err(e) => crate::diag::error("second dock", &e.to_string()),
+                }
+            }
+        }
+        *self.seconds.borrow_mut() = seconds;
+        Ok(())
+    }
+
+    /// The docks of the other monitors drawn again (other apps, marks, the clock).
+    fn redraw_seconds(&self) {
+        let Ok(seconds) = self.seconds.try_borrow().map(|s| s.clone()) else {
+            return;
+        };
+        for d in seconds {
+            if let Err(e) = d.redraw() {
+                crate::diag::error("second dock", &e.to_string());
+            }
+        }
     }
 
     /// The top bar comes or goes with its setting, and is placed and drawn again.
@@ -1905,6 +1963,7 @@ impl Dock {
 
     fn draw_clock(&self) -> Result<()> {
         self.redraw_bar();
+        self.redraw_seconds();
         let Some(layers) = self.layers() else {
             return Ok(());
         };
@@ -3264,6 +3323,11 @@ impl Dock {
         let (bounds, _) = monitor_bounds(self.monitor());
         let full = !self.start.shown() && !self.menu.shown() && check.check(monitor, bounds);
         drop(check);
+        let popup = self.start.shown() || self.menu.shown();
+        let seconds = self.seconds.borrow().clone();
+        for d in seconds {
+            d.check_full_screen(popup)?;
+        }
         if self.away_full.replace(full) == full {
             return Ok(());
         }
@@ -3505,6 +3569,9 @@ impl Dock {
             Event::Screens => self.build(),
             Event::Explorer => {
                 self.bar.forget();
+                for d in self.seconds.borrow().iter() {
+                    d.forget();
+                }
                 self.build()
             }
             // at once: Windows would remember the taskbar as hidden

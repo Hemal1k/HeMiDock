@@ -1,0 +1,336 @@
+//! The docks of the other monitors (`DockAllMonitors`, as `ArrangeDocks` of the original): the same apps as the dock of
+//! the main monitor, Start and the buttons, and the clock when there is no top bar; the notification area and the
+//! status icons stay on the main dock. Everything they do goes through the main dock (its apps, Start, menus and
+//! calendar), only placed at this monitor.
+
+use super::{Dock, Part, place_of};
+use crate::layout::{Extra, Places};
+use shell::{AppBar, Edge};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::{Rc, Weak};
+use ui::anchor::Side;
+use ui::*;
+use windows::Win32::Foundation::{POINT, RECT};
+use windows::core::Result;
+
+pub struct SecondDock {
+    window: Rc<Window>,
+    bar: AppBar,
+    dock: Weak<Dock>,
+    /// A point in the middle of its monitor.
+    pub at: POINT,
+    layer: RefCell<Option<Layer>>,
+    places: RefCell<Option<Places>>,
+    hot: Cell<Option<Part>>,
+    pressed: Cell<Option<Part>>,
+    /// An app is full screen on this monitor: the dock is away.
+    full_screen: RefCell<shell::fullscreen::FullScreen>,
+}
+
+impl SecondDock {
+    pub fn new(ui: &Rc<Ui>, dock: Weak<Dock>, at: POINT) -> Result<Rc<SecondDock>> {
+        let window = Window::new(ui, "HeMiDockRs second dock", WindowKind::Bar)?;
+        let me = Rc::new(SecondDock {
+            bar: AppBar::new(window.hwnd()),
+            window,
+            dock,
+            at,
+            layer: RefCell::default(),
+            places: RefCell::default(),
+            hot: Cell::default(),
+            pressed: Cell::default(),
+            full_screen: RefCell::default(),
+        });
+        let weak: Weak<dyn Handler> = Rc::downgrade(&me) as Weak<SecondDock>;
+        me.window.set_handler(weak);
+        me.build()?;
+        me.window.show();
+        Ok(me)
+    }
+
+    /// Explorer started again: it knows nothing about the strip.
+    pub fn forget(&self) {
+        self.bar.forget();
+    }
+
+    /// Away while an app is full screen on its monitor (not while a popup of the dock is open), as the main dock.
+    pub fn check_full_screen(&self, popup: bool) -> Result<()> {
+        let mut check = self.full_screen.borrow_mut();
+        if popup {
+            check.forget();
+        }
+        // SAFETY: a plain call.
+        let monitor = unsafe {
+            windows::Win32::Graphics::Gdi::MonitorFromWindow(
+                self.window.hwnd(),
+                windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST,
+            )
+        };
+        let (bounds, _) = monitor_bounds(Some(self.at));
+        let full = !popup && check.check(monitor, bounds);
+        drop(check);
+        if full == !self.window.visible() {
+            return Ok(());
+        }
+        if full {
+            self.hot.set(None);
+            self.window.hide();
+            Ok(())
+        } else {
+            self.window.show();
+            self.redraw()
+        }
+    }
+
+    fn dock(&self) -> Option<Rc<Dock>> {
+        self.dock.upgrade()
+    }
+
+    /// Placed at the edge of its monitor as the main dock is at its own, and drawn again.
+    pub fn build(&self) -> Result<()> {
+        let Some(d) = self.dock() else {
+            return Ok(());
+        };
+        let look = d.look();
+        let s = &look.settings;
+        let (screen, scale) = monitor_bounds(Some(self.at));
+        let ui = self.window.ui();
+        // no notification area, status icons, language, texts or desktops here
+        let places = look.places(
+            ui.gfx(),
+            0,
+            false,
+            &Default::default(),
+            [0.0; 3],
+            0,
+            (screen.right - screen.left) as f32 / scale,
+        );
+        let px = |points: f32| (points * scale).round() as i32;
+        let (pw, ph) = places.size();
+        let (w, h) = (px(pw), px(ph));
+        let side = places.vertical;
+        let full = s.dock_full != 0 && !side;
+        let gap = if full { 0 } else { px(s.bottom_margin as f32) };
+        let round = match s.rounding {
+            _ if full => 0,
+            r if r < 2.0 => 0,
+            r if r < 6.0 => 1,
+            _ => 2,
+        };
+        self.window.set_frame(round, s.dock_outline);
+        let position = s.dock_position;
+        let edge = Edge::from_setting(position);
+        // auto-hide: the strip is not kept; the dock stays shown here (it hides only on the main monitor so far)
+        let area = if s.auto_hide {
+            self.bar.release();
+            screen
+        } else {
+            self.bar
+                .reserve(if side { w } else { h } + gap, edge, screen)
+        };
+        let h = if side {
+            h.min(area.bottom - area.top)
+        } else {
+            h
+        };
+        let middle = area.top + (area.bottom - area.top - h) / 2;
+        let (left, y) = match (full, position == 3) {
+            _ if position == 1 => (area.left + gap, middle),
+            _ if position == 2 => (area.right - gap - w, middle),
+            (true, false) => (screen.left, screen.bottom - h),
+            (true, true) => (screen.left, screen.top),
+            (false, false) => (
+                area.left + (area.right - area.left - w) / 2,
+                area.bottom - gap - h,
+            ),
+            (false, true) => (area.left + (area.right - area.left - w) / 2, area.top + gap),
+        };
+        self.window.place(RECT {
+            left,
+            top: y,
+            right: left + w,
+            bottom: y + h,
+        });
+        self.window.clear()?;
+        let layer = Layer::new(ui, pw, ph, scale)?;
+        self.window.add(&layer.visual()?)?;
+        *self.layer.borrow_mut() = Some(layer);
+        *self.places.borrow_mut() = Some(places);
+        self.redraw()
+    }
+
+    /// Drawn again with the apps and the clock of now (the places stay).
+    pub fn redraw(&self) -> Result<()> {
+        let Some(d) = self.dock() else {
+            return Ok(());
+        };
+        let look = d.look();
+        // other apps: the places change
+        let count = self.places.borrow().as_ref().map(|p| p.apps.len());
+        if count.is_some_and(|n| n != look.entries.len()) {
+            return self.build();
+        }
+        let places = self.places.borrow();
+        let Some(places) = places.as_ref() else {
+            return Ok(());
+        };
+        let ui = self.window.ui();
+        let c = ui.palette();
+        let bin = d.bin.borrow().1.clone();
+        let starting: HashMap<_, _> = d.starting.borrow().clone();
+        let layer = self.layer.borrow();
+        let Some(layer) = layer.as_ref() else {
+            return Ok(());
+        };
+        layer.draw(ui, |p| {
+            if let Some(r) = self.hot.get().and_then(|h| place_of(places, h)) {
+                p.fill(r, 6.0, c.hover);
+            }
+            if let Some(r) = places.start {
+                p.at(r.x, r.y, |p| look.start(p, &c));
+            }
+            for (extra, r) in &places.buttons {
+                look.extra(p, *extra, *r, bin.as_deref(), &c);
+            }
+            if let Some(r) = places.start_line {
+                p.fill(r, 0.0, c.divider);
+            }
+            if let Some(r) = places.desktop {
+                look.desktop(p, r, &c);
+            }
+            look.attention(p, places);
+            for (i, r) in places.apps.iter().enumerate() {
+                p.at(r.x, r.y, |p| look.app(p, i, r.w, r.h, &c));
+            }
+            look.marks(p, places, &starting, &c);
+            if let Some(r) = places.clock {
+                look.clock(p, r, &c);
+            }
+        })
+    }
+
+    fn under(&self, x: f32, y: f32) -> Option<Part> {
+        let places = self.places.borrow();
+        let p = places.as_ref()?;
+        let parts = p
+            .start
+            .map(|r| (Part::Start, r))
+            .into_iter()
+            .chain(p.buttons.iter().map(|(e, r)| (Part::Extra(*e), *r)))
+            .chain(p.apps.iter().enumerate().map(|(i, r)| (Part::App(i), *r)))
+            .chain(p.clock.map(|r| (Part::Clock, r)))
+            .chain(p.desktop.map(|r| (Part::Desktop, r)));
+        parts
+            .into_iter()
+            .find(|(_, r)| r.contains(x, y))
+            .map(|(part, _)| part)
+    }
+
+    /// The point a popup opens from, at the middle of `r` on the inner side of this dock.
+    fn above(&self, d: &Dock, r: Rect) -> POINT {
+        // the popups learn the side from the main dock (the same edge)
+        let _ = d.above(0.0);
+        let places = self.places.borrow();
+        let x = places.as_ref().map_or(r.x + r.w / 2.0, |p| p.middle(r));
+        let (b, scale) = (self.window.bounds(), self.window.scale());
+        let (away, along) = ((8.0 * scale) as i32, (x * scale) as i32);
+        match Side::of_edge(d.look().settings.dock_position) {
+            Side::Above => POINT {
+                x: b.left + along,
+                y: b.top - away,
+            },
+            Side::Below => POINT {
+                x: b.left + along,
+                y: b.bottom + away,
+            },
+            Side::Right => POINT {
+                x: b.right + away,
+                y: b.top + along,
+            },
+            Side::Left => POINT {
+                x: b.left - away,
+                y: b.top + along,
+            },
+        }
+    }
+
+    fn click(&self, d: &Dock, button: Button, part: Part) -> Result<()> {
+        let Some(r) = self
+            .places
+            .borrow()
+            .as_ref()
+            .and_then(|p| place_of(p, part))
+        else {
+            return Ok(());
+        };
+        let at = self.above(d, r);
+        let look = d.look();
+        match (button, part) {
+            (Button::Middle, Part::App(i)) => d.start_app(i, true),
+            (Button::Right, Part::App(i)) => d.menu.open(d.app_menu(i), at),
+            (Button::Right, _) => d.menu.open(d.edit_items(), at),
+            (Button::Left, Part::Start) => d.start.toggle(at, &look.settings),
+            (Button::Left, Part::Extra(Extra::Search)) => d.start.toggle(at, &look.settings),
+            (Button::Left, Part::Clock) => {
+                d.calendar.toggle(at, &look.settings)?;
+                if d.calendar.shown() {
+                    d.mark_seen()?;
+                }
+                Ok(())
+            }
+            (Button::Left, Part::App(i)) => match look.entries[i].windows.as_slice() {
+                [] => d.start_app(i, false),
+                [one] => {
+                    one.activate();
+                    Ok(())
+                }
+                // the previews open at the main dock: here the list of windows
+                all => {
+                    let items = all.iter().map(|w| super::window_item(&look.entries[i], w));
+                    d.menu.open(items.collect(), at)
+                }
+            },
+            // the others do the same anywhere (Show desktop, Task view, the Recycle Bin, Downloads)
+            (Button::Left, part) => d.click(part),
+            _ => Ok(()),
+        }
+    }
+
+    fn handle(&self, e: Event) -> Result<()> {
+        match e {
+            Event::Move(x, y) => {
+                let hot = self.under(x, y);
+                if self.hot.replace(hot) != hot {
+                    self.redraw()?;
+                }
+            }
+            Event::Leave => {
+                self.pressed.set(None);
+                if self.hot.take().is_some() {
+                    self.redraw()?;
+                }
+            }
+            Event::Down(_, x, y) => self.pressed.set(self.under(x, y)),
+            Event::Up(button, x, y) => {
+                let part = self.under(x, y);
+                if self.pressed.take() == part
+                    && let (Some(part), Some(d)) = (part, self.dock())
+                {
+                    self.click(&d, button, part)?;
+                }
+            }
+            Event::Scale | Event::Theme => self.build()?,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+impl Handler for SecondDock {
+    fn event(&self, e: Event) {
+        if let Err(err) = self.handle(e) {
+            crate::diag::error("second dock", &err.to_string());
+        }
+    }
+}
