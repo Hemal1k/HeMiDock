@@ -308,6 +308,9 @@ fn index_letters(rows: &[Row]) -> Vec<(String, bool)> {
 }
 
 const INDEX_COLUMNS: usize = 5;
+
+/// The timer of the pause in typing before files are looked for.
+const FILES_TIMER: usize = 1;
 const INDEX_CELL: (f32, f32) = (58.0, 50.0);
 const INDEX_STYLE: Style = Style::new(Font::Semibold, 15.0, Align::Middle);
 
@@ -674,7 +677,8 @@ type SettingsChange = Box<dyn Fn(&dyn Fn(&mut Settings))>;
 /// The style of the button "View: Grid / List".
 const VIEW_STYLE: Style = Style::new(Font::Text, 12.0, Align::Middle);
 
-type FilesCame = Arc<Mutex<Option<(String, Vec<shell::file_search::Found>)>>>;
+/// The files found for each text asked (a search for an earlier text may come after the one for the last).
+type FilesCame = Arc<Mutex<Vec<(String, Vec<shell::file_search::Found>)>>>;
 
 /// The daily exchange rates of the European Central Bank, kept for the conversions.
 const RATES_FILE: &str = "exchange-rates.xml";
@@ -1132,32 +1136,41 @@ impl Start {
         {
             return;
         }
+        // after a short pause in typing, as the original: a search for each letter made the last one wait for the others
         *self.files_asked.borrow_mut() = query.to_string();
-        let (into, waker, text) = (
-            self.files_came.clone(),
-            self.window.waker(),
-            query.to_string(),
-        );
+        self.window.timer(FILES_TIMER, 220);
+    }
+
+    /// The pause in typing is over: the index is asked for the text typed last.
+    fn find_files(&self) {
+        self.window.stop_timer(FILES_TIMER);
+        let text = self.files_asked.borrow().clone();
+        if text.is_empty() {
+            return;
+        }
+        let (into, waker) = (self.files_came.clone(), self.window.waker());
         std::thread::spawn(move || {
             let found = shell::file_search::find(&text, 8);
-            *into.lock().unwrap_or_else(PoisonError::into_inner) = Some((text, found));
+            into.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((text, found));
             waker.wake();
         });
     }
 
     /// The files came: kept when they are for the text asked last.
     fn take_files(&self) -> bool {
-        let came = self
-            .files_came
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        let Some((text, found)) = came else {
+        let came = std::mem::take(
+            &mut *self
+                .files_came
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        // only those for the text asked last; the others are late
+        let asked = self.files_asked.borrow().clone();
+        let Some((text, found)) = came.into_iter().rev().find(|(t, _)| *t == asked) else {
             return false;
         };
-        if *self.files_asked.borrow() != text {
-            return false;
-        }
         self.model.borrow_mut().files = (text, found);
         if let Some(f) = &*self.on_files.borrow() {
             f();
@@ -2360,6 +2373,10 @@ impl Handler for Start {
                 if !self.window.visible() {
                     return;
                 }
+            }
+            Event::Timer(FILES_TIMER) => {
+                self.find_files();
+                return;
             }
             Event::Char(c) => {
                 self.field.borrow_mut().insert(c.encode_utf8(&mut [0; 4]));
