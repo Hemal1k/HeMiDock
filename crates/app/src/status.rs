@@ -92,6 +92,9 @@ impl Signs {
         if s.show_status_signs && now.quiet {
             add('\u{E708}', 1.0, Tone::Normal);
         }
+        if s.show_status_signs && now.vpn.is_some() {
+            add('\u{E705}', 1.0, Tone::Normal);
+        }
         if s.show_status_signs && now.microphone.is_some_and(|m| m.muted) {
             add('\u{F781}', 1.0, Tone::Normal);
         }

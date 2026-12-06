@@ -5,6 +5,7 @@ pub mod account;
 pub mod bluetooth;
 pub mod brightness;
 pub mod display;
+pub mod drives;
 pub mod keyboard;
 pub mod locale;
 pub mod media;
@@ -165,6 +166,10 @@ pub struct Status {
     pub shield: Option<u8>,
     /// New versions of HeMi apps that HeMi Launcher found ("HeMiPix 1.1.0"); the dock fills it in.
     pub app_updates: Vec<String>,
+    /// The name of the VPN connection that is up.
+    pub vpn: Option<String>,
+    /// USB sticks, cards and outer disks connected now.
+    pub removable: Vec<drives::Device>,
 }
 
 /// What the thread of `Watch` is asked for.
@@ -268,6 +273,8 @@ fn read_again(
             antivirus: security::antivirus(),
             shield: None,
             app_updates: vec![],
+            vpn: vpn::active(&vpn::profiles()),
+            removable: drives::now(),
         };
         let mut last = store.lock().unwrap_or_else(PoisonError::into_inner);
         let other = *last != new;

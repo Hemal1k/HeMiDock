@@ -182,7 +182,7 @@ impl SecondDock {
             0,
             false,
             &Default::default(),
-            [0.0; 3],
+            [0.0; 4],
             0,
             (screen.right - screen.left) as f32 / scale,
         );

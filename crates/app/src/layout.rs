@@ -103,6 +103,8 @@ pub struct Places {
     pub status: Option<Rect>,
     /// The keyboard language.
     pub lang: Option<Rect>,
+    /// The removable drives.
+    pub usb: Option<Rect>,
     pub clock: Option<Rect>,
     pub monitor: Option<Rect>,
     pub keys: Option<Rect>,
@@ -163,6 +165,8 @@ pub struct Content<'a> {
     pub status_thick: f32,
     /// The width of the keyboard language, 0 without it.
     pub lang: f32,
+    /// The width of the button of the removable drives, 0 without any.
+    pub usb: f32,
     /// The width of the clock.
     pub clock: f32,
     /// The width of the system monitor and of Caps / Num Lock, 0 without them.
@@ -289,6 +293,9 @@ fn stand(p: &mut Places, sizes: &Sizes, content: Content<'_>) {
     if p.lang.is_some() {
         thick = thick.max(content.lang);
     }
+    if p.usb.is_some() {
+        thick = thick.max(content.usb);
+    }
     let shift = (thick - sizes.slot) / 2.0;
     let turn = |r: Rect| {
         let f = flip(r);
@@ -310,6 +317,7 @@ fn stand(p: &mut Places, sizes: &Sizes, content: Content<'_>) {
     p.arrow = p.arrow.map(turn);
     p.status = p.status.map(|r| middle(r, content.status_thick, r.w));
     p.lang = p.lang.map(|r| middle(r, content.lang, r.w));
+    p.usb = p.usb.map(|r| middle(r, content.usb, r.w));
     p.clock = p.clock.map(|r| middle(r, content.clock, r.w));
     p.desktop = p.desktop.map(turn);
     for part in &mut p.parts {
@@ -375,6 +383,7 @@ fn lay(
         arrow,
         status,
         lang,
+        usb,
         clock,
         monitor,
         keys,
@@ -388,6 +397,11 @@ fn lay(
         sizes.tray_icon + 12.0
     } else {
         lang
+    };
+    let usb = if side && usb > 0.0 {
+        sizes.tray_icon + 12.0
+    } else {
+        usb
     };
     // between the parts of the row
     const GAP: f32 = 2.0;
@@ -406,8 +420,8 @@ fn lay(
         .any(|e| matches!(e, Extra::Search | Extra::TaskView));
     let line1 = s.show_separators && (s.show_start_button || first);
     // full width: the free space itself separates them
-    let line2 =
-        s.dock_full == 0 && (tray > 0 || arrow || status > 0.0 || lang > 0.0 || s.show_clock);
+    let line2 = s.dock_full == 0
+        && (tray > 0 || arrow || status > 0.0 || lang > 0.0 || usb > 0.0 || s.show_clock);
     // the first part has no gap before it
     let mut gap = 0.0;
     for &id in ids {
@@ -480,6 +494,10 @@ fn lay(
             "keys" if keys > 0.0 && !side => {
                 p.keys = Some(cell(from, keys));
                 keys
+            }
+            "usb" if usb > 0.0 => {
+                p.usb = Some(cell(from, usb));
+                usb
             }
             "lang" if lang > 0.0 => {
                 p.lang = Some(cell(from, lang));

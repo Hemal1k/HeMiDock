@@ -43,6 +43,7 @@ mod drops;
 mod second;
 mod sizing;
 mod tray_drag;
+mod usb;
 
 /// Ctrl is held now.
 pub fn ctrl_down() -> bool {
@@ -99,6 +100,8 @@ pub enum Part {
     Arrow,
     Status,
     Lang,
+    /// The removable drives.
+    Usb,
     Clock,
     Desktop,
     /// The button of a virtual desktop (after the last one: a new desktop).
@@ -232,11 +235,11 @@ impl Look {
         tray: usize,
         arrow: bool,
         signs: &Signs,
-        texts: [f32; 3],
+        texts: [f32; 4],
         desks: usize,
         screen: f32,
     ) -> Places {
-        let [lang, monitor, keys] = texts;
+        let [lang, monitor, keys, usb] = texts;
         // one under another at a side edge
         let side = crate::layout::vertical(&self.settings);
         let (status, status_thick) = if side {
@@ -261,6 +264,7 @@ impl Look {
             arrow,
             status,
             lang,
+            usb,
             clock,
             screen,
             status_thick,
@@ -473,6 +477,7 @@ fn place_of(p: &Places, part: Part) -> Option<Rect> {
         Part::Arrow => p.arrow,
         Part::Status => p.status,
         Part::Lang => p.lang,
+        Part::Usb => p.usb,
         Part::Clock => p.clock,
         Part::Desktop => p.desktop,
         Part::Desk(i) => p.desks.get(i).copied(),
@@ -516,6 +521,7 @@ struct Layers {
     tray: Layer,
     status: Option<Layer>,
     lang: Option<Layer>,
+    usb: Option<Layer>,
     clock: Option<Layer>,
     monitor: Option<Layer>,
     keys: Option<Layer>,
@@ -592,6 +598,8 @@ pub struct Dock {
     monitor_sampler: RefCell<system::monitor::Monitor>,
     sample: Cell<system::monitor::Sample>,
     monitor_text: RefCell<String>,
+    /// The removable drives connected now.
+    removable: RefCell<Vec<system::drives::Device>>,
     keys_text: RefCell<String>,
     /// Windows of a workspace being opened that have not come yet, how long they have been awaited, and the windows
     /// placed already.
@@ -724,6 +732,7 @@ impl Dock {
             monitor_sampler: RefCell::default(),
             sample: Cell::default(),
             monitor_text: RefCell::default(),
+            removable: RefCell::default(),
             keys_text: RefCell::default(),
             pending: RefCell::default(),
             starting: RefCell::default(),
@@ -1415,6 +1424,14 @@ impl Dock {
             .and_then(|w| Some((w.glyph?, w.text.clone())));
         now.shield = self.shield(&now);
         now.app_updates = self.app_updates.borrow().1.clone();
+        // a drive came or went: the button comes or goes
+        let drives = now.removable.clone();
+        if self.removable.replace(drives) != now.removable {
+            let shown = self.usb_width() > 0.0;
+            if shown != self.layers().is_some_and(|l| l.places.usb.is_some()) {
+                self.build()?;
+            }
+        }
         let new = Signs::new(&self.look().settings, &now);
         let old = self.signs.replace(new);
         let (gfx, new) = (self.window.ui().gfx(), self.signs.borrow().clone());
@@ -1787,6 +1804,7 @@ impl Dock {
         let tray = add(whole)?;
         let status = places.status.map(add).transpose()?;
         let lang = places.lang.map(add).transpose()?;
+        let usb = places.usb.map(add).transpose()?;
         let clock = places.clock.map(add).transpose()?;
         let monitor = places.monitor.map(add).transpose()?;
         let keys = places.keys.map(add).transpose()?;
@@ -1809,6 +1827,7 @@ impl Dock {
             tray,
             status,
             lang,
+            usb,
             clock,
         }));
         self.point(None)?;
@@ -1818,6 +1837,7 @@ impl Dock {
         self.draw_tray()?;
         self.draw_status()?;
         self.draw_language()?;
+        self.draw_usb()?;
         self.draw_texts()?;
         self.draw_desks()?;
         self.draw_clock()
@@ -2007,13 +2027,14 @@ impl Dock {
         }
     }
 
-    /// The widths of the keyboard language, the system monitor and the keys in the dock.
-    fn texts_width(&self) -> [f32; 3] {
+    /// The widths of the keyboard language, the system monitor, the keys and the removable drives in the dock.
+    fn texts_width(&self) -> [f32; 4] {
         let gfx = self.window.ui().gfx();
         [
             self.language_width(),
             status::text_width(gfx, &self.monitor_text.borrow()),
             status::text_width(gfx, &self.keys_text.borrow()),
+            self.usb_width(),
         ]
     }
 
@@ -2079,6 +2100,7 @@ impl Dock {
             Part::Arrow,
             Part::Status,
             Part::Lang,
+            Part::Usb,
             Part::Clock,
             Part::Desktop,
         ]
@@ -2126,6 +2148,7 @@ impl Dock {
             self.draw_tray()?;
             self.draw_status()?;
             self.draw_language()?;
+            self.draw_usb()?;
             self.draw_desks()?;
             self.draw_clock()?;
         }
@@ -2376,6 +2399,7 @@ impl Dock {
             Part::Lang => self
                 .menu
                 .open(self.language_menu(), self.above(self.mid(r))),
+            Part::Usb => self.menu.open(self.drives_menu(), self.above(self.mid(r))),
             Part::Extra(Extra::Search) => {
                 self.start.toggle(self.start_point(), &self.look().settings)
             }
