@@ -89,7 +89,11 @@ fn options() -> Option<Options> {
             "--open" => o.open = Some(open_arg(args.next().as_deref().unwrap_or("settings"))?),
             // the older forms
             "--search" => o.open = Some(open_arg("search")?),
-            s if s.starts_with("--settings") => o.open = Some(open_arg("settings")?),
+            // "--settings=keys" of the original: that page
+            s if s.starts_with("--settings") => {
+                let page = s.strip_prefix("--settings=").unwrap_or_default();
+                o.open = Some(open_arg(&format!("settings:{page}"))?)
+            }
             "--wait-pid" => o.wait_pid = Some(args.next()?.parse().ok()?),
             "--tray" => o.tray = true,
             "--hide-taskbar" => o.hide_taskbar = true,
@@ -116,9 +120,18 @@ fn options() -> Option<Options> {
     Some(o)
 }
 
-/// The number of what `--open` asks for; a page of the settings after ':' (`settings:keys`) is not used yet.
+/// The number of what `--open` asks for; a page of the settings after ':' (`settings:keys`, an unknown one: the
+/// settings as they were).
 fn open_arg(what: &str) -> Option<usize> {
-    let part = what.split(':').next().unwrap_or_default().to_lowercase();
+    let (part, page) = what.split_once(':').unwrap_or((what, ""));
+    let part = part.to_lowercase();
+    if part == "settings"
+        && let Some(i) = dock::SETTINGS_PAGES
+            .iter()
+            .position(|p| p.eq_ignore_ascii_case(page.trim()))
+    {
+        return Some(dock::SETTINGS_PAGE + i);
+    }
     let part = if part == "spotlight" {
         "search".into()
     } else {
@@ -415,7 +428,8 @@ mod tests {
     fn open_understands_the_parts() {
         assert_eq!(open_arg("Control"), Some(2));
         assert_eq!(open_arg("spotlight"), Some(1));
-        assert_eq!(open_arg("settings:keys"), Some(4));
+        assert_eq!(open_arg("settings:keys"), Some(dock::SETTINGS_PAGE + 9));
+        assert_eq!(open_arg("settings:nothing"), Some(4));
         assert_eq!(open_arg("nonsense"), Some(4));
     }
 

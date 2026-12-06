@@ -3071,6 +3071,12 @@ impl Dock {
             }
             return Ok(());
         }
+        if let Some(page) = what
+            .checked_sub(SETTINGS_PAGE)
+            .and_then(|i| SETTINGS_PAGES.get(i))
+        {
+            return self.open_settings(Some(page));
+        }
         match OPEN.get(what).copied() {
             Some("start") => self.pressed_key(Key::Start),
             Some("search") => {
@@ -4238,6 +4244,14 @@ fn apply_keys(s: &Settings) {
 
 /// What `--open` can open; a second start sends its number.
 pub const OPEN: [&str; 5] = ["start", "search", "control", "calendar", "settings"];
+
+/// The pages of the settings `--open settings:<page>` opens (the ids of the original), asked for as `SETTINGS_PAGE` +
+/// their place here.
+pub const SETTINGS_PAGES: [&str; 11] = [
+    "general", "windows", "search", "dock", "topbar", "start", "status", "quick", "clock", "keys",
+    "about",
+];
+pub const SETTINGS_PAGE: usize = 300;
 
 /// Requests of another start of the program, beside the parts of `OPEN`: a workspace to open, files to pin to Start.
 pub const OPEN_WORKSPACE: usize = 100;
