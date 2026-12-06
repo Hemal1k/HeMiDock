@@ -30,6 +30,7 @@ features = [
     "Devices_Sensors",
     "Media_Control",
     "Storage_Streams",
+    "Foundation",
     "Win32_Devices_Display",
     "UI_ViewManagement",
     "Win32_Graphics_Gdi",

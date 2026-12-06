@@ -161,7 +161,17 @@ impl Gfx {
 
     /// Text wrapped into lines of `width`, from the top.
     fn wrapped(&self, text: &str, style: Style, width: f32) -> Result<IDWriteTextLayout> {
-        let l = self.layout(text, style, width.max(1.0), 10_000.0)?;
+        self.wrapped_in(text, style, width, 10_000.0)
+    }
+
+    fn wrapped_in(
+        &self,
+        text: &str,
+        style: Style,
+        width: f32,
+        height: f32,
+    ) -> Result<IDWriteTextLayout> {
+        let l = self.layout(text, style, width.max(1.0), height.max(1.0))?;
         // SAFETY: COM calls on a live object.
         unsafe {
             l.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
@@ -264,6 +274,44 @@ pub struct Pixels {
 }
 
 impl Pixels {
+    /// Without the empty (transparent) margin around (as `Pictures.Trim` of the original), kept square.
+    pub fn trimmed(self) -> Pixels {
+        let seen = |x: u32, y: u32| self.data[((y * self.w + x) * 4 + 3) as usize] > 8;
+        let (mut left, mut top, mut right, mut bottom) = (self.w, self.h, 0, 0);
+        for y in 0..self.h {
+            for x in 0..self.w {
+                if seen(x, y) {
+                    (left, top) = (left.min(x), top.min(y));
+                    (right, bottom) = (right.max(x + 1), bottom.max(y + 1));
+                }
+            }
+        }
+        if right <= left || bottom <= top {
+            return self;
+        }
+        // a square around the middle of what is seen, inside the picture
+        let side = (right - left).max(bottom - top).min(self.w.min(self.h));
+        let x0 = ((left + right) / 2)
+            .saturating_sub(side / 2)
+            .min(self.w - side);
+        let y0 = ((top + bottom) / 2)
+            .saturating_sub(side / 2)
+            .min(self.h - side);
+        if (x0, y0, side) == (0, 0, self.w) && side == self.h {
+            return self;
+        }
+        let mut data = Vec::with_capacity((side * side * 4) as usize);
+        for y in y0..y0 + side {
+            let from = ((y * self.w + x0) * 4) as usize;
+            data.extend_from_slice(&self.data[from..from + (side * 4) as usize]);
+        }
+        Pixels {
+            w: side,
+            h: side,
+            data,
+        }
+    }
+
     /// Exactly `size` × `size`: halved with an average as long as it is twice as big, then linear (the built-in scaling of
     /// WinUI made light dots on the edges of icons).
     pub fn scaled(mut self, size: u32) -> Pixels {
@@ -529,6 +577,28 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// Text in lines as wide as `r`, from its top; what does not fit into its height ends with "…" (as a `TextBlock`
+    /// with `TextWrapping.Wrap`, a `MaxHeight` and `CharacterEllipsis`).
+    pub fn text_wrapped_cut(&self, text: &str, r: Rect, style: Style, c: Color) {
+        let Ok(l) = self.gfx.wrapped_in(text, style, r.w, r.h) else {
+            return;
+        };
+        let Some(b) = self.brush(c) else { return };
+        let trim = DWRITE_TRIMMING {
+            granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+            ..Default::default()
+        };
+        let options = D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP;
+        // SAFETY: COM calls on live objects.
+        unsafe {
+            if let Ok(sign) = self.gfx.write.CreateEllipsisTrimmingSign(&l) {
+                let _ = l.SetTrimming(&trim, &sign);
+            }
+            self.ctx
+                .DrawTextLayout(Vector2 { X: r.x, Y: r.y }, &l, &b, options);
+        }
+    }
+
     pub fn glyph(&self, glyph: char, r: Rect, size: f32, c: Color) {
         let style = Style::new(Font::Icons, size, Align::Middle);
         self.text(glyph.encode_utf8(&mut [0; 4]), r, style, c);
@@ -603,6 +673,25 @@ fn rounded(r: Rect, radius: f32) -> D2D1_ROUNDED_RECT {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn logos_lose_their_empty_margin() {
+        // 8 × 8, seen only in 3 × 2 from (2, 3): a square of 3 around it
+        let mut data = vec![0u8; 8 * 8 * 4];
+        for (x, y) in [(2, 3), (3, 3), (4, 3), (2, 4), (3, 4), (4, 4)] {
+            data[(y * 8 + x) * 4 + 3] = 255;
+        }
+        let p = Pixels { w: 8, h: 8, data }.trimmed();
+        assert_eq!((p.w, p.h), (3, 3));
+        assert_eq!(p.data.len(), 3 * 3 * 4);
+        // nothing seen: as it was
+        let empty = Pixels {
+            w: 4,
+            h: 4,
+            data: vec![0; 64],
+        };
+        assert_eq!(empty.trimmed().w, 4);
+    }
 
     #[test]
     fn pictures_are_scaled_exactly() {

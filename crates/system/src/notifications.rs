@@ -18,6 +18,11 @@ pub struct Note {
     pub title: String,
     /// The other lines.
     pub text: Vec<String>,
+    /// The logo Windows gives for the app (the bytes of an image), for an app whose id has no icon.
+    pub logo: Vec<u8>,
+    /// A shortcut of the Start menu with the name of the app (`shell::catalog` key), the last way to an icon; filled by
+    /// the caller.
+    pub key: String,
     /// 100 ns since 1601 (UTC).
     pub time: i64,
 }
@@ -47,14 +52,36 @@ fn read(n: &UserNotification) -> Result<Option<Note>> {
         .and_then(|i| i.AppUserModelId().ok())
         .map(|a| a.to_string())
         .unwrap_or_default();
+    let logo = info.as_ref().and_then(logo).unwrap_or_default();
     Ok(Some(Note {
         id: n.Id()?,
         app,
         aumid,
         title: texts.remove(0),
         text: texts,
+        logo,
+        key: String::new(),
         time: n.CreationTime()?.UniversalTime,
     }))
+}
+
+/// `DisplayInfo.GetLogo` of the app, 64 × 64.
+fn logo(info: &windows::ApplicationModel::AppInfo) -> Option<Vec<u8>> {
+    let size = windows::Foundation::Size {
+        Width: 64.0,
+        Height: 64.0,
+    };
+    let reference = info.DisplayInfo().ok()?.GetLogo(size).ok()?;
+    let stream = reference.OpenReadAsync().ok()?.join().ok()?;
+    let length = stream.Size().ok()?;
+    if length == 0 || length > 4 * 1024 * 1024 {
+        return None;
+    }
+    let reader = windows::Storage::Streams::DataReader::CreateDataReader(&stream).ok()?;
+    reader.LoadAsync(length as u32).ok()?.join().ok()?;
+    let mut bytes = vec![0u8; length as usize];
+    reader.ReadBytes(&mut bytes).ok()?;
+    Some(bytes)
 }
 
 /// Newest first; None when Windows does not allow it. Waits for Windows: not on the thread of the windows.

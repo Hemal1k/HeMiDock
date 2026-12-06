@@ -223,12 +223,23 @@ const NOTES_HEAD: f32 = 32.0;
 const NOTES_EMPTY: f32 = 65.0;
 const NOTES_MOST: f32 = 300.0;
 const NOTE_GAP: f32 = 6.0;
-/// The lines of a notification under its title.
-const NOTE_LINES: usize = 3;
+/// The most the text under the title of a notification takes (about three lines; the rest ends with "…").
+const NOTE_TEXT_MOST: f32 = 52.0;
 
-fn note_height(n: &Note) -> f32 {
-    let lines = n.text.len().min(NOTE_LINES) as f32;
-    let text = if lines > 0.0 { 2.0 + 16.0 * lines } else { 0.0 };
+/// The text under the title: its lines, each wrapped.
+fn note_text(n: &Note) -> String {
+    n.text.join("\n")
+}
+
+/// The height of a notification whose text is `width` wide.
+fn note_height(gfx: &ui::Gfx, width: f32, n: &Note) -> f32 {
+    let text = if n.text.is_empty() {
+        0.0
+    } else {
+        2.0 + gfx
+            .wrapped_height(&note_text(n), NOTE_TEXT, width)
+            .min(NOTE_TEXT_MOST)
+    };
     6.0 + 24.0 + 2.0 + 18.0 + text + 8.0
 }
 
@@ -736,7 +747,18 @@ impl Calendar {
     fn load_notes(&self) {
         let (into, waker) = (self.loaded.clone(), self.window.waker());
         std::thread::spawn(move || {
-            let notes = notifications::load();
+            let mut notes = notifications::load();
+            // without an icon by its id or a logo: a shortcut with the name of the app, as the original does
+            if let Some(notes) = &mut notes
+                && notes.iter().any(|n| n.logo.is_empty() && !n.app.is_empty())
+            {
+                let (apps, _) = shell::catalog::load();
+                for n in notes.iter_mut().filter(|n| n.logo.is_empty()) {
+                    if let Some(a) = apps.iter().find(|a| a.name.eq_ignore_ascii_case(&n.app)) {
+                        n.key = a.key.clone();
+                    }
+                }
+            }
             *into.lock().unwrap_or_else(PoisonError::into_inner) = Some(notes);
             waker.wake();
         });
@@ -953,7 +975,12 @@ impl Calendar {
         let notes = self.notes.borrow();
         let gfx = self.window.ui().gfx();
         let card_w = width - 2.0 * PAD;
-        let total: f32 = notes.iter().map(|n| note_height(n) + NOTE_GAP).sum();
+        // the text of a card: the list (`card.w - 18`) without the margins of the card (14)
+        let text_w = card_w - 32.0;
+        let total: f32 = notes
+            .iter()
+            .map(|n| note_height(gfx, text_w, n) + NOTE_GAP)
+            .sum();
         let body = if notes.is_empty() {
             NOTES_EMPTY
         } else {
@@ -963,7 +990,9 @@ impl Calendar {
         // a height set with the mouse, never lower than the first notification needs
         let set = s.calendar_notif_height as f32;
         if set > 0.0 {
-            let first = notes.first().map_or(NOTES_EMPTY, note_height);
+            let first = notes
+                .first()
+                .map_or(NOTES_EMPTY, |n| note_height(gfx, text_w, n));
             h = set.max(6.0 + NOTES_HEAD + 8.0 + first + 8.0);
         }
         let h = h.max(self.keep.get());
@@ -990,26 +1019,47 @@ impl Calendar {
         }
     }
 
-    fn icon(&self, aumid: &str, px: u32) -> Option<Rc<Pixels>> {
-        if aumid.is_empty() {
+    /// The icon of the app of a notification: by its id, the logo Windows gives, a shortcut with its name, or none.
+    fn icon(&self, note: &Note, px: u32) -> Option<Rc<Pixels>> {
+        let mut icons = self.icons.borrow_mut();
+        if !note.aumid.is_empty() {
+            let key = format!("shell:AppsFolder\\{}", note.aumid);
+            let found = icons
+                .entry(key.clone())
+                .or_insert_with(|| shell_icon(&key, px).ok().map(Rc::new));
+            if found.is_some() {
+                return found.clone();
+            }
+        }
+        if !note.logo.is_empty() {
+            let key = format!("logo:{}:{}", note.app, note.aumid);
+            let found = icons.entry(key).or_insert_with(|| {
+                Pixels::decode(&note.logo)
+                    .ok()
+                    .map(|p| Rc::new(p.trimmed().scaled(px)))
+            });
+            if found.is_some() {
+                return found.clone();
+            }
+        }
+        if note.key.is_empty() {
             return None;
         }
-        let mut icons = self.icons.borrow_mut();
-        let key = format!("shell:AppsFolder\\{aumid}");
-        let found = icons
-            .entry(key.clone())
-            .or_insert_with(|| shell_icon(&key, px).ok().map(Rc::new));
-        found.clone()
+        icons
+            .entry(note.key.clone())
+            .or_insert_with(|| shell_icon(&note.key, px).ok().map(Rc::new))
+            .clone()
     }
 
     /// The places of the notifications as they are scrolled.
     fn note_places(&self, n: &Notes) -> Vec<(u32, Rect)> {
         let mut y = n.list.y - self.scroll.get();
         let notes = self.notes.borrow();
+        let gfx = self.window.ui().gfx();
         notes
             .iter()
             .map(|note| {
-                let h = note_height(note);
+                let h = note_height(gfx, n.list.w - 14.0, note);
                 let r = Rect::new(n.list.x, y, n.list.w, h);
                 y += h + NOTE_GAP;
                 (note.id, r)
@@ -1067,7 +1117,7 @@ impl Calendar {
                 let x = r.x + 10.0;
                 let head = Rect::new(x, r.y + 6.0, r.w - 14.0, 24.0);
                 let logo = Rect::new(head.x, head.y + 1.0, 22.0, 22.0);
-                let app_x = match self.icon(&note.aumid, px) {
+                let app_x = match self.icon(note, px) {
                     Some(pixels) => {
                         p.picture(&pixels, logo);
                         logo.x + 30.0
@@ -1091,9 +1141,10 @@ impl Calendar {
                     c.text,
                 );
                 y += 20.0;
-                for line in note.text.iter().take(NOTE_LINES) {
-                    p.text(line, Rect::new(x, y, r.w - 14.0, 16.0), NOTE_TEXT, c.text2);
-                    y += 16.0;
+                if !note.text.is_empty() {
+                    let bottom = r.y + r.h - 8.0;
+                    let text = Rect::new(x, y, r.w - 14.0, (bottom - y).max(0.0));
+                    p.text_wrapped_cut(&note_text(note), text, NOTE_TEXT, c.text2);
                 }
             }
         });
@@ -1198,6 +1249,8 @@ impl Calendar {
                 aumid: String::new(),
                 title: "Porada týmu".into(),
                 text: vec!["Dnes 14:00 – 15:00, zasedačka 2".into()],
+                logo: vec![],
+                key: String::new(),
                 time,
             },
             Note {
@@ -1206,6 +1259,8 @@ impl Calendar {
                 aumid: String::new(),
                 title: "Restart je potřeba".into(),
                 text: vec![],
+                logo: vec![],
+                key: String::new(),
                 time,
             },
         ];
