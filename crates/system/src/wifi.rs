@@ -257,6 +257,10 @@ pub fn connect(ssid: &str, key: Option<&str>, automatic: bool) -> Outcome {
     let Some(network) = find(&adapter) else {
         return Outcome::NotAvailable;
     };
+    let auth = network
+        .SecuritySettings()
+        .and_then(|s| s.NetworkAuthenticationType())
+        .ok();
     let mut status = attempt(network, Duration::from_secs(25));
     // just disconnected: the adapter has to see the network once more
     if status == Some(WiFiConnectionStatus::NetworkNotAvailable) {
@@ -269,6 +273,16 @@ pub fn connect(ssid: &str, key: Option<&str>, automatic: bool) -> Outcome {
             status = attempt(network, Duration::from_secs(20)).or(status);
         }
     }
+    // refused without a clear reason (some versions of Windows do so for apps): the same through the tool of Windows
+    let unclear = [
+        WiFiConnectionStatus::AccessRevoked,
+        WiFiConnectionStatus::UnspecifiedFailure,
+    ];
+    if status.is_some_and(|s| unclear.contains(&s))
+        && fallback(ssid, key.as_deref(), auth, automatic)
+    {
+        return Outcome::Connected;
+    }
     match status {
         None => Outcome::NoAnswer,
         Some(WiFiConnectionStatus::Success) => Outcome::Connected,
@@ -279,6 +293,119 @@ pub fn connect(ssid: &str, key: Option<&str>, automatic: bool) -> Outcome {
     }
 }
 
+/// The folders of the profiles with a key for netsh start so (in %TEMP%).
+const TEMP_PREFIX: &str = "HeMiDockRs-wifi-";
+
+/// Text for XML.
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+/// The profile of a network with its key, as netsh takes it.
+fn profile(ssid: &str, key: &str, wpa3: bool, automatic: bool) -> String {
+    let ssid = escape(ssid);
+    let auth = if wpa3 { "WPA3SAE" } else { "WPA2PSK" };
+    let mode = if automatic { "auto" } else { "manual" };
+    let key = escape(key);
+    format!(
+        "<?xml version=\"1.0\"?><WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\"><name>{ssid}</name><SSIDConfig><SSID><name>{ssid}</name></SSID></SSIDConfig><connectionType>ESS</connectionType><connectionMode>{mode}</connectionMode><MSM><security><authEncryption><authentication>{auth}</authentication><encryption>AES</encryption><useOneX>false</useOneX></authEncryption><sharedKey><keyType>passPhrase</keyType><protected>false</protected><keyMaterial>{key}</keyMaterial></sharedKey></security></MSM></WLANProfile>"
+    )
+}
+
+/// The profile with the key: overwritten with zeros and deleted with its folder.
+fn wipe(file: &std::path::Path) {
+    if let Ok(meta) = std::fs::metadata(file) {
+        let _ = std::fs::write(file, vec![0u8; meta.len() as usize]);
+        let _ = std::fs::remove_file(file);
+    }
+    if let Some(folder) = file.parent() {
+        let _ = std::fs::remove_dir(folder);
+    }
+}
+
+/// A profile file left by an end of the dock between writing and deleting it (a crash, the PC switched off): at the
+/// start, before any connect.
+pub fn wipe_leftovers() {
+    let Ok(all) = std::fs::read_dir(std::env::temp_dir()) else {
+        return;
+    };
+    for dir in all.flatten() {
+        if dir.file_name().to_string_lossy().starts_with(TEMP_PREFIX) {
+            wipe(&dir.path().join("profile.xml"));
+        }
+    }
+}
+
+fn netsh(args: &str) -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let Ok(mut child) = std::process::Command::new("netsh.exe")
+        .raw_arg(args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let started = std::time::Instant::now();
+    while started.elapsed() < Duration::from_secs(8) {
+        if let Ok(Some(done)) = child.try_wait() {
+            return done.success();
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = child.kill();
+    false
+}
+
+/// Connects through netsh, as the original does when Windows refuses the app (`WifiFallback`): with a key, first a
+/// profile of the network (in a folder of its own, only as long as netsh reads it).
+fn fallback(
+    ssid: &str,
+    key: Option<&str>,
+    auth: Option<NetworkAuthenticationType>,
+    automatic: bool,
+) -> bool {
+    // the name comes from any network nearby: with a quotation mark it could add arguments to netsh – refused
+    if ssid.is_empty() || ssid.contains(['"', '\r', '\n']) {
+        return false;
+    }
+    let open = matches!(
+        auth,
+        Some(NetworkAuthenticationType::Open80211 | NetworkAuthenticationType::None)
+    );
+    if !open && let Some(key) = key {
+        let wpa3 = auth.is_some_and(|a| matches!(a.0, 8..=11));
+        let folder = std::env::temp_dir().join(format!(
+            "{TEMP_PREFIX}{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        if std::fs::create_dir(&folder).is_err() {
+            return false;
+        }
+        let file = folder.join("profile.xml");
+        if std::fs::write(&file, profile(ssid, key, wpa3, automatic)).is_ok() {
+            netsh(&format!(
+                "wlan add profile filename=\"{}\" user=current",
+                file.display()
+            ));
+        }
+        wipe(&file);
+    }
+    if !netsh(&format!("wlan connect name=\"{ssid}\" ssid=\"{ssid}\"")) {
+        return false;
+    }
+    std::thread::sleep(Duration::from_secs(4));
+    true
+}
+
 pub fn disconnect() {
     if let Ok(adapter) = adapter() {
         let _ = adapter.Disconnect();
@@ -287,6 +414,16 @@ pub fn disconnect() {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn the_profile_escapes_the_name_and_the_key() {
+        let p = profile("A&B <x>", "k\"<&", true, false);
+        assert!(p.contains("<name>A&amp;B &lt;x&gt;</name>"));
+        assert!(p.contains("<keyMaterial>k&quot;&lt;&amp;</keyMaterial>"));
+        assert!(p.contains("WPA3SAE") && p.contains("<connectionMode>manual<"));
+    }
+
     #[test]
     #[ignore = "asking for the adapter can bring up a message of Windows"]
     fn asking_does_not_fail() {

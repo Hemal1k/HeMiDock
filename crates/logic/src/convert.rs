@@ -158,7 +158,16 @@ fn question(text: &str) -> Option<(f64, &str, Option<&str>)> {
     if text.starts_with('-') {
         value = -value;
     }
-    if rest.contains(|c: char| c.is_ascii_digit()) {
+    // another number is a calculation, not a unit; a 2 or 3 right after a letter is a unit (m2, cm3), which the
+    // original refused although it has their names (asked: the Rust version knows them)
+    let chars: Vec<char> = rest.chars().collect();
+    let power = |i: usize| {
+        matches!(chars[i], '2' | '3')
+            && i > 0
+            && chars[i - 1].is_alphabetic()
+            && chars.get(i + 1).is_none_or(|c| !c.is_ascii_digit())
+    };
+    if (0..chars.len()).any(|i| chars[i].is_ascii_digit() && !power(i)) {
         return None;
     }
     let words = ["to", "in", "into", "na", "v", "ve", "do"];
@@ -289,6 +298,10 @@ mod tests {
             ("10", ""),
             ("km", ""),
             ("5 xyz", ""),
+            ("5 m2 na cm2", "50 000 cm²"),
+            ("2 m3 v l", "2 000 l"),
+            ("5 m2 + 3", ""),
+            ("5 m22", ""),
         ] {
             assert_eq!(result(text), wanted, "{text}");
         }

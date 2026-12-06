@@ -182,6 +182,8 @@ fn start(o: Options) -> Result<ExitCode> {
         eprintln!("HeMiDock is running, close it first.");
         return Ok(ExitCode::from(2));
     }
+    // a profile with a Wi-Fi key left in %TEMP% by a crash
+    std::thread::spawn(system::wifi::wipe_leftovers);
     // SAFETY: plain calls; the mutex stays until the program ends.
     let second = unsafe {
         CreateMutexW(None, true, w!("HeMiDockRs_SingleInstance"))?;
