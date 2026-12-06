@@ -270,11 +270,11 @@ impl Spotlight {
                             p.fill(r, 4.0, c.hover);
                         }
                         let icon = Rect::new(r.x + 10.0, r.y + (r.h - ICON) / 2.0, ICON, ICON);
-                        match item.what {
-                            What::Number => p.glyph('\u{E8EF}', icon, 20.0, c.text),
-                            _ => match self.start.icon_of(&item.key, px) {
+                        match item.what.sign() {
+                            Some(sign) => p.glyph(sign, icon, 20.0, c.text),
+                            None => match self.start.icon_of(item.icon_key(), px) {
                                 Some(pixels) => p.picture(&pixels, icon),
-                                None => p.glyph('\u{E71D}', icon, 20.0, c.text),
+                                None => p.glyph(item.what.fallback(), icon, 20.0, c.text),
                             },
                         }
                         let text = Rect::new(icon.x + ICON + 12.0, r.y, r.w - ICON - 40.0, r.h);
@@ -309,10 +309,12 @@ impl Spotlight {
         };
         self.window.hide();
         match item.what {
-            What::Number => {
+            What::Copy(_) => {
                 ui::copy_text(self.window.hwnd(), &item.key);
             }
-            What::Folder(_) | What::App => programs::open(&item.key, "", admin),
+            What::Folder(_) | What::App | What::Setting | What::Tool(_) => {
+                programs::open(&item.key, "", admin)
+            }
         }
     }
 

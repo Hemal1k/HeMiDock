@@ -2366,7 +2366,10 @@ impl Dock {
     fn open_part(&self, what: usize) -> Result<()> {
         match OPEN.get(what).copied() {
             Some("start") => self.pressed_key(Key::Start),
-            Some("search") => self.spotlight.toggle(),
+            Some("search") => {
+                self.start.use_settings(&self.look().settings);
+                self.spotlight.toggle()
+            }
             Some("control") => self.pressed_key(Key::Control),
             Some("calendar") => self.shortcut("calendar"),
             _ => self.open_settings(None),
@@ -2382,7 +2385,10 @@ impl Dock {
     fn shortcut(&self, action: &str) -> Result<()> {
         match action {
             "start" => self.pressed_key(Key::Start),
-            "spotlight" => self.spotlight.toggle(),
+            "spotlight" => {
+                self.start.use_settings(&self.look().settings);
+                self.spotlight.toggle()
+            }
             "powermenu" => self.pressed_key(Key::PowerMenu),
             "control" => self.pressed_key(Key::Control),
             "calendar" => {
@@ -3079,6 +3085,8 @@ impl Dock {
                 self.update_language()?;
                 self.update_texts()?;
                 self.tick_weather();
+                self.start
+                    .watch_clipboard(self.look().settings.search_clipboard);
                 if !self.look().tick() {
                     return Ok(());
                 }

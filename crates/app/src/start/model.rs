@@ -35,8 +35,41 @@ pub enum What {
     App,
     /// A folder of Start, and whether it is open.
     Folder(bool),
-    /// The result of the calculator, copied by Enter.
-    Number,
+    /// Copied by Enter (the result of the calculator or a conversion, a text of the clipboard history), with its sign.
+    Copy(char),
+    /// A page of the settings of Windows.
+    Setting,
+    /// A tool of Windows or a part of the Control Panel, with the file of its icon.
+    Tool(String),
+}
+
+impl What {
+    /// Drawn as this sign instead of an icon.
+    pub fn sign(&self) -> Option<char> {
+        match self {
+            What::Copy(sign) => Some(*sign),
+            What::Setting => Some('\u{E713}'),
+            _ => None,
+        }
+    }
+
+    /// The sign without an icon.
+    pub fn fallback(&self) -> char {
+        match self {
+            What::Tool(_) => '\u{E756}',
+            _ => '\u{E71D}',
+        }
+    }
+}
+
+impl Item {
+    /// What its icon is read from.
+    pub fn icon_key(&self) -> &str {
+        match &self.what {
+            What::Tool(file) => file,
+            _ => &self.key,
+        }
+    }
 }
 
 impl Row {
@@ -132,6 +165,127 @@ pub struct Model {
     pub own: HashMap<String, Own>,
     /// Recent files under the pinned apps (`StartShowRecent`): name, shortcut and time.
     pub recent: Vec<(String, String, String)>,
+    /// What the search looks for (from the settings).
+    pub find: Finding,
+    /// The exchange rates for the conversions.
+    pub rates: Option<logic::convert::Rates>,
+    /// Texts copied since the dock started, the newest first (`SearchClipboard`).
+    pub clipboard: Vec<String>,
+}
+
+/// What the search looks for: `SearchApps`, `SearchWindowsSettings`, `SearchConversions`, `SearchClipboard`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Finding {
+    pub apps: bool,
+    pub settings: bool,
+    pub conversions: bool,
+    pub clipboard: bool,
+}
+
+impl Default for Finding {
+    fn default() -> Self {
+        Finding {
+            apps: true,
+            settings: true,
+            conversions: true,
+            clipboard: false,
+        }
+    }
+}
+
+impl Finding {
+    pub fn of(s: &config::Settings) -> Finding {
+        Finding {
+            apps: s.search_apps,
+            settings: s.search_windows_settings,
+            conversions: s.search_conversions,
+            clipboard: s.search_clipboard,
+        }
+    }
+}
+
+/// The folder of Windows and its System32.
+fn windows_folders() -> [std::path::PathBuf; 2] {
+    let windows = std::env::var_os("SystemRoot").map_or_else(
+        || std::path::PathBuf::from(r"C:\Windows"),
+        std::path::PathBuf::from,
+    );
+    [windows.join("System32"), windows]
+}
+
+/// The file of a tool of Windows for its icon (a console .msc, a program).
+fn tool_file(target: &str) -> String {
+    let [system, windows] = windows_folders();
+    let path = system.join(target);
+    let path = if path.exists() {
+        path
+    } else {
+        windows.join(target)
+    };
+    path.to_string_lossy().into_owned()
+}
+
+/// A program or console of Windows by its exact name, with or without its extension (cleanmgr, msconfig.exe,
+/// gpedit.msc).
+fn windows_program(text: &str) -> Option<std::path::PathBuf> {
+    let fine = |c: char| c.is_alphanumeric() || matches!(c, '.' | '_' | '-');
+    if text.chars().count() < 3 || !text.chars().all(fine) {
+        return None;
+    }
+    let names: Vec<String> = if std::path::Path::new(text).extension().is_some() {
+        vec![text.into()]
+    } else {
+        ["exe", "msc", "cpl"].map(|e| format!("{text}.{e}")).into()
+    };
+    let wanted = |n: &String| {
+        let n = n.to_ascii_lowercase();
+        n.ends_with(".exe") || n.ends_with(".msc") || n.ends_with(".cpl")
+    };
+    for name in names.iter().filter(|n| wanted(n)) {
+        for dir in windows_folders() {
+            let path = dir.join(name);
+            if path.is_file() {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+/// A path typed in, with variables (%appdata%) put in; None when it is not one or does not exist.
+pub fn typed_path(text: &str) -> Option<String> {
+    if text.chars().count() <= 2 || !text.contains(['%', '\\', ':']) {
+        return None;
+    }
+    let text = text.trim_matches('"');
+    let mut path = String::new();
+    let mut parts = text.split('%');
+    path.push_str(parts.next().unwrap_or_default());
+    let rest: Vec<&str> = parts.collect();
+    let mut i = 0;
+    while i < rest.len() {
+        // %NAME% with a following part: a variable; an unknown one stays as it was
+        if i + 1 < rest.len() {
+            match std::env::var(rest[i]) {
+                Ok(value) if !rest[i].is_empty() => {
+                    path.push_str(&value);
+                    path.push_str(rest[i + 1]);
+                }
+                _ => {
+                    path.push('%');
+                    path.push_str(rest[i]);
+                    path.push('%');
+                    path.push_str(rest[i + 1]);
+                }
+            }
+            i += 2;
+        } else {
+            path.push('%');
+            path.push_str(rest[i]);
+            i += 1;
+        }
+    }
+    std::path::Path::new(&path).exists().then_some(path)
 }
 
 /// The letter of all apps a name goes under: without accents, a digit or anything else is "#".
@@ -340,7 +494,39 @@ impl Model {
     }
 
     fn results(&self, query: &str) -> Vec<Row> {
+        use logic::text::{t, t1};
         let mut rows = vec![];
+        let item = |name: String, key: String, what: What, sub: Option<String>| {
+            Row::Item(Item {
+                name,
+                key,
+                what,
+                sub,
+                indent: false,
+            })
+        };
+        // a path, also with variables: first, so Enter opens it in Explorer
+        if let Some(path) = typed_path(query) {
+            rows.push(Row::Heading(t("Open").into()));
+            let kind = if std::path::Path::new(&path).is_dir() {
+                "Folder"
+            } else {
+                "File"
+            };
+            rows.push(item(
+                t1("Open {0}", &path),
+                path,
+                What::App,
+                Some(t(kind).into()),
+            ));
+        }
+        let converted = || {
+            let numbers = self.numbers.clone().unwrap_or(logic::number::Numbers {
+                decimal: ".".into(),
+                group: String::new(),
+            });
+            logic::convert::convert(query, self.rates.as_ref(), &numbers)
+        };
         if let Some(value) = logic::number::calculate(query) {
             let plain = logic::number::Numbers {
                 decimal: ".".into(),
@@ -354,11 +540,16 @@ impl Model {
             rows.push(Row::Item(Item {
                 name: format!("= {text}"),
                 key: text,
-                what: What::Number,
+                what: What::Copy('\u{E8EF}'),
                 sub: None,
                 indent: false,
             }));
+        } else if let Some(c) = converted().filter(|_| self.find.conversions) {
+            rows.push(Row::Heading(t("Conversion").into()));
+            let sub = format!("{}  ·  {}", c.expression, t("Enter copies the result"));
+            rows.push(item(c.result, c.number, What::Copy('\u{E8AB}'), Some(sub)));
         }
+        let typed = query;
         let query = search::simple(query);
         let mut found: Vec<(u32, &App)> = self
             .apps
@@ -373,6 +564,9 @@ impl Model {
             })
             .collect();
         found.sort_by(|a, b| b.0.cmp(&a.0).then(order(&a.1.name, &b.1.name)));
+        if !self.find.apps {
+            found.clear();
+        }
         if !found.is_empty() {
             rows.push(Row::Heading(logic::text::t("Apps").into()));
             rows.extend(
@@ -381,6 +575,47 @@ impl Model {
                     .take(MOST_APPS)
                     .map(|(_, a)| Self::app_item(a, false)),
             );
+        } else if let Some(program) = windows_program(typed).filter(|_| self.find.apps) {
+            // a program of Windows without a shortcut, typed by its name: it runs like from Win + R
+            rows.push(Row::Heading(t("Tools").into()));
+            let name = program
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned());
+            let key = program.to_string_lossy().into_owned();
+            rows.push(item(name.unwrap_or_default(), key, What::App, None));
+        }
+        if self.find.clipboard {
+            let copied: Vec<&String> = self
+                .clipboard
+                .iter()
+                .filter(|text| search::simple(text).contains(&query))
+                .take(5)
+                .collect();
+            if !copied.is_empty() {
+                rows.push(Row::Heading(t("Clipboard history").into()));
+            }
+            for text in copied {
+                let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                let sub = Some(t("Enter copies the text").into());
+                rows.push(item(line, text.clone(), What::Copy('\u{E8C8}'), sub));
+            }
+        }
+        if self.find.settings {
+            let mut group = None;
+            for d in logic::windows_settings::find(&query, |n| t(n).to_string()) {
+                if group != Some(d.group()) {
+                    group = Some(d.group());
+                    let heading =
+                        ["Windows settings", "Control Panel", "Tools"][d.group() as usize];
+                    rows.push(Row::Heading(t(heading).into()));
+                }
+                let what = match d.group() {
+                    0 => What::Setting,
+                    1 => What::Tool(tool_file("control.exe")),
+                    _ => What::Tool(tool_file(d.target)),
+                };
+                rows.push(item(t(d.name).into(), d.target.into(), what, None));
+            }
         }
         if rows.is_empty() {
             rows.push(Row::Note(logic::text::t("No results").into()));
@@ -418,6 +653,53 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_search_finds_more_than_apps() {
+        let m = Model {
+            find: Finding {
+                clipboard: true,
+                ..Finding::default()
+            },
+            clipboard: vec!["first line\n  second".into(), "other".into()],
+            ..Model::default()
+        };
+        let names = |q: &str| -> Vec<(String, What)> {
+            m.rows(q)
+                .iter()
+                .filter_map(|r| r.item().map(|i| (i.name.clone(), i.what.clone())))
+                .collect()
+        };
+        let found = names("regedit");
+        assert!(
+            found
+                .iter()
+                .any(|(_, w)| matches!(w, What::Tool(f) if f.ends_with("regedit.exe")))
+        );
+        assert!(names("sound").iter().any(|(_, w)| *w == What::Setting));
+        assert_eq!(
+            names("line")[0],
+            ("first line second".into(), What::Copy('\u{E8C8}'))
+        );
+        assert_eq!(names("10 km to m")[0].1, What::Copy('\u{E8AB}'));
+        let windows = names("%SystemRoot%");
+        assert!(
+            windows[0].0.to_lowercase().contains("windows"),
+            "{windows:?}"
+        );
+        assert_eq!(names("notepad")[0].0, "notepad.exe");
+        // off: none of them
+        let off = Model {
+            find: Finding {
+                apps: false,
+                settings: false,
+                conversions: false,
+                clipboard: false,
+            },
+            ..Model::default()
+        };
+        assert_eq!(off.rows("sound").len(), 1);
+    }
 
     #[test]
     fn unpinning_dissolves_a_small_group() {

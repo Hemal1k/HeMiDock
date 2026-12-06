@@ -465,7 +465,16 @@ pub struct Start {
     taskbar: RefCell<Option<Rc<TaskbarPins>>>,
     /// The name and picture of the account, read once.
     user: RefCell<Option<User>>,
+    /// The exchange rates are older than 12 hours (or missing): downloaded once when the conversions are on.
+    rates_old: Cell<bool>,
+    rates_came: Arc<Mutex<Option<logic::convert::Rates>>>,
+    /// The number of the clipboard last seen (the history starts when it is switched on).
+    clipboard_seen: Cell<Option<u32>>,
 }
+
+/// The daily exchange rates of the European Central Bank, kept for the conversions.
+const RATES_FILE: &str = "exchange-rates.xml";
+const RATES_URL: &str = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml";
 
 impl Start {
     /// The side of its point it opens to: away from the dock.
@@ -486,6 +495,19 @@ impl Start {
             serde_json::from_str(read("app-usage.json").trim_start_matches('\u{feff}'))
                 .unwrap_or_default();
         let (decimal, group) = system::locale::number_signs();
+        // the rates: the test copy first (written there), then the folder of the settings
+        let rates_path = save
+            .map(|s| s.join(RATES_FILE))
+            .filter(|p| p.exists())
+            .unwrap_or_else(|| folder.join(RATES_FILE));
+        let rates = std::fs::read_to_string(&rates_path)
+            .ok()
+            .and_then(|xml| logic::convert::read_rates(&xml));
+        let age = std::fs::metadata(&rates_path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|at| at.elapsed().ok());
+        let rates_old = age.is_none_or(|a| a > std::time::Duration::from_secs(12 * 3600));
         let window = Window::new(ui, "Start", WindowKind::Popup)?;
         let loaded: Loaded = Arc::default();
         let (into, waker) = (loaded.clone(), window.waker());
@@ -506,6 +528,7 @@ impl Start {
                 usage,
                 numbers: Some(logic::number::Numbers { decimal, group }),
                 own,
+                rates,
                 ..Model::default()
             }),
             loaded,
@@ -522,6 +545,9 @@ impl Start {
             user: RefCell::default(),
             save: save.map(std::path::Path::to_path_buf),
             taskbar: RefCell::default(),
+            rates_old: Cell::new(rates_old),
+            rates_came: Arc::default(),
+            clipboard_seen: Cell::default(),
         });
         *start.me.borrow_mut() = Rc::downgrade(&start);
         let weak: Weak<Start> = Rc::downgrade(&start);
@@ -558,13 +584,64 @@ impl Start {
         self.save_own();
     }
 
+    /// The settings for the search (also of the quick search); old exchange rates are downloaded once.
+    pub fn use_settings(&self, settings: &Settings) {
+        *self.settings.borrow_mut() = settings.clone();
+        self.model.borrow_mut().find = model::Finding::of(settings);
+        if settings.search_conversions && self.rates_old.replace(false) {
+            let (into, waker) = (self.rates_came.clone(), self.window.waker());
+            let save = self.save.clone();
+            std::thread::spawn(move || {
+                let Ok(xml) = system::web::get_text(RATES_URL) else {
+                    return;
+                };
+                let Some(rates) = logic::convert::read_rates(&xml) else {
+                    return;
+                };
+                // kept only in the test copy
+                if let Some(save) = save {
+                    let _ = std::fs::write(save.join(RATES_FILE), &xml);
+                }
+                *into.lock().unwrap_or_else(PoisonError::into_inner) = Some(rates);
+                waker.wake();
+            });
+        }
+    }
+
+    /// Every second while `SearchClipboard` is on: a new text of the clipboard goes first into the history (30 at most,
+    /// only in memory); off, the history is forgotten.
+    pub fn watch_clipboard(&self, on: bool) {
+        if !on {
+            if self.clipboard_seen.take().is_some() {
+                self.model.borrow_mut().clipboard.clear();
+            }
+            return;
+        }
+        let now = ui::clipboard_number();
+        if self
+            .clipboard_seen
+            .replace(Some(now))
+            .is_none_or(|seen| seen == now)
+        {
+            return;
+        }
+        // another app may have the clipboard open just now: nothing then
+        let Some(text) = ui::clipboard_text(self.window.hwnd()) else {
+            return;
+        };
+        let mut m = self.model.borrow_mut();
+        m.clipboard.retain(|t| *t != text);
+        m.clipboard.insert(0, text);
+        m.clipboard.truncate(30);
+    }
+
     /// Over the point of the screen (pixels), as a fresh Start: pinned apps, empty search.
     pub fn toggle(&self, at: POINT, settings: &Settings) -> Result<()> {
         if self.window.visible() {
             self.window.hide();
             return Ok(());
         }
-        *self.settings.borrow_mut() = settings.clone();
+        self.use_settings(settings);
         self.field.borrow_mut().clear();
         {
             let mut m = self.model.borrow_mut();
@@ -634,6 +711,7 @@ impl Start {
         back: Color,
     ) -> Result<Pixels> {
         *self.settings.borrow_mut() = settings.clone();
+        self.model.borrow_mut().find = model::Finding::of(settings);
         let (apps, folders) = catalog::load();
         {
             let mut m = self.model.borrow_mut();
@@ -710,6 +788,14 @@ impl Start {
             m.apps = apps;
             m.folders = folders;
             m.loaded = true;
+        }
+        let rates = self
+            .rates_came
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if rates.is_some() {
+            self.model.borrow_mut().rates = rates;
         }
     }
 
@@ -955,13 +1041,19 @@ impl Start {
                 }
                 let icon = Rect::new(b.x + 8.0, b.y + (b.h - ICON) / 2.0, ICON, ICON);
                 let key = self.model.borrow().icon_key(&item.key).to_string();
-                match item.what {
-                    What::Number => p.glyph('\u{E8EF}', icon, 18.0, c.text),
-                    _ if model::is_group(&key) => p.glyph('\u{E8B7}', icon, 20.0, c.text),
-                    _ => match self.icon(&key, px) {
-                        Some(pixels) => p.picture(&pixels, icon),
-                        None => p.glyph('\u{E71D}', icon, 18.0, c.text),
-                    },
+                match item.what.sign() {
+                    Some(sign) => p.glyph(sign, icon, 18.0, c.text),
+                    None if model::is_group(&key) => p.glyph('\u{E8B7}', icon, 20.0, c.text),
+                    None => {
+                        let file = match &item.what {
+                            What::Tool(file) => file,
+                            _ => &key,
+                        };
+                        match self.icon(file, px) {
+                            Some(pixels) => p.picture(&pixels, icon),
+                            None => p.glyph(item.what.fallback(), icon, 18.0, c.text),
+                        }
+                    }
                 }
                 let chevron = if let What::Folder(open) = item.what {
                     let glyph = if open { '\u{E70E}' } else { '\u{E70D}' };
@@ -1069,11 +1161,11 @@ impl Start {
                     m.open.insert(item.key.clone());
                 }
             }
-            What::Number => {
+            What::Copy(_) => {
                 ui::copy_text(self.window.hwnd(), &item.key);
                 self.close();
             }
-            What::App => {
+            What::App | What::Setting | What::Tool(_) => {
                 self.close();
                 programs::open(&item.key, "", admin);
             }

@@ -233,6 +233,31 @@ pub fn copy(hwnd: HWND, text: &str) -> bool {
     }
 }
 
+/// Grows with each change of the clipboard.
+pub fn clipboard_number() -> u32 {
+    // SAFETY: no arguments.
+    unsafe { GetClipboardSequenceNumber() }
+}
+
+/// The text of the clipboard for a history: None without one and when the app that copied it keeps it out of
+/// clipboard monitors or the history (passwords).
+pub fn clipboard_text(hwnd: HWND) -> Option<String> {
+    // SAFETY: names of formats; asks only whether they are there.
+    let private = unsafe {
+        let excluded = RegisterClipboardFormatW(windows::core::w!(
+            "ExcludeClipboardContentFromMonitorProcessing"
+        ));
+        let no_history =
+            RegisterClipboardFormatW(windows::core::w!("CanIncludeInClipboardHistory"));
+        IsClipboardFormatAvailable(excluded).is_ok()
+            || IsClipboardFormatAvailable(no_history).is_ok()
+    };
+    if private {
+        return None;
+    }
+    paste(hwnd).filter(|t| !t.trim().is_empty())
+}
+
 fn paste(hwnd: HWND) -> Option<String> {
     // SAFETY: the text is read within the size of its memory while the clipboard is open.
     unsafe {
