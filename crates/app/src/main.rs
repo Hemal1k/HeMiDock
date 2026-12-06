@@ -16,6 +16,7 @@ mod layout;
 mod own_picture;
 mod preview;
 mod prompt;
+mod quick_row;
 mod settings;
 mod settings_file;
 mod spotlight;
@@ -515,6 +516,46 @@ mod tests {
                 let picture = start.picture(settings, all, query, &colors, back)?;
                 picture.save_png(&folder.join(format!("start-{page}-{name}.png")))?;
             }
+            // the system controls in the results: a slider, switches, choices, an action
+            start.set_dock_settings(start::DockSettings {
+                find: Box::new(|_| vec![]),
+                open: Box::new(|_| {}),
+                controls: Box::new(|_| {
+                    use quick_row::{Found, Widget};
+                    let found = |name: &str, sign, widget, sub: &str| Found {
+                        name: name.into(),
+                        sign,
+                        id: name.into(),
+                        sub: sub.into(),
+                        widget,
+                    };
+                    let modes = ["Úsporný", "Vyvážený", "Výkon"].map(String::from).to_vec();
+                    let signs = vec!['\u{EC0A}', '\u{E945}', '\u{EC4A}'];
+                    let outputs = ["Reproduktory", "Sluchátka (Bluetooth)"].map(String::from);
+                    vec![
+                        found("Hlasitost", '\u{E767}', Widget::Slider(0.42), ""),
+                        found("Ztlumit zvuk", '\u{E74F}', Widget::Toggle(true), ""),
+                        found("Bluetooth", '\u{E702}', Widget::Toggle(false), ""),
+                        found(
+                            "Režim napájení",
+                            '\u{EC4A}',
+                            Widget::Choice(modes, signs, Some(1)),
+                            "",
+                        ),
+                        found(
+                            "Zvukový výstup",
+                            '\u{E7F5}',
+                            Widget::Choice(outputs.to_vec(), vec![], Some(0)),
+                            "",
+                        ),
+                        found("Zamknout", '\u{E72E}', Widget::Text, "Enter"),
+                    ]
+                }),
+                run: Box::new(|_| true),
+                set: Box::new(|_, _| {}),
+            });
+            let picture = start.picture(settings, false, "zvuk", &colors, back)?;
+            picture.save_png(&folder.join(format!("start-controls-{name}.png")))?;
             // the other looks of Start
             for (look, layout, grid) in [
                 ("modern", 0, false),

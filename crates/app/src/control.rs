@@ -2744,28 +2744,63 @@ impl Control {
         }
     }
 
-    /// The value of a slider or the option of a choice of the search, as a text; None when not on this PC.
-    pub fn quick_value(&self, id: &str) -> Option<String> {
+    /// The slider or the choice of a control of the search with its value now; None when not on this PC.
+    pub fn quick_widget(&self, id: &str) -> Option<crate::quick_row::Widget> {
+        use crate::quick_row::Widget;
         use system::power::Mode;
         match id {
-            "volume" => {
-                let level = self.watch.last().sound?;
-                Some(format!("{} %", (level.volume * 100.0).round()))
-            }
-            "brightness" => system::brightness::get().map(|b| format!("{b} %")),
+            "volume" => Some(Widget::Slider(self.watch.last().sound?.volume)),
+            "brightness" => system::brightness::get().map(|b| Widget::Slider(f32::from(b) / 100.0)),
             "power" => {
-                let name = match system::power::mode()? {
-                    Mode::Efficiency => "Best power efficiency",
-                    Mode::Balanced => "Balanced",
-                    Mode::Performance => "Best performance",
+                let now = match system::power::mode()? {
+                    Mode::Efficiency => 0,
+                    Mode::Balanced => 1,
+                    Mode::Performance => 2,
                 };
-                Some(t(name).to_string())
+                let names = ["Best power efficiency", "Balanced", "Best performance"];
+                let names = names.iter().map(|n| t(n).to_string()).collect();
+                let signs = vec!['\u{EC0A}', '\u{E945}', '\u{EC4A}'];
+                Some(Widget::Choice(names, signs, Some(now)))
             }
-            "output" => system::sound::devices(system::sound::Kind::Output)
-                .into_iter()
-                .find(|d| d.default)
-                .map(|d| logic::sound::shown(&d.name)),
+            "output" => {
+                let all = system::sound::devices(system::sound::Kind::Output);
+                if all.is_empty() {
+                    return None;
+                }
+                let now = all.iter().position(|d| d.default);
+                let names = all.iter().map(|d| logic::sound::shown(&d.name)).collect();
+                Some(Widget::Choice(names, vec![], now))
+            }
             _ => None,
+        }
+    }
+
+    /// A press on the slider or a button of a choice of the search.
+    pub fn quick_set(&self, id: &str, hit: crate::quick_row::Hit) {
+        use crate::quick_row::Hit;
+        use system::power::Mode;
+        match (id, hit) {
+            ("volume", Hit::Slider(level)) => self.watch.set_volume(level),
+            ("brightness", Hit::Slider(level)) => {
+                let level = (level * 100.0).round() as u8;
+                self.state.borrow_mut().light = Some(level);
+                std::thread::spawn(move || system::brightness::set(level));
+            }
+            ("power", Hit::Choice(i)) => {
+                let mode = [Mode::Efficiency, Mode::Balanced, Mode::Performance][i.min(2)];
+                self.state.borrow_mut().power = Some(mode);
+                system::power::set_mode(mode);
+            }
+            ("output", Hit::Choice(i)) => {
+                let all = system::sound::devices(system::sound::Kind::Output);
+                if let Some(d) = all.get(i)
+                    && let Err(e) = system::sound::set_default(&d.id)
+                {
+                    crate::diag::error("sound output", &e.to_string());
+                }
+                self.watch.read();
+            }
+            _ => {}
         }
     }
 

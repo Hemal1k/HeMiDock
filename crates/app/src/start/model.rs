@@ -45,8 +45,9 @@ pub enum What {
     Tool(String),
     /// A setting of the dock: its page opens.
     DockSetting,
-    /// A system control (`QuickControls`) with its sign: Enter switches it or runs it.
-    Control(char),
+    /// A system control (`QuickControls`) with its sign and what it shows right of its name: Enter switches it, moves
+    /// a choice on or runs it.
+    Control(char, crate::quick_row::Widget),
 }
 
 impl What {
@@ -55,7 +56,7 @@ impl What {
         match self {
             What::Copy(sign) => Some(*sign),
             What::Setting | What::DockSetting => Some('\u{E713}'),
-            What::Control(sign) => Some(*sign),
+            What::Control(sign, _) => Some(*sign),
             _ => None,
         }
     }
@@ -201,8 +202,8 @@ pub struct Model {
     pub files: (String, Vec<shell::file_search::Found>),
     /// Settings of the dock for the search text they were found for: title, place, key.
     pub dock: (String, Vec<(String, String, String)>),
-    /// The system controls for the search text: name, sign, id, second line.
-    pub controls: (String, Vec<(String, char, String, String)>),
+    /// The system controls for the search text.
+    pub controls: (String, Vec<crate::quick_row::Found>),
     /// `StartLayout`.
     pub look: Look,
     /// Tiles in a row of the looks Modern and Full screen, and their height.
@@ -644,9 +645,10 @@ impl Model {
         let (asked, controls) = &self.controls;
         if asked == query && !controls.is_empty() {
             rows.push(Row::Heading(t("Quick controls").into()));
-            for (name, sign, id, sub) in controls {
-                let sub = (!sub.is_empty()).then(|| sub.clone());
-                rows.push(item(name.clone(), id.clone(), What::Control(*sign), sub));
+            for c in controls {
+                let sub = (!c.sub.is_empty()).then(|| c.sub.clone());
+                let what = What::Control(c.sign, c.widget.clone());
+                rows.push(item(c.name.clone(), c.id.clone(), what, sub));
             }
         }
         let converted = || {

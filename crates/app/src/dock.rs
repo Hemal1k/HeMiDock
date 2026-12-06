@@ -824,6 +824,14 @@ impl Dock {
                 let weak = weak.clone();
                 move |id| weak.upgrade().is_none_or(|d| d.run_quick(id))
             }),
+            set: Box::new({
+                let weak = weak.clone();
+                move |id, hit| {
+                    if let Some(d) = weak.upgrade() {
+                        d.control.quick_set(id, hit);
+                    }
+                }
+            }),
         });
         let files = weak.clone();
         dock.settings_window.set_on_file(move |action| {
@@ -2709,17 +2717,22 @@ impl Dock {
         self.settings_window.open(&self.look().settings, page)
     }
 
-    /// The system controls the search text finds (`QuickControls.Find`): the switches with their state, the actions,
-    /// the saved workspaces. The sliders and choices of the original are not here.
-    fn quick_controls(&self, text: &str) -> Vec<(String, char, String, String)> {
+    /// The system controls the search text finds (`QuickControls.Find`): the sliders, switches and choices with their
+    /// value, the actions, the saved workspaces.
+    fn quick_controls(&self, text: &str) -> Vec<crate::quick_row::Found> {
+        use crate::quick_row::{Found, Widget};
         use logic::quick_controls::{Kind, finds};
         let simple = logic::search::simple(text);
         let mut found = vec![];
         let armed = self.quick_armed.borrow().clone();
         for c in logic::quick_controls::find(&simple) {
+            let mut widget = Widget::Text;
             let sub = match c.kind {
                 Kind::Toggle => match self.control.quick_state(c.id) {
-                    Some(on) => t(if on { "On" } else { "Off" }).to_string(),
+                    Some(on) => {
+                        widget = Widget::Toggle(on);
+                        String::new()
+                    }
                     None => continue,
                 },
                 Kind::Action if c.confirm => {
@@ -2734,13 +2747,21 @@ impl Dock {
                     .to_string()
                 }
                 Kind::Action => t("Enter").to_string(),
-                // the value only: the slider of the original is not drawn in the row
-                Kind::Slider | Kind::Choice => match self.control.quick_value(c.id) {
-                    Some(value) => value,
+                Kind::Slider | Kind::Choice => match self.control.quick_widget(c.id) {
+                    Some(w) => {
+                        widget = w;
+                        String::new()
+                    }
                     None => continue,
                 },
             };
-            found.push((t(c.name).to_string(), c.glyph, c.id.to_string(), sub));
+            found.push(Found {
+                name: t(c.name).to_string(),
+                sign: c.glyph,
+                id: c.id.to_string(),
+                sub,
+                widget,
+            });
         }
         let mut spaces: Vec<String> = self
             .workspaces()
@@ -2754,12 +2775,13 @@ impl Dock {
                 logic::search::simple(&name)
             );
             if finds(&words, &simple) {
-                found.push((
-                    t1("Open workspace {0}", &name),
-                    '\u{E737}',
-                    format!("ws:{name}"),
-                    t("Enter").to_string(),
-                ));
+                found.push(Found {
+                    name: t1("Open workspace {0}", &name),
+                    sign: '\u{E737}',
+                    id: format!("ws:{name}"),
+                    sub: t("Enter").to_string(),
+                    widget: Widget::Text,
+                });
             }
         }
         found

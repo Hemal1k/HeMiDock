@@ -1,6 +1,7 @@
 //! Quick search in the middle of the screen (like Spotlight on a Mac), opened by its shortcut (Alt+Space by default). It
 //! searches the same as Start; Enter opens the chosen result (the arrows move it), Esc clears the text or closes it.
 
+use crate::quick_row;
 use crate::start::Start;
 use crate::start::model::{Row, What};
 use logic::text::t;
@@ -71,6 +72,9 @@ pub struct Spotlight {
     selected: Cell<usize>,
     scroll: Cell<f32>,
     hot: Cell<Option<usize>>,
+    /// A slider of a control being dragged (its row), or a press on a control that is no click.
+    quick_drag: Cell<Option<usize>>,
+    quick_pressed: Cell<bool>,
 }
 
 impl Spotlight {
@@ -85,6 +89,8 @@ impl Spotlight {
             selected: Cell::default(),
             scroll: Cell::default(),
             hot: Cell::default(),
+            quick_drag: Cell::default(),
+            quick_pressed: Cell::default(),
         });
         let weak: Weak<Spotlight> = Rc::downgrade(&spotlight);
         spotlight.window.set_handler(weak.clone());
@@ -293,12 +299,77 @@ impl Spotlight {
                                 None => p.glyph(item.what.fallback(), icon, 20.0, c.text),
                             },
                         }
-                        let text = Rect::new(icon.x + ICON + 12.0, r.y, r.w - ICON - 40.0, r.h);
+                        let mut text = Rect::new(icon.x + ICON + 12.0, r.y, r.w - ICON - 40.0, r.h);
+                        // a control: its slider, switch or choice right of the name
+                        if let What::Control(_, widget) = &item.what {
+                            let need = p.gfx.measure(&item.name, NAME);
+                            let (area, name_w) = quick_row::place(widget, r, text.x, need);
+                            if let Some(area) = area {
+                                text.w = name_w;
+                                quick_row::paint(p, widget, area, c);
+                            }
+                        }
                         p.text(&item.name, text, NAME, c.text);
                     }
                 }
             }
         });
+    }
+
+    /// The place of the slider or choice of the control in a row, and the control.
+    fn control_at(&self, i: usize) -> Option<(Rect, String, quick_row::Widget)> {
+        let list = self.list_rect();
+        let rows = self.rows.borrow();
+        let Some(Row::Item(item)) = rows.get(i) else {
+            return None;
+        };
+        let What::Control(_, widget) = &item.what else {
+            return None;
+        };
+        let top = list.y - self.scroll.get() + rows[..i].iter().map(row_height).sum::<f32>();
+        let r = Rect::new(list.x, top, list.w, row_height(&rows[i]));
+        let text_x = r.x + 10.0 + ICON + 12.0;
+        let need = self.window.ui().gfx().measure(&item.name, NAME);
+        let (area, _) = quick_row::place(widget, r, text_x, need);
+        Some((area?, item.key.clone(), widget.clone()))
+    }
+
+    /// A press on a row: true when it landed on a slider or a choice (no click then); the row and Start show it.
+    fn press_control(&self, i: usize, x: f32, y: f32, dragging: bool) -> bool {
+        let Some((area, id, widget)) = self.control_at(i) else {
+            return false;
+        };
+        let y = if dragging { area.y + area.h / 2.0 } else { y };
+        let Some(hit) = quick_row::hit(&widget, area, x, y) else {
+            return false;
+        };
+        if matches!(hit, quick_row::Hit::Slider(_)) && !dragging {
+            self.quick_drag.set(Some(i));
+            self.window.capture();
+        }
+        self.show_control(i, hit);
+        self.start.set_control(&id, hit, false);
+        true
+    }
+
+    fn show_control(&self, i: usize, hit: quick_row::Hit) {
+        if let Some(Row::Item(item)) = self.rows.borrow_mut().get_mut(i)
+            && let What::Control(_, widget) = &mut item.what
+        {
+            quick_row::apply(widget, hit);
+        }
+    }
+
+    /// The slider let go: its last value, also for the brightness.
+    fn release_control(&self) {
+        let Some(i) = self.quick_drag.take() else {
+            return;
+        };
+        self.window.release_capture();
+        if let Some((_, id, quick_row::Widget::Slider(level))) = self.control_at(i) {
+            self.start
+                .set_control(&id, quick_row::Hit::Slider(level), true);
+        }
     }
 
     fn row_at(&self, x: f32, y: f32) -> Option<usize> {
@@ -329,7 +400,7 @@ impl Spotlight {
                 ui::copy_text(self.window.hwnd(), &item.key);
             }
             What::DockSetting => self.start.open_dock_setting(&item.key),
-            What::Control(_) => {
+            What::Control(..) => {
                 if !self.start.run_control(&item.key) {
                     // a switch flipped or waiting for a second Enter: stays open
                     self.window.show();
@@ -417,6 +488,23 @@ impl Handler for Spotlight {
             Event::Active(false) | Event::Close => {
                 self.window.hide();
                 Ok(())
+            }
+            Event::Down(Button::Left, x, y) => {
+                let on = self
+                    .row_at(x, y)
+                    .is_some_and(|i| self.press_control(i, x, y, false));
+                self.quick_pressed.set(on);
+                if on { self.redraw() } else { Ok(()) }
+            }
+            Event::Move(x, y) if self.quick_drag.get().is_some() => {
+                if let Some(i) = self.quick_drag.get() {
+                    self.press_control(i, x, y, true);
+                }
+                self.redraw()
+            }
+            Event::Up(Button::Left, _, _) if self.quick_pressed.take() => {
+                self.release_control();
+                self.redraw()
             }
             Event::Move(x, y) => {
                 let row = self.row_at(x, y);

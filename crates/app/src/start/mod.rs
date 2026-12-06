@@ -634,6 +634,9 @@ pub struct Start {
     on_files: RefCell<Option<Box<dyn Fn()>>>,
     /// Finds the settings of the dock and opens one found (the settings window is the dock's).
     dock_settings: RefCell<Option<DockSettings>>,
+    /// A slider of a control in the results being dragged (its row), or a press on a control that is no click.
+    quick_drag: Cell<Option<usize>>,
+    quick_pressed: Cell<bool>,
 }
 
 /// A setting of the dock found: its title, its place ("Page › Section"), its key.
@@ -644,10 +647,12 @@ pub type Found = (String, String, String);
 pub struct DockSettings {
     pub find: Box<dyn Fn(&str) -> Vec<Found>>,
     pub open: Box<dyn Fn(&str)>,
-    /// The system controls the text finds: name, sign, id, second line.
-    pub controls: Box<dyn Fn(&str) -> Vec<(String, char, String, String)>>,
+    /// The system controls the text finds.
+    pub controls: Box<dyn Fn(&str) -> Vec<crate::quick_row::Found>>,
     /// Runs one; false when the search stays (a switch flipped, or waiting for a second Enter).
     pub run: Box<dyn Fn(&str) -> bool>,
+    /// A press on the slider or a button of a choice of one.
+    pub set: Box<dyn Fn(&str, crate::quick_row::Hit)>,
 }
 
 type FilesCame = Arc<Mutex<Option<(String, Vec<shell::file_search::Found>)>>>;
@@ -733,6 +738,8 @@ impl Start {
             files_came: Arc::default(),
             on_files: RefCell::default(),
             dock_settings: RefCell::default(),
+            quick_drag: Cell::default(),
+            quick_pressed: Cell::default(),
         });
         *start.me.borrow_mut() = Rc::downgrade(&start);
         let weak: Weak<Start> = Rc::downgrade(&start);
@@ -983,6 +990,73 @@ impl Start {
         // its state (on / off) changed
         self.model.borrow_mut().controls.0.clear();
         done
+    }
+
+    /// A press on the slider or a choice of a control: the system gets it (the brightness only when the slider is let
+    /// go: every display takes a moment), the row shows it at once.
+    pub fn set_control(&self, id: &str, hit: crate::quick_row::Hit, done: bool) {
+        if let Some(f) = self
+            .model
+            .borrow_mut()
+            .controls
+            .1
+            .iter_mut()
+            .find(|f| f.id == id)
+        {
+            crate::quick_row::apply(&mut f.widget, hit);
+        }
+        if (id != "brightness" || done)
+            && let Some(d) = &*self.dock_settings.borrow()
+        {
+            (d.set)(id, hit);
+        }
+    }
+
+    /// The place of the slider or choice of the control in a row of the results, and the control.
+    fn control_at(&self, i: usize) -> Option<(Rect, String, crate::quick_row::Widget)> {
+        let f = self.frame();
+        let rows = self.rows();
+        let Some(Row::Item(item)) = rows.get(i) else {
+            return None;
+        };
+        let What::Control(_, widget) = &item.what else {
+            return None;
+        };
+        let top = f.list.y - self.scroll.get() + rows[..i].iter().map(row_height).sum::<f32>();
+        let b = Rect::new(f.list.x, top, f.list.w, row_height(&rows[i]));
+        let text_x = b.x + 8.0 + ICON + 11.0;
+        let need = self.window.ui().gfx().measure(&item.name, NAME);
+        let (area, _) = crate::quick_row::place(widget, b, text_x, need);
+        Some((area?, item.key.clone(), widget.clone()))
+    }
+
+    /// A press on a row of the results: true when it landed on a slider or a choice (no click then).
+    fn press_control(&self, i: usize, x: f32, y: f32, dragging: bool) -> bool {
+        let Some((area, id, widget)) = self.control_at(i) else {
+            return false;
+        };
+        // a dragged slider follows the pointer anywhere above or below its row
+        let y = if dragging { area.y + area.h / 2.0 } else { y };
+        let Some(hit) = crate::quick_row::hit(&widget, area, x, y) else {
+            return false;
+        };
+        if matches!(hit, crate::quick_row::Hit::Slider(_)) && !dragging {
+            self.quick_drag.set(Some(i));
+            self.window.capture();
+        }
+        self.set_control(&id, hit, false);
+        true
+    }
+
+    /// The slider let go: its last value, also for the brightness.
+    fn release_control(&self) {
+        let Some(i) = self.quick_drag.take() else {
+            return;
+        };
+        self.window.release_capture();
+        if let Some((_, id, crate::quick_row::Widget::Slider(level))) = self.control_at(i) {
+            self.set_control(&id, crate::quick_row::Hit::Slider(level), true);
+        }
     }
 
     /// The system controls of the text, read again (their state changes).
@@ -1485,7 +1559,17 @@ impl Start {
                 } else {
                     0.0
                 };
-                let text = Rect::new(icon.x + ICON + 11.0, b.y, b.w - ICON - 27.0 - chevron, b.h);
+                let mut text =
+                    Rect::new(icon.x + ICON + 11.0, b.y, b.w - ICON - 27.0 - chevron, b.h);
+                // a control: its slider, switch or choice right of the name
+                if let What::Control(_, widget) = &item.what {
+                    let need = p.gfx.measure(&item.name, NAME);
+                    let (area, name_w) = crate::quick_row::place(widget, b, text.x, need);
+                    if let Some(area) = area {
+                        text.w = name_w;
+                        crate::quick_row::paint(p, widget, area, c);
+                    }
+                }
                 match &item.sub {
                     Some(sub) => {
                         let mid = b.y + b.h / 2.0;
@@ -1595,7 +1679,7 @@ impl Start {
                 self.close();
                 self.open_dock_setting(&item.key);
             }
-            What::Control(_) => {
+            What::Control(..) => {
                 if self.run_control(&item.key) {
                     self.close();
                 } else {
@@ -2097,12 +2181,28 @@ impl Handler for Start {
             Event::Key(k, m) => self.key(k, m),
             Event::Active(false) if !self.menu.shown() => return self.close(),
             Event::Close => return self.close(),
+            Event::Down(Button::Left, x, y) => {
+                let on = match self.under(x, y) {
+                    Some(Spot::Row(i)) => self.press_control(i, x, y, false),
+                    _ => false,
+                };
+                self.quick_pressed.set(on);
+                if !on {
+                    return;
+                }
+            }
+            Event::Move(x, y) if self.quick_drag.get().is_some() => {
+                if let Some(i) = self.quick_drag.get() {
+                    self.press_control(i, x, y, true);
+                }
+            }
             Event::Move(x, y) => {
                 let spot = self.under(x, y);
                 if self.hot.replace(spot) == spot {
                     return;
                 }
             }
+            Event::Up(Button::Left, _, _) if self.quick_pressed.take() => self.release_control(),
             Event::Leave => self.hot.set(None),
             Event::Wheel(_) if self.letters.get() => return,
             Event::Wheel(w) => self.scroll_by(-w * 100.0),
