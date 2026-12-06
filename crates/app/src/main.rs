@@ -206,6 +206,8 @@ fn start(o: Options) -> Result<ExitCode> {
         ui::quit_after(s * 1000);
     }
     ui::run();
+    // the notifications of Windows back into their corner
+    shell::toasts::stop();
     Ok(ExitCode::SUCCESS)
 }
 

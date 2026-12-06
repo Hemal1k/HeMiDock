@@ -520,6 +520,8 @@ pub struct Dock {
     top_bar: RefCell<Option<Rc<top_bar::TopBar>>>,
     /// The virtual desktops.
     desks: RefCell<shell::virtual_desktops::Desktops>,
+    /// The clock the notifications of Windows went to last.
+    toast_anchor: Cell<Option<shell::toasts::Anchor>>,
     /// What HeMi Launcher found, read every 30 s (when, and the list).
     app_updates: RefCell<(Option<Instant>, Vec<String>)>,
     /// Restart or Shut down of the search after its first Enter, and when.
@@ -638,6 +640,7 @@ impl Dock {
             desks: RefCell::new(shell::virtual_desktops::read()),
             quick_armed: RefCell::default(),
             app_updates: RefCell::default(),
+            toast_anchor: Cell::default(),
             weather: RefCell::default(),
             weather_came: WeatherCame::default(),
             monitor_sampler: RefCell::default(),
@@ -1116,6 +1119,34 @@ impl Dock {
         }
         let pixels = icon.icon.and_then(|h| ui::icon_pixels(h.get(), 32).ok());
         Some(pixels.map_or(0, |p| system::security::state_of(&p.data, p.w, p.h)))
+    }
+
+    /// The notifications of Windows: where they go now and the clock they go to (kept while the dock is hidden).
+    fn apply_toasts(&self) {
+        let s = &self.look().settings;
+        let place = shell::toasts::place_of(s.toast_position, s.top_bar, s.dock_position);
+        let anchor = if let Some(bar) = self.top_bar.borrow().clone() {
+            bar.clock_anchor()
+        } else if !self.window.visible() {
+            self.toast_anchor.get()
+        } else {
+            self.layers().and_then(|l| l.places.clock).map(|r| {
+                let (b, scale) = (self.window.bounds(), self.window.scale());
+                shell::toasts::Anchor {
+                    // across the dock: the dock itself
+                    rect: windows::Win32::Foundation::RECT {
+                        left: b.left + (r.x * scale) as i32,
+                        top: b.top,
+                        right: b.left + ((r.x + r.w) * scale) as i32,
+                        bottom: b.bottom,
+                    },
+                    gap: 10.0,
+                    below: s.dock_position == 3,
+                }
+            })
+        };
+        self.toast_anchor.set(anchor);
+        shell::toasts::apply(place, anchor);
     }
 
     /// The new versions HeMi Launcher found, read every 30 seconds (a small file).
@@ -3348,6 +3379,7 @@ impl Dock {
                 self.start
                     .watch_clipboard(self.look().settings.search_clipboard);
                 self.watch_launcher()?;
+                self.apply_toasts();
                 if !self.look().tick() {
                     return Ok(());
                 }

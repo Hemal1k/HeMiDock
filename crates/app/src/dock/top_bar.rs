@@ -396,6 +396,23 @@ impl TopBar {
     }
 
     /// The point a popup opens from, below the part at `r`; the popups of the dock learn that they are below the bar.
+    /// The clock on the screen for the notifications (down to the lower edge of the bar), None without a clock.
+    pub fn clock_anchor(&self) -> Option<shell::toasts::Anchor> {
+        let r = self.hits.borrow().iter().find(|h| h.0 == Hit::Clock)?.1;
+        let (b, scale) = (self.window.bounds(), self.window.scale());
+        let rect = windows::Win32::Foundation::RECT {
+            left: b.left + (r.x * scale) as i32,
+            top: b.top + (r.y * scale) as i32,
+            right: b.left + ((r.x + r.w) * scale) as i32,
+            bottom: b.bottom,
+        };
+        Some(shell::toasts::Anchor {
+            rect,
+            gap: 6.0,
+            below: true,
+        })
+    }
+
     fn below(&self, d: &Dock, r: Rect) -> POINT {
         let side = Side::Below;
         d.menu.set_side(side);

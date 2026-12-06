@@ -14,6 +14,7 @@ pub mod recent;
 pub mod recycle_bin;
 mod taskbar;
 pub mod tasks;
+pub mod toasts;
 pub mod tray;
 pub mod virtual_desktops;
 pub mod watchdog;
