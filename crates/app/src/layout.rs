@@ -432,8 +432,10 @@ fn lay(
         .iter()
         .any(|e| matches!(e, Extra::Search | Extra::TaskView));
     let line1 = s.show_separators && (s.show_start_button || first);
-    // full width: the free space itself separates them
+    // full width: the free space itself separates them; with the top bar nothing comes after it
+    let bar_right = s.top_bar && s.dock_position != 3;
     let line2 = s.dock_full == 0
+        && !bar_right
         && (tray > 0 || arrow || status > 0.0 || lang > 0.0 || usb > 0.0 || s.show_clock);
     // the first part has no gap before it
     let mut gap = 0.0;
@@ -441,7 +443,7 @@ fn lay(
         let from = x + gap;
         let width = match id {
             // the top bar has the right side of the dock
-            id if RIGHT_PARTS.contains(&id) && s.top_bar && s.dock_position != 3 => continue,
+            id if RIGHT_PARTS.contains(&id) && bar_right => continue,
             // the system menu of the top bar opens Start
             "start"
                 if s.show_start_button
@@ -605,6 +607,9 @@ mod tests {
         let p = places(&bar, &z, content);
         assert!(p.status.is_none() && p.clock.is_none() && p.tray.is_empty() && p.arrow.is_none());
         assert!(p.start.is_none() && p.apps.len() == 3);
+        // no empty room of the divider after the last app
+        let last = p.apps[2];
+        assert!(p.width - (last.x + last.w) < 10.0);
         let bottom = Settings {
             dock_position: 3,
             ..bar
