@@ -41,6 +41,7 @@ use windows::core::Result;
 /// When the notifications were looked at last, as the original keeps it: .NET ticks (100 ns since the year 1).
 mod drops;
 mod second;
+mod sizing;
 mod tray_drag;
 
 /// Ctrl is held now.
@@ -604,6 +605,8 @@ pub struct Dock {
     drag: Cell<Option<Drag>>,
     /// An icon of the notification area pressed or dragged.
     tray_drag: Cell<Option<tray_drag::TrayDrag>>,
+    /// Edit mode: a grip or an empty place of the dock held.
+    sizing: Cell<Option<sizing::Sizing>>,
     /// Icons of web pins that came from their sites: the shortcut and its picture.
     web_icons: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
     /// The running apps that are not pinned, in the order they were dragged to (their programs, for this run).
@@ -728,6 +731,7 @@ impl Dock {
             tip_quiet: Cell::default(),
             drag: Cell::default(),
             tray_drag: Cell::default(),
+            sizing: Cell::default(),
             web_icons: Default::default(),
             running_order: RefCell::default(),
             cycle: Cell::default(),
@@ -1514,8 +1518,12 @@ impl Dock {
         l.attention.draw(ui, |p| look.attention(p, &l.places))?;
         {
             let starting = self.starting.borrow();
-            l.marks
-                .draw(ui, |p| look.marks(p, &l.places, &starting, &ui.palette()))?;
+            let colors = ui.palette();
+            l.marks.draw(ui, |p| {
+                look.marks(p, &l.places, &starting, &colors);
+                // edit mode: where the size and the width are dragged
+                self.paint_grips(p, colors.accent);
+            })?;
         }
         self.redraw_seconds();
         Ok(())
@@ -3611,6 +3619,9 @@ impl Dock {
     fn handle(&self, e: Event) -> Result<()> {
         match e {
             Event::Move(x, y) => {
+                if self.move_edit()? {
+                    return Ok(());
+                }
                 let over_arrow = self.under(x, y) == Some(Part::Arrow);
                 if self.tray_drag_to(self.along(x, y), over_arrow)? {
                     return Ok(());
@@ -3621,13 +3632,23 @@ impl Dock {
                 self.point(Some((x, y)))
             }
             // the mouse is held by the dock
-            Event::Leave if self.drag.get().is_some() || self.tray_drag.get().is_some() => Ok(()),
+            Event::Leave
+                if self.drag.get().is_some()
+                    || self.tray_drag.get().is_some()
+                    || self.sizing.get().is_some() =>
+            {
+                Ok(())
+            }
             Event::Leave => {
                 self.pressed.set(None);
                 self.point(None)
             }
             Event::Down(b, x, y) => {
                 self.pressed.set(self.under(x, y));
+                // edit mode: a grip, or an empty place to drag the dock to another edge
+                if b == Button::Left && self.press_edit(x, y) {
+                    return Ok(());
+                }
                 // a pin, or a running app that is not pinned (the user, 2026-11-23: they could not be moved)
                 let movable = |i: usize| {
                     let look = self.look();
@@ -3675,6 +3696,7 @@ impl Dock {
                 }
                 Ok(())
             }
+            Event::Up(Button::Left, _, _) if self.release_edit()? => Ok(()),
             Event::Up(Button::Left, x, y)
                 if self.tray_drop(self.along(x, y), self.under(x, y) == Some(Part::Arrow))? =>
             {

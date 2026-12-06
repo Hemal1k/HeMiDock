@@ -117,6 +117,8 @@ pub struct Places {
     pub vertical: bool,
     /// Across the dock, with its edges: its height, or the width of a side dock.
     pub thickness: f32,
+    /// The free room after the apps of a dock made longer by hand (`DockMinLength`).
+    pub fill: f32,
 }
 
 impl Places {
@@ -353,6 +355,7 @@ fn along(s: &Settings, sizes: &Sizes, content: Content<'_>) -> Places {
     let fill = (s.dock_min_length as f32 - natural).round().max(0.0);
     let x = lay(s, sizes, content, &ids, sizes.pad + 1.5, fill, &mut p);
     p.width = x + 1.5 + sizes.pad;
+    p.fill = fill;
     p
 }
 
