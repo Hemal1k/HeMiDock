@@ -2733,7 +2733,8 @@ impl Dock {
                         widget = Widget::Toggle(on);
                         String::new()
                     }
-                    None => continue,
+                    // as the original: the row says so, no switch that does nothing
+                    None => t("Not available on this PC").to_string(),
                 },
                 Kind::Action if c.confirm => {
                     let again = armed
@@ -2752,7 +2753,7 @@ impl Dock {
                         widget = w;
                         String::new()
                     }
-                    None => continue,
+                    None => t("Not available on this PC").to_string(),
                 },
             };
             found.push(Found {

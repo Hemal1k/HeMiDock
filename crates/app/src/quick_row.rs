@@ -42,6 +42,8 @@ const STATE: Style = Style::new(Font::Text, 14.0, Align::Start);
 const OPTION: Style = Style::new(Font::Text, 13.0, Align::Middle);
 const VALUE_W: f32 = 32.0;
 const SWITCH_W: f32 = 40.0;
+/// Room for "On" / "Off" in the longer languages ("Vypnuto").
+const STATE_W: f32 = 70.0;
 const OPTION_MAX: f32 = 170.0;
 
 /// The width the widget wants at most and at least.
@@ -50,7 +52,7 @@ fn wish(w: &Widget) -> (f32, f32) {
         Widget::Text => (0.0, 0.0),
         // the slider 80 to 220, its value right of it
         Widget::Slider(_) => (220.0 + 8.0 + VALUE_W, 80.0 + 8.0 + VALUE_W),
-        Widget::Toggle(_) => (SWITCH_W + 10.0 + 34.0, SWITCH_W + 10.0 + 34.0),
+        Widget::Toggle(_) => (SWITCH_W + 10.0 + STATE_W, SWITCH_W + 10.0 + STATE_W),
         Widget::Choice(options, ..) => {
             let n = options.len() as f32;
             (n * OPTION_MAX + (n - 1.0).max(0.0) * 4.0, n * 36.0)
@@ -129,7 +131,7 @@ pub fn paint(p: &Painter, w: &Widget, area: Rect, c: &Palette) {
         Widget::Toggle(on) => {
             let switch = Rect::new(area.x, area.y + (area.h - 20.0) / 2.0, SWITCH_W, 20.0);
             paint_switch(p, switch, *on, false, c);
-            let text = Rect::new(switch.x + SWITCH_W + 10.0, area.y, 34.0, area.h);
+            let text = Rect::new(switch.x + SWITCH_W + 10.0, area.y, STATE_W, area.h);
             p.text(t(if *on { "On" } else { "Off" }), text, STATE, c.text);
         }
         Widget::Choice(options, signs, chosen) => {
