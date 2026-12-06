@@ -117,6 +117,17 @@ fn read_events(source: &str, page: i64, cache: &Mutex<Read>) -> Option<Vec<ics::
 /// A page read from Outlook: its first day, the hidden calendars, when, the appointments.
 type OutlookPage = (i64, String, std::time::Instant, Vec<ics::Event>);
 
+/// The appointments of Outlook by their subject and start: their id and store, to open them.
+static OUTLOOK_IDS: Mutex<Vec<(String, i64, String, String)>> = Mutex::new(vec![]);
+
+/// The id and store of an appointment of Outlook shown now.
+fn outlook_id(e: &ics::Event) -> Option<(String, String)> {
+    let ids = OUTLOOK_IDS.lock().unwrap_or_else(PoisonError::into_inner);
+    ids.iter()
+        .find(|k| k.0 == e.summary && k.1 == e.start)
+        .map(|k| (k.2.clone(), k.3.clone()))
+}
+
 /// The pages read from Outlook in the last 5 minutes (by their first day and the hidden calendars).
 static OUTLOOK_PAGES: Mutex<Vec<OutlookPage>> = Mutex::new(vec![]);
 
@@ -144,6 +155,17 @@ fn outlook_events(page: i64, hidden: &str) -> Option<Vec<ics::Event>> {
         system::web::local_to_utc,
     )
     .ok()?;
+    {
+        let mut ids = OUTLOOK_IDS.lock().unwrap_or_else(PoisonError::into_inner);
+        if ids.len() > 2000 {
+            ids.clear();
+        }
+        for a in &found {
+            if !ids.iter().any(|k| k.0 == a.subject && k.1 == a.start) {
+                ids.push((a.subject.clone(), a.start, a.id.clone(), a.store.clone()));
+            }
+        }
+    }
     let events: Vec<ics::Event> = found
         .into_iter()
         .map(|a| ics::Event {
@@ -410,6 +432,8 @@ enum Spot {
     Next,
     Day(i64),
     Pick(i64),
+    /// An appointment of Outlook under the days: opened in Outlook.
+    Event(usize),
 }
 
 /// The card of the notifications above the calendar.
@@ -786,9 +810,16 @@ impl Calendar {
             ),
             Ok(events) => p.clip(list, |p| {
                 let mut y = list.y;
-                for e in events {
+                for (n, e) in events.into_iter().enumerate() {
                     let row = Rect::new(list.x, y, list.w, EVENT);
                     y += EVENT + 2.0;
+                    if self.hot.get() == Some(Spot::Event(n)) {
+                        p.fill(
+                            Rect::new(row.x - 6.0, row.y, row.w + 6.0, row.h),
+                            4.0,
+                            c.hover,
+                        );
+                    }
                     p.fill(
                         Rect::new(row.x, row.y + 4.0, 3.0, row.h - 8.0),
                         1.5,
@@ -1319,6 +1350,15 @@ impl Calendar {
             return Some(Spot::Fold);
         }
         let b = f.body.as_ref()?;
+        if let Some(r) = b.events
+            && r.contains(x, y)
+            && self.settings.borrow().calendar_source == 1
+        {
+            let top = r.y + 9.0 + 22.0;
+            let n = ((y - top) / (EVENT + 2.0)).floor();
+            let count = self.day_events().map_or(0, |l| l.len());
+            return (n >= 0.0 && (n as usize) < count).then_some(Spot::Event(n as usize));
+        }
         for (spot, r) in [
             (Spot::Month, Some(b.month)),
             (Spot::Year, b.year),
@@ -1360,6 +1400,14 @@ impl Calendar {
                 return self.redraw();
             }
             Spot::Dismiss(id) => return self.dismiss(&[id]),
+            Spot::Event(n) => {
+                let event = self.day_events().ok().and_then(|l| l.get(n).cloned());
+                if let Some((id, store)) = event.as_ref().and_then(outlook_id) {
+                    self.window.hide();
+                    system::outlook::open(id, store);
+                }
+                return Ok(());
+            }
             Spot::Today => v.back_to_today(),
             Spot::Fold => {
                 self.folded.set(!self.folded.get());
