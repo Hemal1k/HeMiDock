@@ -306,6 +306,35 @@ fn store(s: &mut State, line: String) {
     s.ring.push_back(line);
 }
 
+/// `--measure` (the older `--timing` too): the times of the steps of the start, written into `log-<day>.txt` once
+/// the dock is there.
+static MEASURING: AtomicBool = AtomicBool::new(false);
+static MARKS: Mutex<Vec<String>> = Mutex::new(vec![]);
+static STARTED: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
+/// At the very start of the program: from here the steps are measured.
+pub fn start_clock(measure: bool) {
+    STARTED.get_or_init(Instant::now);
+    MEASURING.store(measure, Ordering::Relaxed);
+}
+
+/// A step of the start; "dock drawn" writes them all.
+pub fn mark(step: &str) {
+    if !MEASURING.load(Ordering::Relaxed) {
+        return;
+    }
+    let ms = STARTED.get().map_or(0, |s| s.elapsed().as_millis());
+    let mut marks = MARKS.lock().unwrap_or_else(PoisonError::into_inner);
+    marks.push(format!("{ms:6} ms  {step}"));
+    if step == "dock drawn" {
+        let text = format!("{} [Start] \n{}\n", stamp(), marks.join("\n"));
+        with_state(|s| {
+            let logs = s.logs.clone();
+            s.errors.append(&logs, &text);
+        });
+    }
+}
+
 /// An error: in debug mode into `log-<day>.txt` with the version and the thread, and among the other events.
 pub fn error(place: &str, message: &str) {
     eprintln!("{place}: {message}");

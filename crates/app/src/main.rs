@@ -38,7 +38,7 @@ use windows::core::{PCWSTR, Result, w};
 
 /// The title of the main window, `--exit` finds it by this.
 const TITLE: &str = "HeMiDockRs";
-const USAGE: &str = "HeMiDockRs [--config FOLDER] [--monitor X,Y] [--seconds N] [--hide-taskbar] [--tray] [--exit]      [--open start|search|control|calendar|settings[:PAGE]] [--wait-pid PID] [--workspace NAME] [--pin-start FILE] [--startup] | --check [FILE]";
+const USAGE: &str = "HeMiDockRs [--config FOLDER] [--monitor X,Y] [--seconds N] [--hide-taskbar] [--tray] [--exit]      [--open start|search|control|calendar|settings[:PAGE]] [--wait-pid PID] [--workspace NAME] [--pin-start FILE] [--startup] [--measure] | --check [FILE]";
 
 #[derive(Default)]
 struct Options {
@@ -83,6 +83,7 @@ fn options() -> Option<Options> {
             "--workspace" => o.workspace = Some(args.next()?),
             "--pin-start" => o.pin_start = Some(args.next()?),
             "--startup" => o.startup = true,
+            "--measure" | "--timing" => {}
             "--seconds" => o.seconds = Some(args.next()?.parse().ok()?),
             "--monitor" => {
                 let at = args.next()?;
@@ -190,7 +191,9 @@ fn start(o: Options) -> Result<ExitCode> {
         eprintln!("HeMiDockRs is already running.");
         return Ok(ExitCode::from(3));
     }
+    diag::mark("settings read");
     let ui = Ui::new()?;
+    diag::mark("drawing ready");
     // HeMiDock has 1.45, 1 and 0.7; here a little slower, as the user wants it
     ui.set_speed(match settings.animation_speed {
         0 => 1.75,
@@ -214,6 +217,7 @@ fn start(o: Options) -> Result<ExitCode> {
         backup::after_update(f);
     }
     let dock = Dock::new(&ui, settings, pins, &folder, save, o.monitor, taskbar)?;
+    diag::mark("dock made");
     // busy background programs slowed down during full screen; they get their speed back at the end
     let _game = shell::game_mode::GameMode::start(game_file);
     if o.tray {
@@ -235,6 +239,7 @@ fn start(o: Options) -> Result<ExitCode> {
     if let Some(s) = o.seconds {
         ui::quit_after(s * 1000);
     }
+    diag::mark("dock drawn");
     ui::run();
     // the notifications of Windows back into their corner
     shell::toasts::stop();
@@ -255,6 +260,17 @@ fn watchdog_options() -> Option<(u32, TaskbarState)> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    diag::start_clock(args.iter().any(|a| a == "--measure" || a == "--timing"));
+    // started from a terminal of VS Code (or another Electron app) the dock inherits its variables, and every app it
+    // starts gets them: with ELECTRON_RUN_AS_NODE, VS Code started from Start ran as Node.js without a window
+    let inherited = std::env::vars_os().filter_map(|(name, _)| {
+        let upper = name.to_string_lossy().to_uppercase();
+        (upper.starts_with("VSCODE_") || upper.starts_with("ELECTRON_")).then_some(name)
+    });
+    for name in inherited.collect::<Vec<_>>() {
+        // SAFETY: at the very start, before any other thread runs.
+        unsafe { std::env::remove_var(name) };
+    }
     if args.first().is_some_and(|a| a == "--check") {
         return ExitCode::from(check::run(args.get(1).map(PathBuf::from)));
     }
