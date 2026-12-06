@@ -1069,6 +1069,15 @@ impl Calendar {
                 return found.clone();
             }
         }
+        // the own notifications (the balloons of the notification area): the icon of this app
+        if note.aumid == shell::notify::APP_ID {
+            let exe = std::env::current_exe().ok()?;
+            let exe = exe.to_string_lossy().into_owned();
+            return icons
+                .entry(exe.clone())
+                .or_insert_with(|| shell_icon(&exe, px).ok().map(Rc::new))
+                .clone();
+        }
         if note.key.is_empty() {
             return None;
         }

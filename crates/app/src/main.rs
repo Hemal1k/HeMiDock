@@ -202,6 +202,32 @@ fn start(o: Options) -> Result<ExitCode> {
     }
     diag::mark("settings read");
     let ui = Ui::new()?;
+    // the icon of the notifications (the balloons of the notification area; COM is ready now): the icon of the exe as a PNG, beside the
+    // test copy (or in the temporary folder)
+    let png = save
+        .clone()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("HeMiDockRs.png");
+    // a plain path for Windows (the test folder is written with ".."; on a network drive without asking it)
+    let png = png
+        .components()
+        .fold(std::path::PathBuf::new(), |mut path, part| {
+            if part == std::path::Component::ParentDir {
+                path.pop();
+            } else {
+                path.push(part);
+            }
+            path
+        });
+    if !png.exists()
+        && let Ok(exe) = std::env::current_exe()
+        && let Ok(picture) = ui::shell_icon(&exe.to_string_lossy(), 64)
+    {
+        let _ = picture.save_png(&png);
+    }
+    if png.exists() {
+        shell::notify::set_icon(&png);
+    }
     diag::mark("drawing ready");
     // HeMiDock has 1.45, 1 and 0.7; here a little slower, as the user wants it
     ui.set_speed(match settings.animation_speed {
