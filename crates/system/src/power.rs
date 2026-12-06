@@ -104,7 +104,7 @@ pub fn sleep() {
 }
 
 /// Runs `shutdown.exe` of Windows without a window of its own.
-fn shutdown_exe(args: &[&str]) {
+pub(crate) fn shutdown_exe(args: &[&str]) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let run = std::process::Command::new("shutdown.exe")

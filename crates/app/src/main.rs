@@ -305,9 +305,16 @@ mod tests {
             bluetooth_radio: Some(true),
             bluetooth_devices: vec!["Sluchátka".into()],
             bluetooth_battery: vec![("Sluchátka".into(), 70)],
+            update_restart: true,
+            shield: Some(1),
             ..Default::default()
         };
-        let signs = status::Signs::new(settings, &now);
+        let shown = Settings {
+            show_status_signs: true,
+            show_security: true,
+            ..settings.clone()
+        };
+        let signs = status::Signs::new(&shown, &now);
         for (light, name, back) in [(false, "dark", 0xFF20_2020), (true, "light", 0xFFF3_F3F3)] {
             let colors = Palette::new(light, ui.palette().accent);
             let back = Color(back);

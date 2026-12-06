@@ -145,12 +145,17 @@ impl Drop for Com {
 }
 
 fn wmi() -> Result<IWbemServices> {
+    wmi_at("root\\WMI")
+}
+
+/// A namespace of WMI ("root\\SecurityCenter2").
+pub(crate) fn wmi_at(namespace: &str) -> Result<IWbemServices> {
     // SAFETY: COM calls on live objects.
     unsafe {
         let locator: IWbemLocator = CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER)?;
         let empty = BSTR::new();
         let server = locator.ConnectServer(
-            &BSTR::from("root\\WMI"),
+            &BSTR::from(namespace),
             &empty,
             &empty,
             &empty,
@@ -172,7 +177,7 @@ fn wmi() -> Result<IWbemServices> {
     }
 }
 
-fn query(server: &IWbemServices, wql: &str) -> Result<Vec<IWbemClassObject>> {
+pub(crate) fn query(server: &IWbemServices, wql: &str) -> Result<Vec<IWbemClassObject>> {
     let flags = WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY;
     // SAFETY: COM calls on live objects.
     unsafe {

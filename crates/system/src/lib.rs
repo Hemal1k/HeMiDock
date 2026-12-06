@@ -16,8 +16,10 @@ mod privacy;
 pub mod quick;
 pub mod quiet;
 pub mod radios;
+pub mod security;
 pub mod sound;
 pub mod theme;
+pub mod updates;
 pub mod vpn;
 pub mod web;
 pub mod wifi;
@@ -93,6 +95,12 @@ pub struct Status {
     pub notifications: Vec<(u32, i64)>,
     /// The weather among the status icons: its sign and "12 °C" (the dock fills it in).
     pub weather: Option<(char, String)>,
+    /// Updates of Windows wait for a restart.
+    pub update_restart: bool,
+    /// The antivirus programs that are on, None when the Security Center cannot be asked.
+    pub antivirus: Option<security::Antivirus>,
+    /// The state of the shield of Windows Security (0 well … 3 no antivirus); the dock fills it in from the tray icon.
+    pub shield: Option<u8>,
 }
 
 /// What the thread of `Watch` is asked for.
@@ -192,6 +200,9 @@ fn read_again(
             mobile_radio: radios::state(radios::Kind::Mobile),
             notifications: notifications::list_if_allowed().unwrap_or_default(),
             weather: None,
+            update_restart: updates::update_pending(),
+            antivirus: security::antivirus(),
+            shield: None,
         };
         let mut last = store.lock().unwrap_or_else(PoisonError::into_inner);
         let other = *last != new;

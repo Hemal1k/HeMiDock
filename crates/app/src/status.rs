@@ -24,6 +24,10 @@ enum Sign {
     Number(String),
     /// A cable and Wi-Fi at once, with the sign of the Wi-Fi.
     Both(char),
+    /// Updates of Windows wait for a restart: the sign with a dot in the accent colour.
+    Update,
+    /// The shield of Windows Security: 0 all is well, 1 an action recommended, 2 an action needed, 3 no antivirus on.
+    Shield(u8),
     /// Bluetooth switched on: bright with a device connected (a dot on each side), dim without one.
     Bluetooth(bool),
 }
@@ -64,6 +68,12 @@ impl Signs {
         let mut all = vec![];
         // its temperature goes after its sign, once the signs are all there
         let mut weather = None;
+        if s.show_status_signs && now.update_restart {
+            all.push(Sign::Update);
+        }
+        if let Some(state) = now.shield.filter(|_| s.show_security) {
+            all.push(Sign::Shield(state));
+        }
         let mut add = |glyph, size, tone| all.push(Sign::Glyph { glyph, size, tone });
         let listens = s.show_privacy && !now.listening.is_empty();
         let watches = s.show_camera_use && !now.watching.is_empty();
@@ -134,7 +144,7 @@ impl Signs {
             Sign::Battery(_) => ((self.size + 1.0) * 1.5).round() + 2.5,
             Sign::Number(text) => gfx.measure(text, NUMBER).ceil(),
             Sign::Both(_) => self.size + (self.size * 0.45).round(),
-            Sign::Bluetooth(_) => self.size.round(),
+            Sign::Bluetooth(_) | Sign::Update | Sign::Shield(_) => self.size.round(),
         }
     }
 
@@ -243,6 +253,36 @@ impl Signs {
                     p.glyph(*wifi, at, small, c.text);
                 }
                 Sign::Battery(b) => self.battery(p, *b, x, middle, c),
+                Sign::Update => {
+                    p.glyph('\u{E72C}', square, w, c.text);
+                    let dot = 5.0;
+                    let at = Rect::new(x + w - dot + 1.0, middle + w / 2.0 - dot + 1.0, dot, dot);
+                    p.fill(at, dot / 2.0, c.accent);
+                }
+                Sign::Shield(state) => {
+                    let color = match state {
+                        0 => c.text,
+                        1 => c.caution,
+                        _ => critical(c),
+                    };
+                    let shield = if matches!(state, 1 | 2) {
+                        '\u{E730}'
+                    } else {
+                        '\u{EA18}'
+                    };
+                    p.glyph(shield, square, w, color);
+                    // inside: a check when all is well, × when no antivirus is on
+                    let inner = match state {
+                        0 => Some(('\u{E73E}', 0.5)),
+                        3 => Some(('\u{E711}', 0.6)),
+                        _ => None,
+                    };
+                    if let Some((glyph, part)) = inner {
+                        let s = (w * part).round();
+                        let at = Rect::new(x + (w - s) / 2.0, middle - s / 2.0, s, s);
+                        p.glyph(glyph, at, s, color);
+                    }
+                }
                 Sign::Bluetooth(linked) => {
                     let color = if *linked {
                         c.text
@@ -412,6 +452,15 @@ pub fn monitor_text(s: &Settings, m: &system::monitor::Sample, bar: bool) -> Str
         }
     }
     parts.join(if bar { "   " } else { "  " })
+}
+
+/// The red of Windows for what needs an action (SystemFillColorCritical).
+pub fn critical(c: &Palette) -> ui::Color {
+    if c.light {
+        ui::Color(0xFFC4_2B1C)
+    } else {
+        ui::Color(0xFFFF_99A4)
+    }
 }
 
 /// The buttons of the virtual desktops: their numbers, the current one bold on a lighter surface, then the one adding a

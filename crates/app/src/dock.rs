@@ -1098,6 +1098,93 @@ impl Dock {
         }
     }
 
+    /// The state of the shield of Windows Security: shown while Defender is on or no antivirus is (and its icon is in
+    /// the notification area), by the badge of that icon.
+    fn shield(&self, now: &system::Status) -> Option<u8> {
+        let a = now.antivirus.filter(|a| a.defender || a.none)?;
+        let t = self.tray()?;
+        let icon = t
+            .tray
+            .icons()
+            .into_iter()
+            .find(|i| i.path.to_lowercase().ends_with("securityhealthsystray.exe"))?;
+        if a.none {
+            return Some(3);
+        }
+        let pixels = icon.icon.and_then(|h| ui::icon_pixels(h.get(), 32).ok());
+        Some(pixels.map_or(0, |p| system::security::state_of(&p.data, p.w, p.h)))
+    }
+
+    /// The menus of the signs among the status icons: the waiting updates and Windows Security, as by their icons.
+    fn status_menu(&self) -> Vec<MenuItem> {
+        let now = self.watch.last();
+        let s = &self.look().settings;
+        let mut items = vec![];
+        if s.show_status_signs && now.update_restart {
+            items.push(MenuItem::new('\u{E777}', t("Update and restart"), || {
+                system::updates::shut_down(true, true);
+            }));
+            items.push(MenuItem::new('\u{E7E8}', t("Update and shut down"), || {
+                system::updates::shut_down(false, true);
+            }));
+            items.push(MenuItem::new('\u{E895}', t("Open Windows Update"), || {
+                programs::open("ms-settings:windowsupdate", "", false);
+            }));
+        }
+        if s.show_security && self.shield(&now).is_some() {
+            if !items.is_empty() {
+                items.push(MenuItem::line());
+            }
+            let open = |what: &'static str| move || programs::open(what, "", false);
+            items.push(MenuItem::new(
+                '\u{EA18}',
+                t("View security dashboard"),
+                open("windowsdefender:"),
+            ));
+            let mp = std::env::var("ProgramFiles")
+                .map(|p| format!(r"{p}\Windows Defender\MpCmdRun.exe"))
+                .ok()
+                .filter(|p| Path::new(p).exists());
+            if let Some(mp) = mp {
+                let scan = mp.clone();
+                items.push(MenuItem::new('\u{E721}', t("Run quick scan"), move || {
+                    programs::open(&scan, "-Scan -ScanType 1", false);
+                    programs::open("windowsdefender://threat", "", false);
+                }));
+                items.push(MenuItem::new(
+                    '\u{E895}',
+                    t("Update protection definitions"),
+                    move || {
+                        programs::open(&mp, "-SignatureUpdate", false);
+                        programs::open("windowsdefender://threat", "", false);
+                    },
+                ));
+            }
+            items.push(MenuItem::line());
+            items.push(MenuItem::new(
+                '\u{E83D}',
+                t("Virus & threat protection"),
+                open("windowsdefender://threat"),
+            ));
+            items.push(MenuItem::new(
+                '\u{E839}',
+                t("Firewall & network protection"),
+                open("windowsdefender://network"),
+            ));
+            items.push(MenuItem::new(
+                '\u{E737}',
+                t("App & browser control"),
+                open("windowsdefender://appbrowser"),
+            ));
+            items.push(MenuItem::new(
+                '\u{E7F8}',
+                t("Device security"),
+                open("windowsdefender://devicesecurity"),
+            ));
+        }
+        items
+    }
+
     fn update_status(&self) -> Result<()> {
         self.update_badge()?;
         let mut now = self.watch.last();
@@ -1107,6 +1194,7 @@ impl Dock {
             .now
             .as_ref()
             .and_then(|w| Some((w.glyph?, w.text.clone())));
+        now.shield = self.shield(&now);
         let new = Signs::new(&self.look().settings, &now);
         let old = self.signs.replace(new);
         let (gfx, new) = (self.window.ui().gfx(), self.signs.borrow().clone());
@@ -2853,6 +2941,12 @@ impl Dock {
                 MenuItem::new('\u{E74D}', t("Empty Recycle Bin"), empty).enabled(full),
             ];
             return self.menu.open(items, self.above(x));
+        }
+        if part == Some(Part::Status) {
+            let items = self.status_menu();
+            if !items.is_empty() {
+                return self.menu.open(items, self.above(x));
+            }
         }
         let items = match part {
             Some(Part::App(i)) => self.app_menu(i),

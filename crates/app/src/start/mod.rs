@@ -164,8 +164,37 @@ fn shown_places(s: &Settings) -> Vec<Vec<&'static Place>> {
     groups.filter(|g| !g.is_empty()).collect()
 }
 
+/// While updates wait for a restart, the power menus offer them next to the plain items, as Windows does.
+pub const UPDATE_SHUT_DOWN: &str = "Update and shut down";
+pub const UPDATE_RESTART: &str = "Update and restart";
+
+/// The update items before "Shut down" and "Restart" while updates wait (each only when its plain item is shown).
+fn with_updates(group: Vec<&'static str>, pending: bool) -> Vec<&'static str> {
+    if !pending {
+        return group;
+    }
+    let mut all = vec![];
+    for id in group {
+        match id {
+            "Shut down" => all.push(UPDATE_SHUT_DOWN),
+            "Restart" => all.push(UPDATE_RESTART),
+            _ => {}
+        }
+        all.push(id);
+    }
+    all
+}
+
 /// The power items switched on, in the order of the settings (the same in Start and in the menu of the Start button).
 pub fn shown_power(s: &Settings) -> Vec<Vec<&'static str>> {
+    let pending = system::updates::update_pending();
+    shown_power_plain(s)
+        .into_iter()
+        .map(|g| with_updates(g, pending))
+        .collect()
+}
+
+fn shown_power_plain(s: &Settings) -> Vec<Vec<&'static str>> {
     let off = items::split(&s.start_power_hidden);
     let groups = items::ordered(&POWER_ITEMS, &s.start_power_order)
         .into_iter()
@@ -179,6 +208,8 @@ pub fn shown_power(s: &Settings) -> Vec<Vec<&'static str>> {
 
 pub fn run_power(id: &str) {
     match id {
+        UPDATE_SHUT_DOWN => system::updates::shut_down(false, true),
+        UPDATE_RESTART => system::updates::shut_down(true, true),
         "Lock" => programs::open("rundll32.exe", "user32.dll,LockWorkStation", false),
         "Sign out" => programs::open("shutdown.exe", "/l", false),
         // straight to sleep, never to hibernation (the user, 2026-12-04)
@@ -192,7 +223,7 @@ pub fn run_power(id: &str) {
 
 pub fn power_glyph(id: &str) -> char {
     match id {
-        "Restart" => '\u{E777}',
+        "Restart" | UPDATE_RESTART => '\u{E777}',
         "Sleep" => '\u{E708}',
         "Sign out" => '\u{F3B1}',
         "Hibernate" => '\u{E823}',
