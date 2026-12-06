@@ -2744,8 +2744,66 @@ impl Control {
         }
     }
 
-    /// A switch of the search flipped, as its tile here would.
+    /// The value of a slider or the option of a choice of the search, as a text; None when not on this PC.
+    pub fn quick_value(&self, id: &str) -> Option<String> {
+        use system::power::Mode;
+        match id {
+            "volume" => {
+                let level = self.watch.last().sound?;
+                Some(format!("{} %", (level.volume * 100.0).round()))
+            }
+            "brightness" => system::brightness::get().map(|b| format!("{b} %")),
+            "power" => {
+                let name = match system::power::mode()? {
+                    Mode::Efficiency => "Best power efficiency",
+                    Mode::Balanced => "Balanced",
+                    Mode::Performance => "Best performance",
+                };
+                Some(t(name).to_string())
+            }
+            "output" => system::sound::devices(system::sound::Kind::Output)
+                .into_iter()
+                .find(|d| d.default)
+                .map(|d| logic::sound::shown(&d.name)),
+            _ => None,
+        }
+    }
+
+    /// Enter on a choice of the search: its next option, as the original does.
+    fn quick_next(&self, id: &str) {
+        use system::power::Mode;
+        match id {
+            "power" => {
+                let next = match system::power::mode() {
+                    Some(Mode::Efficiency) => Mode::Balanced,
+                    Some(Mode::Balanced) => Mode::Performance,
+                    _ => Mode::Efficiency,
+                };
+                self.state.borrow_mut().power = Some(next);
+                system::power::set_mode(next);
+            }
+            "output" => {
+                let all = system::sound::devices(system::sound::Kind::Output);
+                if all.is_empty() {
+                    return;
+                }
+                let now = all.iter().position(|d| d.default);
+                let next = now.map_or(0, |i| (i + 1) % all.len());
+                if let Err(e) = system::sound::set_default(&all[next].id) {
+                    crate::diag::error("sound output", &e.to_string());
+                }
+                self.watch.read();
+            }
+            _ => {}
+        }
+    }
+
+    /// A switch of the search flipped, as its tile here would; a choice goes to its next option.
     pub fn quick(&self, id: &str) {
+        if matches!(id, "power" | "output") {
+            self.quick_next(id);
+            return;
+        }
         let Some(on) = self.quick_state(id) else {
             return;
         };

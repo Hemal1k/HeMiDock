@@ -2674,7 +2674,11 @@ impl Dock {
                     .to_string()
                 }
                 Kind::Action => t("Enter").to_string(),
-                Kind::Slider | Kind::Choice => continue,
+                // the value only: the slider of the original is not drawn in the row
+                Kind::Slider | Kind::Choice => match self.control.quick_value(c.id) {
+                    Some(value) => value,
+                    None => continue,
+                },
             };
             found.push((t(c.name).to_string(), c.glyph, c.id.to_string(), sub));
         }
