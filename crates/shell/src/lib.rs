@@ -8,6 +8,7 @@ pub mod file_search;
 pub mod fullscreen;
 pub mod game_mode;
 pub mod keys;
+pub mod launcher;
 pub mod programs;
 pub mod recent;
 pub mod recycle_bin;

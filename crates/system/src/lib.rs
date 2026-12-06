@@ -101,6 +101,8 @@ pub struct Status {
     pub antivirus: Option<security::Antivirus>,
     /// The state of the shield of Windows Security (0 well … 3 no antivirus); the dock fills it in from the tray icon.
     pub shield: Option<u8>,
+    /// New versions of HeMi apps that HeMi Launcher found ("HeMiPix 1.1.0"); the dock fills it in.
+    pub app_updates: Vec<String>,
 }
 
 /// What the thread of `Watch` is asked for.
@@ -203,6 +205,7 @@ fn read_again(
             update_restart: updates::update_pending(),
             antivirus: security::antivirus(),
             shield: None,
+            app_updates: vec![],
         };
         let mut last = store.lock().unwrap_or_else(PoisonError::into_inner);
         let other = *last != new;

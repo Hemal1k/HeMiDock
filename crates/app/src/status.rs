@@ -26,6 +26,8 @@ enum Sign {
     Both(char),
     /// Updates of Windows wait for a restart: the sign with a dot in the accent colour.
     Update,
+    /// New versions of HeMi apps in HeMi Launcher: an "H" in a rounded square and an arrow down.
+    AppUpdate,
     /// The shield of Windows Security: 0 all is well, 1 an action recommended, 2 an action needed, 3 no antivirus on.
     Shield(u8),
     /// Bluetooth switched on: bright with a device connected (a dot on each side), dim without one.
@@ -68,6 +70,9 @@ impl Signs {
         let mut all = vec![];
         // its temperature goes after its sign, once the signs are all there
         let mut weather = None;
+        if !now.app_updates.is_empty() {
+            all.push(Sign::AppUpdate);
+        }
         if s.show_status_signs && now.update_restart {
             all.push(Sign::Update);
         }
@@ -145,6 +150,7 @@ impl Signs {
             Sign::Number(text) => gfx.measure(text, NUMBER).ceil(),
             Sign::Both(_) => self.size + (self.size * 0.45).round(),
             Sign::Bluetooth(_) | Sign::Update | Sign::Shield(_) => self.size.round(),
+            Sign::AppUpdate => (self.size * 21.0 / 16.0).round(),
         }
     }
 
@@ -253,6 +259,30 @@ impl Signs {
                     p.glyph(*wifi, at, small, c.text);
                 }
                 Sign::Battery(b) => self.battery(p, *b, x, middle, c),
+                Sign::AppUpdate => {
+                    // drawn as the original: 21 × 16 units
+                    let u = self.size / 16.0;
+                    let (left, top) = (x, middle - 8.0 * u);
+                    let at = |px: f32, py: f32| (left + px * u, top + py * u);
+                    let square = Rect::new(left + 0.7 * u, top + 0.7 * u, 14.6 * u, 14.6 * u);
+                    p.outline_width(square, 3.8 * u, 1.3 * u, c.text);
+                    for (a, b) in [
+                        ((5.25, 4.25), (5.25, 11.75)),
+                        ((10.75, 4.25), (10.75, 11.75)),
+                        ((5.25, 8.0), (10.75, 8.0)),
+                    ] {
+                        p.line(at(a.0, a.1), at(b.0, b.1), 1.7 * u, c.text);
+                    }
+                    let (dx, dy) = at(11.55, 2.05);
+                    p.fill(Rect::new(dx, dy, 2.4 * u, 2.4 * u), 1.2 * u, c.text);
+                    for (a, b) in [
+                        ((18.6, 7.0), (18.6, 14.6)),
+                        ((16.6, 12.6), (18.6, 14.6)),
+                        ((18.6, 14.6), (20.6, 12.6)),
+                    ] {
+                        p.line(at(a.0, a.1), at(b.0, b.1), 1.4 * u, c.text);
+                    }
+                }
                 Sign::Update => {
                     p.glyph('\u{E72C}', square, w, c.text);
                     let dot = 5.0;

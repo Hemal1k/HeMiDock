@@ -520,6 +520,8 @@ pub struct Dock {
     top_bar: RefCell<Option<Rc<top_bar::TopBar>>>,
     /// The virtual desktops.
     desks: RefCell<shell::virtual_desktops::Desktops>,
+    /// What HeMi Launcher found, read every 30 s (when, and the list).
+    app_updates: RefCell<(Option<Instant>, Vec<String>)>,
     /// Restart or Shut down of the search after its first Enter, and when.
     quick_armed: RefCell<Option<(String, Instant)>>,
     /// The weather among the status icons, and what a reading brings (from its thread).
@@ -635,6 +637,7 @@ impl Dock {
             top_bar: RefCell::default(),
             desks: RefCell::new(shell::virtual_desktops::read()),
             quick_armed: RefCell::default(),
+            app_updates: RefCell::default(),
             weather: RefCell::default(),
             weather_came: WeatherCame::default(),
             monitor_sampler: RefCell::default(),
@@ -1115,12 +1118,49 @@ impl Dock {
         Some(pixels.map_or(0, |p| system::security::state_of(&p.data, p.w, p.h)))
     }
 
+    /// The new versions HeMi Launcher found, read every 30 seconds (a small file).
+    fn watch_launcher(&self) -> Result<()> {
+        let due = self
+            .app_updates
+            .borrow()
+            .0
+            .is_none_or(|at| at.elapsed() >= Duration::from_secs(30));
+        if !due {
+            return Ok(());
+        }
+        let found = shell::launcher::updates();
+        let changed = {
+            let mut a = self.app_updates.borrow_mut();
+            a.0 = Some(Instant::now());
+            std::mem::replace(&mut a.1, found.clone()) != found
+        };
+        if changed {
+            self.update_status()
+        } else {
+            Ok(())
+        }
+    }
+
     /// The menus of the signs among the status icons: the waiting updates and Windows Security, as by their icons.
     fn status_menu(&self) -> Vec<MenuItem> {
         let now = self.watch.last();
         let s = &self.look().settings;
         let mut items = vec![];
+        let apps = self.app_updates.borrow().1.clone();
+        if !apps.is_empty() {
+            items.push(MenuItem::new(
+                '\u{E896}',
+                t("Open HeMi Launcher"),
+                shell::launcher::open,
+            ));
+            for app in apps {
+                items.push(MenuItem::new('\u{E8FC}', app, shell::launcher::open));
+            }
+        }
         if s.show_status_signs && now.update_restart {
+            if !items.is_empty() {
+                items.push(MenuItem::line());
+            }
             items.push(MenuItem::new('\u{E777}', t("Update and restart"), || {
                 system::updates::shut_down(true, true);
             }));
@@ -1195,6 +1235,7 @@ impl Dock {
             .as_ref()
             .and_then(|w| Some((w.glyph?, w.text.clone())));
         now.shield = self.shield(&now);
+        now.app_updates = self.app_updates.borrow().1.clone();
         let new = Signs::new(&self.look().settings, &now);
         let old = self.signs.replace(new);
         let (gfx, new) = (self.window.ui().gfx(), self.signs.borrow().clone());
@@ -3306,6 +3347,7 @@ impl Dock {
                 self.tick_weather();
                 self.start
                     .watch_clipboard(self.look().settings.search_clipboard);
+                self.watch_launcher()?;
                 if !self.look().tick() {
                     return Ok(());
                 }

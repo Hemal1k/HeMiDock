@@ -447,6 +447,15 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// The edge of a rounded rect in a given width.
+    pub fn outline_width(&self, r: Rect, radius: f32, width: f32, c: Color) {
+        if let Some(b) = self.brush(c) {
+            let r = rounded(r.inset(width / 2.0), radius);
+            // SAFETY: a COM call on live objects.
+            unsafe { self.ctx.DrawRoundedRectangle(&r, &b, width, None) };
+        }
+    }
+
     /// A straight line between two points.
     pub fn line(&self, from: (f32, f32), to: (f32, f32), width: f32, c: Color) {
         if let Some(b) = self.brush(c) {

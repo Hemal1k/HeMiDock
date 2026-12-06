@@ -307,6 +307,7 @@ mod tests {
             bluetooth_battery: vec![("Sluchátka".into(), 70)],
             update_restart: true,
             shield: Some(1),
+            app_updates: vec!["HeMiPix 1.1.0".into()],
             ..Default::default()
         };
         let shown = Settings {
