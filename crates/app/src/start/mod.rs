@@ -3,6 +3,7 @@
 //! all apps under them, the user and power at the bottom) and Full screen (the same over the whole monitor, dark, all
 //! apps as one overview of tiles).
 
+mod grip;
 pub mod model;
 
 use crate::items;
@@ -615,6 +616,10 @@ pub struct Start {
     caret: RefCell<Option<Layer>>,
     height: Cell<f32>,
     width: Cell<f32>,
+    /// The point it opens at, pixels of the screen.
+    at: Cell<POINT>,
+    /// Edit mode: a grip held.
+    sizing: Cell<Option<grip::Sizing>>,
     scroll: Cell<f32>,
     hot: Cell<Option<Spot>>,
     /// The chosen result for Enter.
@@ -733,6 +738,8 @@ impl Start {
             caret: RefCell::default(),
             height: Cell::new(580.0),
             width: Cell::new(WIDTH),
+            at: Cell::default(),
+            sizing: Cell::default(),
             scroll: Cell::default(),
             hot: Cell::default(),
             selected: Cell::default(),
@@ -860,6 +867,22 @@ impl Start {
         self.hot.set(None);
         self.letters.set(false);
         self.read_recent(settings);
+        self.take_loaded();
+        self.place(at)?;
+        let scale = self.window.scale();
+        let from = self.side.get().come_from(14.0 * scale);
+        let content = self.window.content().cast()?;
+        let ui = self.window.ui();
+        motion::come_in(&content, from, Vector2::default(), 190.0 * ui.speed())?;
+        self.window.show();
+        self.window.activate();
+        Ok(())
+    }
+
+    /// The size from the settings, the window over the point, fresh layers.
+    fn place(&self, at: POINT) -> Result<()> {
+        self.at.set(at);
+        let settings = &self.settings.borrow().clone();
         let (work, scale) = monitor_work_area(Some(at));
         let (screen, _) = monitor_bounds(Some(at));
         let full = Look::of(settings.start_layout) == Look::FullScreen;
@@ -916,14 +939,7 @@ impl Start {
         self.window.add(&caret.visual()?)?;
         *self.back.borrow_mut() = Some(back);
         *self.caret.borrow_mut() = Some(caret);
-        self.take_loaded();
-        self.redraw()?;
-        let from = self.side.get().come_from(14.0 * scale);
-        let content = self.window.content().cast()?;
-        motion::come_in(&content, from, Vector2::default(), 190.0 * ui.speed())?;
-        self.window.show();
-        self.window.activate();
-        Ok(())
+        self.redraw()
     }
 
     /// A picture of a page without showing the window, for comparing.
@@ -1242,7 +1258,10 @@ impl Start {
         let (c, f) = (ui.palette(), self.frame());
         let rows = self.rows();
         let px = (ICON * self.window.scale()).round() as u32;
-        back.draw(ui, |p| self.paint(p, &f, &rows, px, &c))?;
+        back.draw(ui, |p| {
+            self.paint(p, &f, &rows, px, &c);
+            self.paint_grips(p, c.accent);
+        })?;
         let caret = self.caret.borrow();
         if let Some(caret) = caret.as_ref() {
             let line = Rect::new(0.0, 0.0, 1.0, 18.0);
@@ -2270,6 +2289,19 @@ impl Handler for Start {
             Event::Key(k, m) => self.key(k, m),
             Event::Active(false) if !self.menu.shown() => return self.close(),
             Event::Close => return self.close(),
+            Event::Down(Button::Left, x, y) if self.press_grip(x, y) => return,
+            Event::Move(_, _) if self.sizing.get().is_some() => {
+                if let Err(err) = self.move_grip() {
+                    crate::diag::error("start", &err.to_string());
+                }
+                return;
+            }
+            Event::Up(Button::Left, _, _) if self.release_grip() => return,
+            Event::Move(x, y) if self.grip_cursor(x, y) => {
+                if self.hot.replace(None).is_none() {
+                    return;
+                }
+            }
             Event::Down(Button::Left, x, y) => {
                 let on = match self.under(x, y) {
                     Some(Spot::Row(i)) => self.press_control(i, x, y, false),

@@ -240,6 +240,9 @@ pub enum Cursor {
     Cross,
     SizeWestEast,
     SizeNorthSouth,
+    /// Slanted: the corner at the top left or bottom right, and the other two.
+    SizeNwse,
+    SizeNesw,
 }
 
 /// Sends `Event::Wake` to a window, from any thread.
@@ -763,6 +766,8 @@ fn cursor_id(cursor: Cursor) -> PCWSTR {
         Cursor::Cross => IDC_CROSS,
         Cursor::SizeWestEast => IDC_SIZEWE,
         Cursor::SizeNorthSouth => IDC_SIZENS,
+        Cursor::SizeNwse => IDC_SIZENWSE,
+        Cursor::SizeNesw => IDC_SIZENESW,
     }
 }
 

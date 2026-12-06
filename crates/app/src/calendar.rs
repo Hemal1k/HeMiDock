@@ -19,6 +19,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::core::{HSTRING, Interface, PCWSTR, Result};
 use windows_numerics::Vector2;
 
+mod grip;
+
+/// Changes the settings of the dock (the size set with the mouse).
+type SettingsChange = Box<dyn Fn(&dyn Fn(&mut Settings))>;
+
 const PAD: f32 = 12.0;
 const STRIP: f32 = 36.0;
 const NAV: f32 = 34.0;
@@ -629,6 +634,9 @@ pub struct Calendar {
     read: Arc<Mutex<Read>>,
     /// The calendar keeps its height while open: it does not jump while the days are gone through (the user's note).
     keep_card: Cell<f32>,
+    /// Edit mode: the grip held.
+    sizing: Cell<Option<grip::Sizing>>,
+    on_change: RefCell<Option<SettingsChange>>,
     /// The height of the window as placed.
     placed: Cell<f32>,
 }
@@ -673,6 +681,8 @@ impl Calendar {
             loading: Cell::default(),
             read: Arc::default(),
             keep_card: Cell::default(),
+            sizing: Cell::default(),
+            on_change: RefCell::default(),
             placed: Cell::default(),
         });
         *calendar.me.borrow_mut() = Rc::downgrade(&calendar);
@@ -712,6 +722,10 @@ impl Calendar {
     /// Dismissed here: not counted at the clock either.
     pub fn is_dismissed(&self, id: u32) -> bool {
         self.dismissed.borrow().contains(&id)
+    }
+
+    pub fn set_on_change(&self, change: impl Fn(&dyn Fn(&mut Settings)) + 'static) {
+        *self.on_change.borrow_mut() = Some(Box::new(change));
     }
 
     pub fn shown(&self) -> bool {
@@ -1277,6 +1291,7 @@ impl Calendar {
                 }
             }
         }
+        self.paint_grip(p, f.height, c.text2);
     }
 
     fn paint_days(&self, p: &Painter, b: &Body, v: &View, c: &Palette) {
@@ -1515,7 +1530,11 @@ impl Handler for Calendar {
                     Ok(())
                 }
             }
+            Event::Move(_, _) if self.sizing.get().is_some() => self.move_grip().map(|_| ()),
+            Event::Down(Button::Left, x, y) if self.press_grip(x, y) => Ok(()),
+            Event::Up(Button::Left, _, _) if self.release_grip() => Ok(()),
             Event::Move(x, y) => {
+                self.grip_cursor(x, y, self.placed.get());
                 self.mouse.set((x, y));
                 let spot = self.under(x, y);
                 if self.hot.replace(spot) == spot {

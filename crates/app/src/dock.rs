@@ -842,6 +842,14 @@ impl Dock {
                 crate::diag::error("dock", &e.to_string());
             }
         });
+        let sizes = weak.clone();
+        dock.calendar.set_on_change(move |change| {
+            if let Some(d) = sizes.upgrade()
+                && let Err(e) = d.change_settings(change)
+            {
+                crate::diag::error("dock", &e.to_string());
+            }
+        });
         let opens = weak.clone();
         dock.start.set_on_settings(move || {
             if let Some(d) = opens.upgrade()
