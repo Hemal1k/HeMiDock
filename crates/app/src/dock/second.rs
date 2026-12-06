@@ -195,16 +195,23 @@ impl SecondDock {
         let s = &look.settings;
         let (screen, scale) = monitor_bounds(Some(self.at));
         let ui = self.window.ui();
-        // no notification area, status icons, language, texts or desktops here
-        let places = look.places(
-            ui.gfx(),
-            0,
-            false,
-            &Default::default(),
-            [0.0; 6],
-            0,
-            (screen.right - screen.left) as f32 / scale,
-        );
+        // the notification area, the status icons, the language, the texts and the desktops only with "Status icons
+        // and clock" on every dock (`StatusMonitor` 1); else they stay on the main dock
+        let width = (screen.right - screen.left) as f32 / scale;
+        let places = if s.status_monitor == 1 {
+            let items = d.items();
+            look.places(
+                ui.gfx(),
+                items.pinned.len(),
+                d.arrow_shown(!items.hidden.is_empty()),
+                &d.signs.borrow(),
+                d.texts_width(),
+                d.desks_shown(),
+                width,
+            )
+        } else {
+            look.places(ui.gfx(), 0, false, &Default::default(), [0.0; 6], 0, width)
+        };
         let px = |points: f32| (points * scale).round() as i32;
         let (pw, ph) = places.size();
         let (w, h) = (px(pw), px(ph));
@@ -361,7 +368,61 @@ impl SecondDock {
             if let Some(r) = places.clock {
                 look.clock(p, r, &c);
             }
+            self.paint_status(p, &d, places, &c);
         })
+    }
+
+    /// The notification area, the status icons, the language, the removable drives, the texts and the desktops (only
+    /// with `StatusMonitor` 1: else they have no places here), drawn as on the main dock.
+    fn paint_status(&self, p: &Painter, d: &Dock, places: &Places, c: &Palette) {
+        let hot = self.hot.get();
+        let look = d.look();
+        if !places.tray.is_empty() || places.arrow.is_some() {
+            let items = d.items();
+            let size = look.sizes.tray_icon;
+            for (i, (r, item)) in places.tray.iter().zip(&items.pinned).enumerate() {
+                item.paint(p, *r, size, hot == Some(Part::Tray(i)), c);
+            }
+            if let Some(r) = places.arrow {
+                let arrow = match look.settings.dock_position {
+                    1 => '\u{E76C}',
+                    2 => '\u{E76B}',
+                    3 => '\u{E70D}',
+                    _ => '\u{E70E}',
+                };
+                p.glyph(arrow, r, 10.0, c.text);
+            }
+        }
+        if let Some(r) = places.status {
+            p.at(r.x, r.y, |p| {
+                d.signs
+                    .borrow()
+                    .paint(p, p.gfx, Rect::new(0.0, 0.0, r.w, r.h), c);
+            });
+        }
+        if let (Some(r), Some(lang)) = (places.lang, &*d.language.borrow()) {
+            p.at(r.x, r.y, |p| {
+                lang.paint(p, &look.settings, Rect::new(0.0, 0.0, r.w, r.h), c);
+            });
+        }
+        if let Some(r) = places.usb {
+            p.glyph(super::usb::GLYPH, r, 15.0, c.text);
+        }
+        for (r, text) in [
+            (places.monitor, d.monitor_text.borrow().clone()),
+            (places.keys, d.keys_text.borrow().clone()),
+        ] {
+            if let Some(r) = r {
+                p.text(&text, r, super::SMALL_TEXT, c.text);
+            }
+        }
+        if !places.desks.is_empty() {
+            let desk = match hot {
+                Some(Part::Desk(i)) => Some(i),
+                _ => None,
+            };
+            crate::status::paint_desks(p, &places.desks, &d.desks.borrow(), desk, c);
+        }
     }
 
     /// A point of the window along the dock (down in a side dock).
@@ -380,7 +441,14 @@ impl SecondDock {
             .chain(p.buttons.iter().map(|(e, r)| (Part::Extra(*e), *r)))
             .chain(p.apps.iter().enumerate().map(|(i, r)| (Part::App(i), *r)))
             .chain(p.clock.map(|r| (Part::Clock, r)))
-            .chain(p.desktop.map(|r| (Part::Desktop, r)));
+            .chain(p.desktop.map(|r| (Part::Desktop, r)))
+            // with the status icons on every dock
+            .chain(p.tray.iter().enumerate().map(|(i, r)| (Part::Tray(i), *r)))
+            .chain(p.arrow.map(|r| (Part::Arrow, r)))
+            .chain(p.status.map(|r| (Part::Status, r)))
+            .chain(p.lang.map(|r| (Part::Lang, r)))
+            .chain(p.usb.map(|r| (Part::Usb, r)))
+            .chain(p.desks.iter().enumerate().map(|(i, r)| (Part::Desk(i), *r)));
         parts
             .into_iter()
             .find(|(_, r)| r.contains(x, y))
@@ -470,6 +538,30 @@ impl SecondDock {
             (Button::Right, _) => d.menu.open(d.edit_items(), at),
             (Button::Left, Part::Start) => d.start.toggle(at, &look.settings),
             (Button::Left, Part::Extra(Extra::Search)) => d.start.toggle(at, &look.settings),
+            // the notification area and the status icons of every dock (`StatusMonitor` 1): what the main dock does,
+            // opened at this one
+            (_, Part::Tray(i)) => {
+                if let (Some(t), Some(icon)) =
+                    (d.tray(), d.items().pinned.get(i).map(|p| p.icon.clone()))
+                {
+                    let place = self.window.to_screen(r);
+                    self.window.activate();
+                    t.clicks.down(&icon, button);
+                    t.clicks.up(&t.tray, &icon, button, place);
+                }
+                Ok(())
+            }
+            (Button::Left, Part::Arrow) => d.tray().map_or(Ok(()), |t| {
+                t.overflow
+                    .toggle(d.items().hidden.clone(), look.sizes.tray_icon, at)
+            }),
+            (Button::Left, Part::Status) => d.control.toggle(at, &look.settings),
+            (Button::Left, Part::Lang) => d.menu.open(d.language_menu(), at),
+            (Button::Left, Part::Usb) => d.menu.open(d.drives_menu(), at),
+            (Button::Left, Part::Desk(i)) => {
+                crate::status::desk_click(&d.desks.borrow(), i, false);
+                Ok(())
+            }
             (Button::Left, Part::Clock) => {
                 d.calendar.toggle(at, &look.settings)?;
                 if d.calendar.shown() {

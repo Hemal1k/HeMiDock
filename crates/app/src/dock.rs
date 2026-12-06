@@ -1731,6 +1731,10 @@ impl Dock {
         {
             crate::diag::error("top bar", &e.to_string());
         }
+        // the status icons on every dock: the others too
+        if self.look().settings.status_monitor == 1 {
+            self.redraw_seconds();
+        }
     }
 
     fn build_dock(&self) -> Result<()> {

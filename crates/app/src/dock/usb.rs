@@ -10,7 +10,7 @@ use windows::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_TOPMOST, Me
 use windows::core::{HSTRING, Result};
 
 /// The glyph of the button and its width (the glyph of 15 and 8 on each side).
-const GLYPH: char = '\u{E88E}';
+pub(super) const GLYPH: char = '\u{E88E}';
 const WIDTH: f32 = 31.0;
 
 impl Dock {
