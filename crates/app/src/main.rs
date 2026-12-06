@@ -37,7 +37,7 @@ use windows::core::{PCWSTR, Result, w};
 
 /// The title of the main window, `--exit` finds it by this.
 const TITLE: &str = "HeMiDockRs";
-const USAGE: &str = "HeMiDockRs [--config FOLDER] [--monitor X,Y] [--seconds N] [--hide-taskbar] [--tray] [--exit]      [--open start|search|control|calendar|settings[:PAGE]] [--wait-pid PID] | --check [FILE]";
+const USAGE: &str = "HeMiDockRs [--config FOLDER] [--monitor X,Y] [--seconds N] [--hide-taskbar] [--tray] [--exit]      [--open start|search|control|calendar|settings[:PAGE]] [--wait-pid PID] [--workspace NAME] [--pin-start FILE] [--startup] | --check [FILE]";
 
 #[derive(Default)]
 struct Options {
@@ -54,6 +54,12 @@ struct Options {
     seconds: Option<u32>,
     /// A point on the monitor of the dock.
     monitor: Option<POINT>,
+    /// A workspace to open (a shortcut of a workspace pinned to the dock).
+    workspace: Option<String>,
+    /// A file or folder to pin to Start (the "Pin to Start" of Explorer).
+    pin_start: Option<String>,
+    /// Started at sign-in: a second start at the same moment ends at once.
+    startup: bool,
 }
 
 fn options() -> Option<Options> {
@@ -73,6 +79,9 @@ fn options() -> Option<Options> {
             "--wait-pid" => o.wait_pid = Some(args.next()?.parse().ok()?),
             "--tray" => o.tray = true,
             "--hide-taskbar" => o.hide_taskbar = true,
+            "--workspace" => o.workspace = Some(args.next()?),
+            "--pin-start" => o.pin_start = Some(args.next()?),
+            "--startup" => o.startup = true,
             "--seconds" => o.seconds = Some(args.next()?.parse().ok()?),
             "--monitor" => {
                 let at = args.next()?;
@@ -210,7 +219,14 @@ fn start(o: Options) -> Result<ExitCode> {
         dock.start_tray(pins.unwrap_or_default())?;
     }
     // asked at the start: once the dock is there (the message comes after its first frame)
-    if let Some(what) = o.open {
+    let request = if o.workspace.is_some() {
+        Some(dock::OPEN_WORKSPACE)
+    } else if o.pin_start.is_some() {
+        Some(dock::PIN)
+    } else {
+        o.open
+    };
+    if let Some(what) = request {
         ui::ask_window(TITLE, what);
     }
     if let Some(s) = o.seconds {
@@ -254,9 +270,25 @@ fn main() -> ExitCode {
     if let Some(pid) = o.wait_pid {
         wait_for(pid);
     }
+    let running = runs(w!("HeMiDockRs_SingleInstance"));
+    // the start at sign-in came twice, or the dock runs already
+    if o.startup && running {
+        return ExitCode::SUCCESS;
+    }
+    // handed over in a file of the test copy, the dock takes it when asked (or when it starts)
+    let request = if let Some(name) = &o.workspace {
+        dock::request(dock::WORKSPACE_REQUEST, name, false);
+        Some(dock::OPEN_WORKSPACE)
+    } else if let Some(path) = &o.pin_start {
+        dock::request(dock::PIN_REQUEST, path, true);
+        Some(dock::PIN)
+    } else {
+        None
+    };
     // the dock runs: it opens what is asked for, without a switch its settings (as HeMiDock)
     let settings = dock::OPEN.len() - 1;
-    if runs(w!("HeMiDockRs_SingleInstance")) && ui::ask_window(TITLE, o.open.unwrap_or(settings)) {
+    let what = request.or(o.open).unwrap_or(settings);
+    if running && ui::ask_window(TITLE, what) {
         return ExitCode::SUCCESS;
     }
     start(o).unwrap_or_else(|e| {

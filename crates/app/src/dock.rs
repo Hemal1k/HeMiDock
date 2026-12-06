@@ -2612,6 +2612,20 @@ impl Dock {
 
     /// What `--open` of a second start asks for, as numbered in `OPEN`.
     fn open_part(&self, what: usize) -> Result<()> {
+        if what == OPEN_WORKSPACE {
+            if let Some(name) = take_request(WORKSPACE_REQUEST) {
+                self.open_workspace(name.trim());
+            }
+            return Ok(());
+        }
+        if what == PIN {
+            let paths = take_request(PIN_REQUEST).unwrap_or_default();
+            let there = |p: &&str| Path::new(p).exists();
+            for path in paths.lines().map(str::trim).filter(there) {
+                self.start.pin_path(path);
+            }
+            return Ok(());
+        }
         match OPEN.get(what).copied() {
             Some("start") => self.pressed_key(Key::Start),
             Some("search") => {
@@ -3534,6 +3548,36 @@ fn apply_keys(s: &Settings) {
 
 /// What `--open` can open; a second start sends its number.
 pub const OPEN: [&str; 5] = ["start", "search", "control", "calendar", "settings"];
+
+/// Requests of another start of the program, beside the parts of `OPEN`: a workspace to open, files to pin to Start.
+pub const OPEN_WORKSPACE: usize = 100;
+pub const PIN: usize = 101;
+pub const WORKSPACE_REQUEST: &str = "workspace-request.txt";
+pub const PIN_REQUEST: &str = "pin-requests.txt";
+
+/// Hands a request over in a file of the test copy (a pin is added as a line, a workspace replaces the file).
+pub fn request(file: &str, text: &str, add: bool) {
+    let folder = config::test_folder();
+    let _ = std::fs::create_dir_all(&folder);
+    let path = folder.join(file);
+    let text = if add {
+        let before = std::fs::read_to_string(&path).unwrap_or_default();
+        format!("{before}{text}\n")
+    } else {
+        text.to_string()
+    };
+    if let Err(e) = std::fs::write(path, text) {
+        eprintln!("{file}: {e}");
+    }
+}
+
+/// Takes a request handed over: its text, the file gone.
+fn take_request(file: &str) -> Option<String> {
+    let path = config::test_folder().join(file);
+    let text = std::fs::read_to_string(&path).ok()?;
+    let _ = std::fs::remove_file(path);
+    Some(text)
+}
 
 impl Handler for Dock {
     fn event(&self, e: Event) {

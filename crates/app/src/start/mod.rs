@@ -620,6 +620,11 @@ impl Start {
         *self.taskbar.borrow_mut() = Some(Rc::new(pins));
     }
 
+    /// A file or folder pinned to Start from outside (the "Pin to Start" of Explorer).
+    pub fn pin_path(&self, path: &str) {
+        self.pin(path, true);
+    }
+
     /// Pinned or not, written into `startpins.json` of the test copy.
     fn pin(&self, key: &str, on: bool) {
         let mut m = self.model.borrow_mut();
