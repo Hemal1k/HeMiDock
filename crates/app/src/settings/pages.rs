@@ -27,6 +27,8 @@ pub struct Facts {
     pub spaces: Vec<String>,
     /// The names of the own zone layouts ("Custom" for one without a name), after the ready-made ones.
     pub zone_names: Vec<String>,
+    /// The weather now, as the tooltip of its sign says it ("Praha: 4 °C, cloudy"); empty before it came.
+    pub weather: String,
 }
 
 pub type When = fn(&Settings, &Facts) -> bool;
@@ -799,6 +801,9 @@ fn status(r: &mut Rows, f: &Facts) {
     r.toggle("Weather", note, "WeatherOn");
     r.add("City", None, Row::Text("WeatherCity"))
         .when(|s, _| s.weather_on);
+    // under the city: what came for it (or that it was not found)
+    r.add("", None, Row::Info(f.weather.clone()))
+        .when(|s, f| s.weather_on && !f.weather.is_empty());
     r.header("Indicators");
     let note = Some("Do not disturb, VPN, muted microphone, restart for updates");
     r.toggle("Status indicators", note, "ShowStatusSigns");

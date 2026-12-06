@@ -4,6 +4,20 @@
 use logic::text::{t, t1};
 use serde_json::Value;
 
+/// The line of the weather now for the settings (empty before it came).
+static TIP: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+pub fn tip() -> String {
+    TIP.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+pub fn set_tip(text: &str) {
+    *TIP.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = text.to_string();
+}
+
 /// What the status icons show: the sign and "12 °C", and the line of the tooltip and the settings.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Weather {

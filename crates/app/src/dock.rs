@@ -1785,8 +1785,12 @@ impl Dock {
             w.waiting = None;
             w.city = city;
             w.place = place;
+            crate::weather::set_tip(&now.tip);
             w.now = Some(now);
             w.at = Some(Instant::now());
+        }
+        if self.settings_window.shown() {
+            self.settings_window.refresh_facts()?;
         }
         self.update_status()
     }

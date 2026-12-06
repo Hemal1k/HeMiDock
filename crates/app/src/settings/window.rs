@@ -418,6 +418,13 @@ impl SettingsWindow {
     }
 
     /// The settings changed elsewhere (the dock, the control center).
+    /// The facts again (the weather came): the pages with them.
+    pub fn refresh_facts(&self) -> Result<()> {
+        self.read_facts();
+        self.rebuild();
+        self.redraw()
+    }
+
     pub fn update(&self, settings: &Settings) -> Result<()> {
         if *self.settings.borrow() == *settings {
             return Ok(());
@@ -2222,6 +2229,7 @@ fn facts() -> Facts {
         battery: system::has_battery(),
         bluetooth: system::radios::state(system::radios::Kind::Bluetooth).is_some(),
         keyboards: system::keyboard::all().len() > 1,
+        weather: crate::weather::tip(),
         outlook: system::outlook::available(),
         launcher: shell::launcher::exe().is_some(),
         legacy_gpu: system::quick::legacy_gpu(),
