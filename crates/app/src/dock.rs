@@ -1929,6 +1929,8 @@ impl Dock {
             _ => 2,
         };
         self.window.set_frame(round, look.settings.dock_outline);
+        // the shadow of Windows under the dock ("Shadow"; never drawn by the original)
+        self.window.set_shadow(look.settings.dock_shadow > 0.0);
         let position = look.settings.dock_position;
         let top = position == 3;
         let edge = Edge::from_setting(position);

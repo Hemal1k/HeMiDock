@@ -232,6 +232,7 @@ impl SecondDock {
             _ => 2,
         };
         self.window.set_frame(round, s.dock_outline);
+        self.window.set_shadow(s.dock_shadow > 0.0);
         let position = s.dock_position;
         let edge = Edge::from_setting(position);
         // auto-hide: the strip is not kept

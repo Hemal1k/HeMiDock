@@ -240,6 +240,8 @@ pub struct Window {
     half: Cell<Option<u16>>,
     /// The Mica of Windows is behind the content.
     mica: Cell<bool>,
+    /// The shadow of Windows around a window without a frame (`set_shadow`).
+    shadow: Cell<bool>,
 }
 
 /// Shapes of the mouse pointer.
@@ -360,6 +362,7 @@ impl Window {
                 ui: ui.clone(),
                 kind,
                 mica: Cell::new(false),
+                shadow: Cell::new(false),
                 scale: Cell::new(GetDpiForWindow(hwnd) as f32 / 96.0),
                 content,
                 back,
@@ -372,6 +375,10 @@ impl Window {
             });
             window.apply_theme()?;
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, Rc::as_ptr(&window) as isize);
+            // the pop-ups have the shadow of Windows, as the windows of WinUI in the original
+            if kind == WindowKind::Popup {
+                window.set_shadow(true);
+            }
             ui.windows.borrow_mut().push(hwnd.0 as isize);
             Ok(window)
         }
@@ -477,6 +484,31 @@ impl Window {
             );
             let _ =
                 DwmSetWindowAttribute(self.hwnd, DWMWA_BORDER_COLOR, (&raw const line).cast(), 4);
+        }
+    }
+
+    /// The soft shadow Windows 11 draws around its windows, for a window without a frame: Windows draws it for a
+    /// window with a sizing frame, so the window gets one that takes no room (`WM_NCCALCSIZE`) and cannot be dragged
+    /// (`WM_NCHITTEST`).
+    pub fn set_shadow(&self, on: bool) {
+        if self.kind.framed() || self.shadow.replace(on) == on {
+            return;
+        }
+        // SAFETY: the own window; the frame is measured again at once.
+        unsafe {
+            let style = GetWindowLongPtrW(self.hwnd, GWL_STYLE);
+            let frame = WS_THICKFRAME.0 as isize;
+            let style = if on { style | frame } else { style & !frame };
+            SetWindowLongPtrW(self.hwnd, GWL_STYLE, style);
+            let _ = SetWindowPos(
+                self.hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
         }
     }
 
@@ -668,6 +700,9 @@ impl Window {
             _ => Button::Middle,
         };
         match m {
+            // the sizing frame of the shadow takes no room and does not size the window
+            WM_NCCALCSIZE if self.shadow.get() && wp.0 != 0 => return Some(LRESULT(0)),
+            WM_NCHITTEST if self.shadow.get() => return Some(LRESULT(HTCLIENT as isize)),
             // HTCLIENT: over the content, with the own shape
             WM_SETCURSOR if lp.0 & 0xFFFF == 1 && self.cursor.get() != Cursor::Arrow => {
                 // SAFETY: a system cursor, shared and never freed.
