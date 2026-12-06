@@ -519,6 +519,8 @@ struct Layers {
     marks: Layer,
     /// Where a dragged icon goes.
     line: Layer,
+    /// A dragged icon of the notification area, with the mouse (the drag image of the original).
+    ghost: Layer,
     /// The tray icons and the arrow.
     tray: Layer,
     status: Option<Layer>,
@@ -1823,7 +1825,12 @@ impl Dock {
             (Some(a), Some(b)) => Some(add(Rect::new(a.x, a.y, b.x + b.w - a.x, b.y + b.h - a.y))?),
             _ => None,
         };
+        // over all the rest
+        let cell = look.sizes.tray_icon + 10.0;
+        let ghost = add(Rect::new(0.0, 0.0, cell, cell))?;
+        ghost.visual()?.SetOpacity(0.0)?;
         *self.layers.borrow_mut() = Some(Rc::new(Layers {
+            ghost,
             desks,
             monitor,
             keys,

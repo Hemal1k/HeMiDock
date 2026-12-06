@@ -295,11 +295,22 @@ impl TopBar {
             .or_else(|| self.tray_marker(&d));
         let (parts, hits) = (self.parts.borrow(), self.hits.borrow());
         let hot = self.hot.get();
+        // a dragged icon of the notification area goes with the mouse
+        let ghost = self
+            .tray_press
+            .get()
+            .filter(|t| t.2)
+            .and_then(|(i, ..)| view.items.pinned.get(i).cloned());
         layer.draw(ui, |p| {
             paint(&view, &parts, &hits, hot, p, w, h, &c);
             // edit mode: where a dragged part falls
             if let Some(line) = marker {
                 p.fill(Rect::new(line - 1.0, 4.0, 2.0, h - 8.0), 1.0, c.accent);
+            }
+            if let Some(item) = &ghost {
+                let side = view.tray_icon + 8.0;
+                let r = Rect::new(self.mouse.get() - side / 2.0, (h - side) / 2.0, side, side);
+                item.paint(p, r, view.tray_icon, true, &c);
             }
         })
     }

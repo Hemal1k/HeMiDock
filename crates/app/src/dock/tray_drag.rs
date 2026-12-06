@@ -4,6 +4,7 @@
 
 use super::{Dock, Part};
 use shell::tray::TrayIcon;
+use ui::Rect;
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL};
 use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
@@ -102,6 +103,7 @@ impl Dock {
             return Ok(true);
         };
         let p = &l.places;
+        self.show_ghost(&l, d.icon, along)?;
         let target = self.tray_target(along, over_arrow, &icon);
         let icons = p.lying(&p.tray);
         let at = match &target {
@@ -129,6 +131,30 @@ impl Dock {
         Ok(true)
     }
 
+    /// The picture of the dragged icon at the mouse along the dock, a little see-through.
+    fn show_ghost(&self, l: &super::Layers, icon: usize, along: f32) -> Result<()> {
+        let (Some(item), Some(cell)) = (
+            self.items().pinned.get(icon).cloned(),
+            l.places.tray.get(icon).copied(),
+        ) else {
+            return Ok(());
+        };
+        let size = self.look().sizes.tray_icon;
+        let side = size + 10.0;
+        let ui = self.window.ui();
+        let c = ui.palette();
+        l.ghost.draw(ui, |p| {
+            item.paint(p, Rect::new(0.0, 0.0, side, side), size, false, &c)
+        })?;
+        let (x, y) = if l.places.vertical {
+            (cell.x + (cell.w - side) / 2.0, along - side / 2.0)
+        } else {
+            (along - side / 2.0, cell.y + (cell.h - side) / 2.0)
+        };
+        l.ghost.place(x, y)?;
+        l.ghost.visual()?.SetOpacity(0.8)
+    }
+
     /// True when a drag of an icon of the area ended here: no click then.
     pub(super) fn tray_drop(&self, along: f32, over_arrow: bool) -> Result<bool> {
         let Some(d) = self.tray_drag.take() else {
@@ -137,6 +163,7 @@ impl Dock {
         self.window.release_capture();
         if let Some(l) = self.layers() {
             l.line.visual()?.SetOpacity(0.0)?;
+            l.ghost.visual()?.SetOpacity(0.0)?;
         }
         if !d.moving {
             return Ok(false);
