@@ -166,6 +166,8 @@ pub struct SettingsWindow {
     /// The places found for the city typed (the text asked for, the names), from the thread of the search.
     cities: Cities,
     calendars: Calendars,
+    /// The choice of an own colour, made at its first use.
+    picker: RefCell<Option<Rc<crate::color_picker::ColorPicker>>>,
 }
 
 /// The timer of the search for cities: a short pause in typing first.
@@ -204,6 +206,7 @@ impl SettingsWindow {
             note: RefCell::default(),
             cities: std::sync::Arc::default(),
             calendars: std::sync::Arc::default(),
+            picker: RefCell::default(),
         });
         *me.me.borrow_mut() = Rc::downgrade(&me);
         let weak: Weak<dyn Handler> = Rc::downgrade(&me) as Weak<SettingsWindow>;
@@ -1143,29 +1146,24 @@ impl SettingsWindow {
         }
     }
 
-    /// The colour dialog of Windows, opened on the accent colour of the settings: "#RRGGBB" when one was chosen.
-    fn choose_color(&self) -> Option<String> {
-        use windows::Win32::Foundation::COLORREF;
-        use windows::Win32::UI::Controls::Dialogs::{
-            CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW,
-        };
-        let rgb = hex_color(&self.settings.borrow().accent_color).0 & 0xFF_FFFF;
-        let swap = |v: u32| (v & 0xFF) << 16 | (v & 0xFF00) | (v >> 16 & 0xFF);
-        let mut own = pages::ACCENTS
-            .map(|h| COLORREF(swap(hex_color(h).0 & 0xFF_FFFF)))
-            .to_vec();
-        own.resize(16, COLORREF(0xFF_FFFF));
-        let mut dialog = CHOOSECOLORW {
-            lStructSize: size_of::<CHOOSECOLORW>() as u32,
-            hwndOwner: self.window.hwnd(),
-            rgbResult: COLORREF(swap(rgb)),
-            lpCustColors: own.as_mut_ptr(),
-            Flags: CC_RGBINIT | CC_FULLOPEN,
-            ..Default::default()
-        };
-        // SAFETY: the struct and the 16 colours live during the call.
-        let chosen = unsafe { ChooseColorW(&mut dialog) }.as_bool();
-        chosen.then(|| format!("#{:06X}", swap(dialog.rgbResult.0)))
+    /// The own choice of a colour, opened on the accent colour of the settings; the chosen one becomes it.
+    fn choose_color(&self) -> Result<()> {
+        if self.picker.borrow().is_none() {
+            let picker = crate::color_picker::ColorPicker::new(self.window.ui())?;
+            *self.picker.borrow_mut() = Some(picker);
+        }
+        let hex = self.settings.borrow().accent_color.clone();
+        let me = self.me.borrow().clone();
+        let picker = self.picker.borrow().clone();
+        if let Some(picker) = picker {
+            picker.ask(&hex, move |hex| {
+                if let Some(w) = me.upgrade() {
+                    w.change(|s| s.accent_color = hex.clone());
+                    let _ = w.redraw();
+                }
+            })?;
+        }
+        Ok(())
     }
 
     /// The page chosen on the left: the page of a sub-page.
@@ -1489,15 +1487,10 @@ impl SettingsWindow {
                     shell::programs::open(url, "", false);
                 }
             }
-            Spot::Swatch(_, k) => {
-                let hex = match pages::ACCENTS.get(k) {
-                    Some(hex) => Some(hex.to_string()),
-                    None => self.choose_color(),
-                };
-                if let Some(hex) = hex {
-                    self.change(|s| s.accent_color = hex.clone());
-                }
-            }
+            Spot::Swatch(_, k) => match pages::ACCENTS.get(k) {
+                Some(hex) => self.change(|s| s.accent_color = hex.to_string()),
+                None => self.choose_color()?,
+            },
             Spot::Search => {
                 if self.focus.get() != Focus::Search {
                     self.focus.set(Focus::Search);

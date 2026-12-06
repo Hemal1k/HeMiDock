@@ -6,6 +6,7 @@ mod backup;
 mod calendar;
 mod check;
 mod clock;
+mod color_picker;
 mod control;
 mod diag;
 mod dialogs;
@@ -568,6 +569,9 @@ mod tests {
                 &colors,
             )?;
             shot.save_png(&folder.join(format!("prompt-{name}.png")))?;
+            let picker = color_picker::ColorPicker::new(ui)?;
+            let shot = picker.picture("#C239B3", &colors)?;
+            shot.save_png(&folder.join(format!("color-picker-{name}.png")))?;
             let mut own = settings.clone();
             (own.accent_mode, own.accent_color) = (1, "#C239B3".into());
             let shot = window.picture(&own, "general", "#Color", &colors)?;
