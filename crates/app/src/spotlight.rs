@@ -422,6 +422,7 @@ impl Spotlight {
             What::Folder(_) | What::App | What::Setting | What::Tool(_) => {
                 programs::open(&item.key, "", admin)
             }
+            What::Back => {}
         }
     }
 

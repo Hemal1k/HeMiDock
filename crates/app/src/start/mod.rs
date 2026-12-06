@@ -866,6 +866,7 @@ impl Start {
             let mut m = self.model.borrow_mut();
             m.page = Page::Pinned;
             m.open.clear();
+            m.folder = None;
         }
         self.scroll.set(0.0);
         self.selected.set(None);
@@ -1715,6 +1716,17 @@ impl Start {
 
     fn launch_item(&self, item: &Item, admin: bool) {
         match item.what {
+            What::Folder(_) if self.model.borrow().look != Look::TwoColumns => {
+                // Modern and Full screen: a page of its own
+                self.model.borrow_mut().folder = Some(item.key.clone());
+                self.scroll.set(0.0);
+                self.selected.set(None);
+            }
+            What::Back => {
+                self.model.borrow_mut().folder = None;
+                self.scroll.set(0.0);
+                self.selected.set(None);
+            }
             What::Folder(open) => {
                 let mut m = self.model.borrow_mut();
                 if open {
@@ -2220,6 +2232,9 @@ impl Start {
                 } else if !self.field.borrow().text().is_empty() {
                     self.field.borrow_mut().clear();
                     self.typed();
+                } else if self.model.borrow().folder.is_some() {
+                    self.model.borrow_mut().folder = None;
+                    self.scroll.set(0.0);
                 } else if self.model.borrow().page == Page::All {
                     self.model.borrow_mut().page = Page::Pinned;
                     self.scroll.set(0.0);

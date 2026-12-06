@@ -45,6 +45,8 @@ pub enum What {
     Tool(String),
     /// A setting of the dock: its page opens.
     DockSetting,
+    /// Back from an opened folder to the apps (the looks Modern and Full screen).
+    Back,
     /// A system control (`QuickControls`) with its sign and what it shows right of its name: Enter switches it, moves
     /// a choice on or runs it.
     Control(char, crate::quick_row::Widget),
@@ -56,6 +58,7 @@ impl What {
         match self {
             What::Copy(sign) => Some(*sign),
             What::Setting | What::DockSetting => Some('\u{E713}'),
+            What::Back => Some('\u{E72B}'),
             What::Control(sign, _) => Some(*sign),
             _ => None,
         }
@@ -184,6 +187,8 @@ pub struct Model {
     pub page: Page,
     /// Paths of the opened folders.
     pub open: HashSet<String>,
+    /// The looks Modern and Full screen: a folder or a group open as a page of its own (`OpenFolder` of the original).
+    pub folder: Option<String>,
     /// How often an app was started from the dock (`app-usage.json`).
     pub usage: HashMap<String, u32>,
     /// The signs of numbers in Windows.
@@ -504,6 +509,52 @@ impl Model {
             sub: None,
             indent: false,
         })
+    }
+
+    /// An opened folder or group: "back" with its name, then its apps (rows in Modern, tiles in Full screen).
+    fn folder_page(&self, key: &str) -> Vec<Row> {
+        let (name, items): (String, Vec<Item>) = if is_group(key) {
+            let Some(group) = self.own(key) else {
+                return self.home();
+            };
+            let name = group
+                .name
+                .clone()
+                .unwrap_or_else(|| logic::text::t("Group").into());
+            (
+                name,
+                group.items.iter().filter_map(|k| self.pinned(k)).collect(),
+            )
+        } else {
+            let Some(f) = self
+                .folders
+                .iter()
+                .find(|f| f.path.to_string_lossy() == key)
+            else {
+                return self.home();
+            };
+            let apps = f
+                .apps
+                .iter()
+                .filter_map(|a| match Self::app_item(a, false) {
+                    Row::Item(i) => Some(i),
+                    _ => None,
+                });
+            (f.name.clone(), apps.collect())
+        };
+        let mut rows = vec![Row::Item(Item {
+            name,
+            key: key.to_string(),
+            what: What::Back,
+            sub: None,
+            indent: false,
+        })];
+        if self.look == Look::FullScreen {
+            rows.extend(self.tiles(items));
+        } else {
+            rows.extend(items.into_iter().map(Row::Item));
+        }
+        rows
     }
 
     fn app_item(a: &App, indent: bool) -> Row {
@@ -837,6 +888,9 @@ impl Model {
             return self.results(query.trim());
         }
         if self.look != Look::TwoColumns {
+            if let Some(key) = &self.folder {
+                return self.folder_page(key);
+            }
             return self.home();
         }
         match self.page {
@@ -1076,6 +1130,13 @@ mod tests {
                 "{Zoom}"
             ]
         );
+        // a folder of the looks Modern and Full screen: a page of its own with "back" first
+        m.folder = Some(r"C:\Start\Python 3.13".into());
+        assert_eq!(names(&m.rows("")), ["Python 3.13", "IDLE", "Python"]);
+        assert!(matches!(m.rows("")[0].item().unwrap().what, What::Back));
+        m.look = Look::FullScreen;
+        assert_eq!(names(&m.rows("")), ["Python 3.13", "{IDLE|Python}"]);
+        m.folder = None;
         (m.look, m.apps_grid) = (Look::TwoColumns, false);
         m.open.insert(r"C:\Start\Python 3.13".into());
         assert_eq!(
