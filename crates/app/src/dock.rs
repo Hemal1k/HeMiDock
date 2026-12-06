@@ -1552,6 +1552,7 @@ impl Dock {
             self.bar
                 .reserve(if side { w } else { h } + gap, edge, screen)
         };
+        shell::tell_apps(edge, screen, if side { w } else { h } + gap);
         if auto_hide {
             self.window.timer(AUTO_HIDE, AUTO_HIDE_MS);
         } else {

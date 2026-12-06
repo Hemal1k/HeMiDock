@@ -50,17 +50,20 @@ pub fn answer(data: &[u8], tray: HWND, auto_hide: bool) -> Option<LRESULT> {
     let state = if auto_hide { ABS_AUTOHIDE } else { 0 };
     match m.message {
         ABM_GETTASKBARPOS => {
-            // as HeMiDock: a thin bar at the top of the main monitor
-            // SAFETY: a plain call.
-            let right = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+            // where the dock really is (asked 2026-12-06: HeMiDock tells a thin bar at the top of the main monitor);
+            // that bar only until the dock has told its place
             let mut bar = read_shared(m.shared, m.process)?;
-            bar.edge = ABE_TOP;
-            bar.rect = RECT {
-                left: 0,
-                top: 0,
-                right,
-                bottom: 23,
-            };
+            (bar.edge, bar.rect) = crate::appbar::shown().unwrap_or_else(|| {
+                // SAFETY: a plain call.
+                let right = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+                let top = RECT {
+                    left: 0,
+                    top: 0,
+                    right,
+                    bottom: 23,
+                };
+                (ABE_TOP, top)
+            });
             write_shared(m.shared, m.process, &bar);
             Some(LRESULT(1))
         }

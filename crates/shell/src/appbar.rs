@@ -35,6 +35,34 @@ impl Edge {
     }
 }
 
+/// Where the dock is, for the apps that ask where the taskbar is (`ABM_GETTASKBARPOS`).
+static SHOWN: std::sync::Mutex<Option<(Edge, RECT)>> = std::sync::Mutex::new(None);
+
+/// The dock tells where it is: the strip along `edge` of the monitor, `size` pixels thick.
+pub fn tell_apps(edge: Edge, screen: RECT, size: i32) {
+    *SHOWN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+        Some((edge, edge.strip(screen, size)));
+}
+
+/// What the dock told: its edge (`ABE_*`) and strip.
+pub(crate) fn shown() -> Option<(u32, RECT)> {
+    let shown = *SHOWN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    shown.map(|(edge, r)| (abe(edge), r))
+}
+
+fn abe(edge: Edge) -> u32 {
+    match edge {
+        Edge::Left => ABE_LEFT,
+        Edge::Right => ABE_RIGHT,
+        Edge::Top => ABE_TOP,
+        Edge::Bottom => ABE_BOTTOM,
+    }
+}
+
 pub struct AppBar {
     window: HWND,
     on: Cell<bool>,
@@ -56,12 +84,7 @@ impl AppBar {
         let mut data = APPBARDATA {
             cbSize: size_of::<APPBARDATA>() as u32,
             hWnd: self.window,
-            uEdge: match edge {
-                Edge::Left => ABE_LEFT,
-                Edge::Right => ABE_RIGHT,
-                Edge::Top => ABE_TOP,
-                Edge::Bottom => ABE_BOTTOM,
-            },
+            uEdge: abe(edge),
             rc,
             ..Default::default()
         };

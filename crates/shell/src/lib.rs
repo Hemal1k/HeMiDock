@@ -23,5 +23,5 @@ pub mod window_places;
 pub mod zones;
 
 pub use app_rules::set as set_app_rules;
-pub use appbar::{AppBar, Edge};
+pub use appbar::{AppBar, Edge, tell_apps};
 pub use taskbar::{HiddenTaskbar, TaskbarState};
