@@ -305,15 +305,20 @@ impl Signs {
                     };
                     p.glyph(shield, square, w, color);
                     // inside: a check when all is well, × when no antivirus is on
-                    let inner = match state {
-                        0 => Some(('\u{E73E}', 0.5)),
-                        3 => Some(('\u{E711}', 0.6)),
-                        _ => None,
-                    };
-                    if let Some((glyph, part)) = inner {
-                        let s = (w * part).round();
+                    if *state == 0 {
+                        // the check drawn as in the original (the check of the font was thinner than the shield and sat
+                        // low): half the icon, half a point above the middle, with the line of the shield
+                        let (h, cx, cy) = (w * 0.5, x + w / 2.0, middle - 0.5);
+                        let points = [
+                            (cx - h * 0.45, cy + h * 0.02),
+                            (cx - h * 0.12, cy + h * 0.33),
+                            (cx + h * 0.45, cy - h * 0.30),
+                        ];
+                        p.polyline(&points, (w * 0.075).max(1.0), color);
+                    } else if *state == 3 {
+                        let s = (w * 0.6).round();
                         let at = Rect::new(x + (w - s) / 2.0, middle - s / 2.0, s, s);
-                        p.glyph(glyph, at, s, color);
+                        p.glyph('\u{E711}', at, s, color);
                     }
                 }
                 Sign::Bluetooth(linked) => {

@@ -542,6 +542,38 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// Lines through the points with round ends and joins (a `Polyline` with round caps).
+    pub fn polyline(&self, points: &[(f32, f32)], width: f32, c: Color) {
+        let Some(b) = self.brush(c) else { return };
+        let props = D2D1_STROKE_STYLE_PROPERTIES {
+            startCap: D2D1_CAP_STYLE_ROUND,
+            endCap: D2D1_CAP_STYLE_ROUND,
+            dashCap: D2D1_CAP_STYLE_ROUND,
+            lineJoin: D2D1_LINE_JOIN_ROUND,
+            ..Default::default()
+        };
+        // SAFETY: COM calls on live objects.
+        unsafe {
+            let style = self
+                .ctx
+                .GetFactory()
+                .and_then(|f| f.CreateStrokeStyle(&props, None))
+                .ok();
+            // round ends meet as a round join
+            for pair in points.windows(2) {
+                let a = Vector2 {
+                    X: pair[0].0,
+                    Y: pair[0].1,
+                };
+                let z = Vector2 {
+                    X: pair[1].0,
+                    Y: pair[1].1,
+                };
+                self.ctx.DrawLine(a, z, &b, width, style.as_ref());
+            }
+        }
+    }
+
     /// One line, cut with "…" when it does not fit.
     pub fn text(&self, text: &str, r: Rect, style: Style, c: Color) {
         let Ok(l) = self.gfx.layout(text, style, r.w.max(0.0), r.h) else {

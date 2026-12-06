@@ -80,11 +80,20 @@ impl Layer {
         // SAFETY: COM calls on live objects; EndDraw always follows a successful BeginDraw.
         unsafe {
             let ctx: ID2D1DeviceContext = interop.BeginDraw(None, &mut at)?;
-            ctx.SetDpi(96.0 * self.scale, 96.0 * self.scale);
+            // the surface is a part of a bigger texture, at a place that differs from one drawing to the next: points
+            // become pixels and the place is added in whole pixels. With the DPI of the scale the place was divided by it
+            // (at 150 % never exact), and text and lines on half a pixel jumped by one pixel from drawing to drawing.
+            ctx.SetDpi(96.0, 96.0);
             ctx.Clear(None);
-            // the surface is a part of a bigger texture
-            let (x, y) = (at.x as f32 / self.scale, at.y as f32 / self.scale);
-            ctx.SetTransform(&Matrix3x2::translation(x, y));
+            let s = self.scale;
+            ctx.SetTransform(&Matrix3x2 {
+                M11: s,
+                M12: 0.0,
+                M21: 0.0,
+                M22: s,
+                M31: at.x as f32,
+                M32: at.y as f32,
+            });
             draw(&Painter::new(ui.gfx(), &ctx, self.scale));
             interop.EndDraw()
         }
