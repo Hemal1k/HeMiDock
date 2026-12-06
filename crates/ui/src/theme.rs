@@ -95,7 +95,8 @@ impl Palette {
                 // the accent of controls: a lighter shade on the dark theme, a darker one on the light theme
                 if light { shades[4] } else { shades[1] }
             },
-            |rgb| Color(0xFF00_0000 | rgb),
+            // as WinUI does with the shades it derives: lighter on the dark theme, darker on the light one
+            |rgb| own_shade(rgb, light),
         );
         Palette::new(light, accent)
     }
@@ -126,6 +127,44 @@ fn dword(key: PCWSTR, value: PCWSTR) -> Option<u32> {
     .ok()
     .ok()?;
     Some(data)
+}
+
+/// The shade of an own accent colour 0xRRGGBB for controls: as Light2 of the palette of Windows on the dark theme, as
+/// Dark1 on the light one (the hue and saturation stay, the lightness moves). For 0x0078D4 Windows gives 0x4CC2FF and
+/// 0x0067C0.
+pub fn own_shade(rgb: u32, light: bool) -> Color {
+    let [r, g, b] = [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8].map(|c| f32::from(c) / 255.0);
+    let (most, least) = (r.max(g).max(b), r.min(g).min(b));
+    let l = (most + least) / 2.0;
+    let d = most - least;
+    let s = if d == 0.0 {
+        0.0
+    } else {
+        d / (1.0 - (2.0 * l - 1.0).abs())
+    };
+    let h = if d == 0.0 {
+        0.0
+    } else if most == r {
+        60.0 * ((g - b) / d).rem_euclid(6.0)
+    } else if most == g {
+        60.0 * ((b - r) / d + 2.0)
+    } else {
+        60.0 * ((r - g) / d + 4.0)
+    };
+    let l = if light { l * 0.9 } else { l + (1.0 - l) * 0.4 };
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = c * (1.0 - ((h / 60.0).rem_euclid(2.0) - 1.0).abs());
+    let m = l - c / 2.0;
+    let (r, g, b) = match (h / 60.0) as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let byte = |v: f32| ((v + m) * 255.0).round().clamp(0.0, 255.0) as u32;
+    Color(0xFF00_0000 | byte(r) << 16 | byte(g) << 8 | byte(b))
 }
 
 /// Light3, Light2, Light1, accent, Dark1, Dark2, Dark3.
@@ -160,4 +199,34 @@ fn accent_shades() -> [Color; 7] {
         let c = &data[i * 4..];
         Color(u32::from_be_bytes([255, c[0], c[1], c[2]]))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shades_of_an_own_accent() {
+        let near = |a: Color, b: u32| {
+            let [_, r, g, bl] = a.0.to_be_bytes();
+            let [_, r2, g2, b2] = b.to_be_bytes();
+            [(r, r2), (g, g2), (bl, b2)]
+                .iter()
+                .all(|(x, y)| x.abs_diff(*y) <= 40)
+        };
+        assert!(
+            near(own_shade(0x0078D4, false), 0x4CC2FF),
+            "{:X}",
+            own_shade(0x0078D4, false).0
+        );
+        assert!(
+            near(own_shade(0x0078D4, true), 0x0067C0),
+            "{:X}",
+            own_shade(0x0078D4, true).0
+        );
+        assert_eq!(
+            own_shade(0x808080, true).0 & 0xFF,
+            own_shade(0x808080, true).0 >> 8 & 0xFF
+        );
+    }
 }
