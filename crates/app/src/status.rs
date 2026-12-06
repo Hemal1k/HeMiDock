@@ -419,6 +419,20 @@ pub fn explain(now: &Status) -> String {
             lines.push(format!("{}: {}", t(what), apps.join(", ")));
         }
     }
+    // as the original: a waiting restart first, the connected Bluetooth devices with their charge last
+    if now.update_restart {
+        lines.insert(0, t("Updates of Windows: restart to finish them").into());
+    }
+    if !now.bluetooth_devices.is_empty() {
+        let with_battery =
+            |name: &String| match now.bluetooth_battery.iter().find(|(n, _)| n == name) {
+                Some((_, p)) => format!("{name} {p} %"),
+                None => name.clone(),
+            };
+        let names: Vec<String> = now.bluetooth_devices.iter().map(with_battery).collect();
+        lines.push(format!("Bluetooth: {}", names.join(", ")));
+    }
+    lines.retain(|l| !l.is_empty());
     lines.join("\n")
 }
 
@@ -569,6 +583,20 @@ pub fn desk_click(desks: &shell::virtual_desktops::Desktops, i: usize, middle: b
 mod tests {
     use super::*;
     use system::Network;
+
+    #[test]
+    fn the_tip_tells_the_restart_and_bluetooth() {
+        let now = Status {
+            update_restart: true,
+            bluetooth_devices: vec!["Sluchátka".into(), "Myš".into()],
+            bluetooth_battery: vec![("Myš".into(), 80)],
+            ..Default::default()
+        };
+        let tip = explain(&now);
+        let lines: Vec<&str> = tip.lines().collect();
+        assert_eq!(lines[0], t("Updates of Windows: restart to finish them"));
+        assert_eq!(*lines.last().unwrap(), "Bluetooth: Sluchátka, Myš 80 %");
+    }
 
     #[test]
     fn only_what_there_is() {
