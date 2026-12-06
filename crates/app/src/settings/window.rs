@@ -1498,11 +1498,11 @@ impl SettingsWindow {
                 }
             }
             Spot::File => self.file_menu()?,
-            Spot::Link(k) => {
-                if let Some((_, url)) = pages::LINKS.get(k) {
-                    shell::programs::open(url, "", false);
-                }
-            }
+            Spot::Link(k) => match pages::LINKS.get(k) {
+                Some((_, url)) if *url == pages::LICENSES => pages::open_licenses(),
+                Some((_, url)) => shell::programs::open(url, "", false),
+                None => {}
+            },
             Spot::Swatch(_, k) => match pages::ACCENTS.get(k) {
                 Some(hex) => self.change(|s| s.accent_color = hex.to_string()),
                 None => self.choose_color()?,

@@ -84,15 +84,38 @@ pub enum Row {
     Guide,
 }
 
-/// The pages of HeMiDock on GitHub (the licenses of the original are of its .NET parts: not here).
-pub const LINKS: [(&str, &str); 3] = [
+/// The pages of HeMiDock on GitHub and the licenses (`LICENSES`: the notices of the components).
+pub const LINKS: [(&str, &str); 4] = [
     ("GitHub", "https://github.com/Hemal1k/HeMiDock"),
     ("What's new", "https://github.com/Hemal1k/HeMiDock/releases"),
     (
         "Report a problem",
         "https://github.com/Hemal1k/HeMiDock/issues",
     ),
+    ("Licenses", LICENSES),
 ];
+
+/// Not an address: the button opens `ThirdPartyNotices.txt`.
+pub const LICENSES: &str = "licenses";
+
+/// The notices of the components (written by `notices.ps1`), also inside the exe.
+const NOTICES: &str = include_str!("../../../../assets/ThirdPartyNotices.txt");
+
+/// `Assets\ThirdPartyNotices.txt` beside the exe as in the original; without it (a build not installed) a copy of the
+/// one in the exe in the temporary folder.
+pub fn open_licenses() {
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|e| Some(e.parent()?.join("Assets").join("ThirdPartyNotices.txt")))
+        .filter(|f| f.exists());
+    let file = beside.or_else(|| {
+        let f = std::env::temp_dir().join("HeMiDock-ThirdPartyNotices.txt");
+        std::fs::write(&f, NOTICES).ok().map(|()| f)
+    });
+    if let Some(f) = file {
+        shell::programs::open(&f.to_string_lossy(), "", false);
+    }
+}
 
 /// The colours offered for the accent, as in HeMiDock.
 pub const ACCENTS: [&str; 10] = [
