@@ -550,6 +550,7 @@ pub struct Dock {
     start: Rc<Start>,
     spotlight: Rc<Spotlight>,
     settings_window: Rc<crate::settings::window::SettingsWindow>,
+    guide: Rc<crate::guide::Guide>,
     /// Asks for a name.
     prompt: Rc<crate::prompt::Prompt>,
     /// Light and dark Windows by the sun or at own times.
@@ -679,6 +680,7 @@ impl Dock {
             spotlight: Spotlight::new(ui, start.clone())?,
             theme: crate::theme_schedule::ThemeSchedule::start(),
             settings_window: crate::settings::window::SettingsWindow::new(ui)?,
+            guide: crate::guide::Guide::new(ui)?,
             prompt: crate::prompt::Prompt::new(ui)?,
             start,
             keys,
@@ -852,6 +854,22 @@ impl Dock {
                 crate::diag::error("dock", &e.to_string());
             }
         });
+        let changes = weak.clone();
+        dock.guide.set_on_change(move |change| {
+            if let Some(d) = changes.upgrade()
+                && let Err(e) = d.change_settings(change)
+            {
+                crate::diag::error("dock", &e.to_string());
+            }
+        });
+        let guide = weak.clone();
+        dock.settings_window.set_on_guide(move || {
+            if let Some(d) = guide.upgrade()
+                && let Err(e) = d.open_guide()
+            {
+                crate::diag::error("setup guide", &e.to_string());
+            }
+        });
         dock.window.set_handler(weak);
         dock.apply_look();
         dock.apply_zones();
@@ -983,6 +1001,9 @@ impl Dock {
         }
         if self.settings_window.shown() {
             self.settings_window.update(&self.look().settings)?;
+        }
+        if self.guide.shown() {
+            self.guide.update(&self.look().settings)?;
         }
         self.build()
     }
@@ -2727,6 +2748,19 @@ impl Dock {
     /// The window of the settings, at a page when its id is given.
     pub fn open_settings(&self, page: Option<&str>) -> Result<()> {
         self.settings_window.open(&self.look().settings, page)
+    }
+
+    /// The setup guide over the dock (the first start, or Settings → General).
+    pub fn open_guide(&self) -> Result<()> {
+        self.guide.open(&self.look().settings, self.save.as_deref())
+    }
+
+    /// At the first start (the settings say the guide was not done yet): the guide over the dock just shown.
+    pub fn guide_if_first(&self) -> Result<()> {
+        if self.look().settings.setup_done {
+            return Ok(());
+        }
+        self.open_guide()
     }
 
     /// The system controls the search text finds (`QuickControls.Find`): the sliders, switches and choices with their

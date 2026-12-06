@@ -11,6 +11,7 @@ mod control;
 mod diag;
 mod dialogs;
 mod dock;
+mod guide;
 mod items;
 mod layout;
 mod own_picture;
@@ -228,6 +229,10 @@ fn start(o: Options) -> Result<ExitCode> {
         let pins = std::fs::read_to_string(folder.join("tray.json"));
         let pins = pins.ok().and_then(|t| config::tray::read(&t));
         dock.start_tray(pins.unwrap_or_default())?;
+    }
+    // the first start: the guide over the dock, so a look chosen in it shows at once
+    if let Err(e) = dock.guide_if_first() {
+        diag::error("setup guide", &e.to_string());
     }
     // asked at the start: once the dock is there (the message comes after its first frame)
     let request = if o.workspace.is_some() {
@@ -556,6 +561,13 @@ mod tests {
             });
             let picture = start.picture(settings, false, "zvuk", &colors, back)?;
             picture.save_png(&folder.join(format!("start-controls-{name}.png")))?;
+            // the setup guide, every step (the second with a look chosen)
+            let guide = guide::Guide::new(ui)?;
+            for step in 0..4 {
+                let preset = (step == 1).then_some(3);
+                let picture = guide.picture(settings, step, preset, &colors, back)?;
+                picture.save_png(&folder.join(format!("guide-{step}-{name}.png")))?;
+            }
             // the other looks of Start
             for (look, layout, grid) in [
                 ("modern", 0, false),

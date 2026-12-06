@@ -168,6 +168,8 @@ pub struct SettingsWindow {
     calendars: Calendars,
     /// The choice of an own colour, made at its first use.
     picker: RefCell<Option<Rc<crate::color_picker::ColorPicker>>>,
+    /// Opens the setup guide.
+    on_guide: RefCell<Option<Box<dyn Fn()>>>,
 }
 
 /// The timer of the search for cities: a short pause in typing first.
@@ -207,6 +209,7 @@ impl SettingsWindow {
             cities: std::sync::Arc::default(),
             calendars: std::sync::Arc::default(),
             picker: RefCell::default(),
+            on_guide: RefCell::default(),
         });
         *me.me.borrow_mut() = Rc::downgrade(&me);
         let weak: Weak<dyn Handler> = Rc::downgrade(&me) as Weak<SettingsWindow>;
@@ -388,6 +391,10 @@ impl SettingsWindow {
         }
         f.zone_names = zone_names(&self.settings.borrow().zone_custom);
         *self.facts.borrow_mut() = f;
+    }
+
+    pub fn set_on_guide(&self, open: impl Fn() + 'static) {
+        *self.on_guide.borrow_mut() = Some(Box::new(open));
     }
 
     pub fn set_on_change(&self, change: impl Fn(&dyn Fn(&mut Settings)) + 'static) {
@@ -1064,6 +1071,11 @@ impl SettingsWindow {
                 let middle = Style::new(Font::Text, 14.0, Align::Middle);
                 p.text(t("Save"), r, middle, c.text);
             }
+            Row::Guide => {
+                button(r, lit);
+                let middle = Style::new(Font::Text, 14.0, Align::Middle);
+                p.text(t("Open"), r, middle, c.text);
+            }
             Row::Space(_) | Row::OwnZones => {
                 let middle = Style::new(Font::Text, 14.0, Align::Middle);
                 let names = buttons_of(&item.row);
@@ -1263,7 +1275,7 @@ impl SettingsWindow {
                         return Some(Spot::Swatch(i, k));
                     }
                 }
-                Row::Tray(_) | Row::AddRule | Row::NewSpace | Row::Calendars => {
+                Row::Tray(_) | Row::AddRule | Row::NewSpace | Row::Calendars | Row::Guide => {
                     if placed.control.inset(-4.0).contains(x, y) {
                         return Some(Spot::Row(i));
                     }
@@ -1622,6 +1634,11 @@ impl SettingsWindow {
                 }
             }
             Row::NewSpace => self.space(SpaceAction::New),
+            Row::Guide => {
+                if let Some(open) = &*self.on_guide.borrow() {
+                    open();
+                }
+            }
             Row::Calendars => {
                 // Outlook may take a moment (it may have to start): on a thread of its own
                 let (into, waker) = (self.calendars.clone(), self.window.waker());
@@ -2177,7 +2194,7 @@ fn buttons_of(row: &Row) -> [&'static str; 3] {
 }
 
 /// The names of the own zone layouts as chosen in the settings.
-fn zone_names(custom: &str) -> Vec<String> {
+pub(crate) fn zone_names(custom: &str) -> Vec<String> {
     let own = logic::zones::own_layouts(custom);
     own.into_iter()
         .map(|(name, _)| {
@@ -2325,6 +2342,7 @@ fn control_place(gfx: &ui::Gfx, row: &Row, card: Rect, s: &Settings) -> Rect {
         Row::AddRule => middle((gfx.measure(t("Add…"), BODY) + 32.0).max(100.0), BOX),
         Row::Calendars => middle((gfx.measure(t("Choose…"), BODY) + 32.0).max(100.0), BOX),
         Row::NewSpace => middle((gfx.measure(t("Save"), BODY) + 32.0).max(100.0), BOX),
+        Row::Guide => middle((gfx.measure(t("Open"), BODY) + 32.0).max(100.0), BOX),
         Row::Space(_) | Row::OwnZones => {
             let parts = space_parts(gfx, Rect::default(), buttons_of(row));
             let w = parts[2].x + parts[2].w;

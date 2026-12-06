@@ -80,6 +80,8 @@ pub enum Row {
     Space(usize),
     /// "Choose…": the calendars of Outlook shown in the calendar.
     Calendars,
+    /// "Open": the setup guide.
+    Guide,
 }
 
 /// The pages of HeMiDock on GitHub (the licenses of the original are of its .NET parts: not here).
@@ -456,7 +458,7 @@ fn power_page(r: &mut Rows) {
 }
 
 fn general(r: &mut Rows, f: &Facts) {
-    r.later("Setup guide");
+    r.add("Setup guide", None, Row::Guide);
     r.choice("Language", "Language", &["Automatic", "English", "Čeština"]);
     // the start at sign-in is the one of HeMiDock: the test version does not change it
     r.later("Start at sign-in");
@@ -963,7 +965,7 @@ pub fn pages(f: &Facts) -> Vec<Page> {
 
 /// Choices of HeMiDock that are not stored: made of other keys.
 #[cfg(test)]
-const VIRTUAL: [&str; 7] = [
+pub(crate) const VIRTUAL: [&str; 7] = [
     "OsTheme",
     "LowGraphicsChoice",
     "ZoneLayoutChoice",
