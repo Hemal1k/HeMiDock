@@ -16,6 +16,8 @@ pub enum Row {
     /// A small grey heading with a line above it: "Recent" under the pinned apps.
     Small(String),
     Item(Item),
+    /// A row of tiles of the looks Modern and Full screen (icon above the name), and its height.
+    Tiles(Vec<Item>, f32),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -148,6 +150,25 @@ pub fn write_own(own: &HashMap<String, Own>) -> Option<String> {
     (!map.is_empty()).then(|| serde_json::Value::Object(map).to_string())
 }
 
+/// The looks of Start (`StartLayout` 0, 1, 2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Look {
+    Modern,
+    #[default]
+    TwoColumns,
+    FullScreen,
+}
+
+impl Look {
+    pub fn of(setting: i32) -> Look {
+        match setting {
+            0 => Look::Modern,
+            2 => Look::FullScreen,
+            _ => Look::TwoColumns,
+        }
+    }
+}
+
 pub fn is_group(key: &str) -> bool {
     key.starts_with("group:")
 }
@@ -182,6 +203,13 @@ pub struct Model {
     pub dock: (String, Vec<(String, String, String)>),
     /// The system controls for the search text: name, sign, id, second line.
     pub controls: (String, Vec<(String, char, String, String)>),
+    /// `StartLayout`.
+    pub look: Look,
+    /// Tiles in a row of the looks Modern and Full screen, and their height.
+    pub columns: usize,
+    pub tile: f32,
+    /// All apps as tiles too (`StartAppsGrid`, Modern only).
+    pub apps_grid: bool,
 }
 
 /// What the search looks for: `SearchApps`, `SearchWindowsSettings`, `SearchConversions`, `SearchClipboard`.
@@ -451,6 +479,81 @@ impl Model {
         })
     }
 
+    /// The items as rows of tiles.
+    fn tiles(&self, items: Vec<Item>) -> Vec<Row> {
+        items
+            .chunks(self.columns.max(1))
+            .map(|c| Row::Tiles(c.to_vec(), self.tile))
+            .collect()
+    }
+
+    /// The one page of the looks Modern and Full screen: the pinned apps as tiles, all apps (as tiles too with
+    /// `StartAppsGrid` in Modern), the recent files (Modern).
+    fn home(&self) -> Vec<Row> {
+        let modern = self.look == Look::Modern;
+        let mut rows = vec![];
+        let pins: Vec<Item> = self
+            .pins
+            .iter()
+            .flat_map(|k| self.pinned_rows(k))
+            .filter_map(|r| match r {
+                Row::Item(i) => Some(i),
+                _ => None,
+            })
+            .collect();
+        if modern {
+            rows.push(Row::Heading(logic::text::t("Pinned").into()));
+        }
+        rows.extend(self.tiles(pins));
+        if modern {
+            rows.push(Row::Heading(logic::text::t("All apps").into()));
+        } else {
+            rows.push(Row::Small(String::new()));
+        }
+        let all = self.all();
+        let items = |rows: &[Row]| -> Vec<Item> {
+            rows.iter()
+                .filter_map(|r| match r {
+                    // with the apps of an opened folder after it
+                    Row::Item(i) => Some(i.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        if !modern {
+            // an app overview: one grid, no letters
+            rows.extend(self.tiles(items(&all)));
+        } else if self.apps_grid {
+            // the letters stay, the apps under each as tiles
+            let mut letter: Vec<Row> = vec![];
+            for row in all {
+                if matches!(row, Row::Letter(_) | Row::Note(_)) {
+                    rows.extend(self.tiles(items(&letter)));
+                    letter.clear();
+                    rows.push(row);
+                } else {
+                    letter.push(row);
+                }
+            }
+            rows.extend(self.tiles(items(&letter)));
+        } else {
+            rows.extend(all);
+        }
+        if modern && !self.recent.is_empty() {
+            rows.push(Row::Heading(logic::text::t("Recent files").into()));
+            rows.extend(self.recent.iter().map(|(name, key, time)| {
+                Row::Item(Item {
+                    name: name.clone(),
+                    key: key.clone(),
+                    what: What::App,
+                    indent: false,
+                    sub: Some(time.clone()),
+                })
+            }));
+        }
+        rows
+    }
+
     fn all(&self) -> Vec<Row> {
         let in_folder: HashSet<&str> = self
             .folders
@@ -695,6 +798,9 @@ impl Model {
         if !query.trim().is_empty() {
             return self.results(query.trim());
         }
+        if self.look != Look::TwoColumns {
+            return self.home();
+        }
         match self.page {
             Page::Pinned => {
                 let mut rows: Vec<Row> =
@@ -870,6 +976,10 @@ mod tests {
                     Row::Item(i) if i.indent => format!("  {}", i.name),
                     Row::Item(i) => i.name.clone(),
                     Row::Heading(h) | Row::Note(h) | Row::Small(h) => h.clone(),
+                    Row::Tiles(items, _) => {
+                        let names: Vec<&str> = items.iter().map(|i| i.name.as_str()).collect();
+                        format!("{{{}}}", names.join("|"))
+                    }
                 })
                 .collect()
         };
@@ -877,6 +987,26 @@ mod tests {
             names(&m.rows("")),
             ["[#]", "7-Zip", "[P]", "Paint", "Python 3.13", "[Z]", "Zoom"]
         );
+        // full screen: one overview of tiles under the line, no letters
+        (m.look, m.columns, m.tile) = (Look::FullScreen, 3, 90.0);
+        assert_eq!(
+            names(&m.rows("")),
+            ["", "{7-Zip|Paint|Python 3.13}", "{Zoom}"]
+        );
+        (m.look, m.apps_grid) = (Look::Modern, true);
+        assert_eq!(
+            names(&m.rows(""))[1..],
+            [
+                "All apps",
+                "[#]",
+                "{7-Zip}",
+                "[P]",
+                "{Paint|Python 3.13}",
+                "[Z]",
+                "{Zoom}"
+            ]
+        );
+        (m.look, m.apps_grid) = (Look::TwoColumns, false);
         m.open.insert(r"C:\Start\Python 3.13".into());
         assert_eq!(
             names(&m.rows(""))[4..7],

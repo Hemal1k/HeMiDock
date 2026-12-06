@@ -1,12 +1,14 @@
-//! Start in the look with two columns (the default): the pinned apps or all apps, the search at the bottom, and the side
-//! column with the user, places and power.
+//! Start in its three looks (`StartLayout`): two columns (the default: the pinned apps or all apps, the search at the
+//! bottom, the side column with the user, places and power), Modern (the search at the top, the pinned apps as tiles,
+//! all apps under them, the user and power at the bottom) and Full screen (the same over the whole monitor, dark, all
+//! apps as one overview of tiles).
 
 pub mod model;
 
 use crate::items;
 use config::Settings;
 use logic::text::t;
-use model::{Model, Page, Row, What};
+use model::{Item, Look, Model, Page, Row, What};
 use shell::catalog;
 use shell::programs;
 use std::cell::{Cell, RefCell};
@@ -39,6 +41,51 @@ const LETTER_STYLE: Style = Style::new(Font::Semibold, 14.0, Align::Start);
 const HEADING_STYLE: Style = Style::new(Font::Semibold, 14.0, Align::Start);
 const SWITCH_STYLE: Style = Style::new(Font::Semibold, 13.0, Align::Start);
 const USER_STYLE: Style = Style::new(Font::Semibold, 13.5, Align::Start);
+const TILE_NAME: Style = Style::new(Font::Text, 12.0, Align::Middle);
+const FULL_TILE_NAME: Style = Style::new(Font::Text, 13.0, Align::Middle);
+
+/// The tiles of the looks Modern and Full screen: in a row, their size and the size of their icon.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TileSize {
+    columns: usize,
+    w: f32,
+    h: f32,
+    icon: f32,
+}
+
+/// As the original: Modern as many tiles as fit (at least 3) with room for two lines of the name; Full screen bigger
+/// tiles, whole ones, at most 10 in a row and 82 % of the width.
+fn tile_size(s: &Settings, look: Look, width: f32) -> TileSize {
+    let icon = s.start_icon_size as f32;
+    if look == Look::FullScreen {
+        let icon = (icon * 1.6).max(56.0);
+        let w = (icon * 2.1).round() + 8.0;
+        let columns = ((width * 0.82).min(w * 10.0) / w).floor().clamp(3.0, 10.0) as usize;
+        TileSize {
+            columns,
+            w,
+            h: (w * 0.85).round(),
+            icon,
+        }
+    } else {
+        let available = width - 40.0 - 8.0;
+        let columns = ((available / (icon * 2.6)) as usize).max(3);
+        TileSize {
+            columns,
+            w: (available / columns as f32).floor(),
+            h: (icon + 6.0 + 2.0 * (12.0f32 * 1.34).ceil() + 14.0).ceil(),
+            icon,
+        }
+    }
+}
+
+/// The width of Start in points: Modern as set, Two columns fixed; Full screen is the monitor.
+fn start_width(s: &Settings) -> f32 {
+    match Look::of(s.start_layout) {
+        Look::Modern => (s.start_width as f32).clamp(460.0, 960.0),
+        _ => WIDTH,
+    }
+}
 
 /// The background of the side column (LayerFillColorDefault of WinUI).
 fn side_fill(c: &Palette) -> Color {
@@ -288,6 +335,7 @@ fn index_places(list: Rect, count: usize) -> Vec<Rect> {
 
 fn row_height(r: &Row) -> f32 {
     match r {
+        Row::Tiles(_, h) => *h,
         Row::Item(_) => ITEM,
         Row::Letter(_) => LETTER,
         Row::Heading(_) => HEADING,
@@ -300,6 +348,8 @@ fn row_height(r: &Row) -> f32 {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Spot {
     Row(usize),
+    /// A tile in a row of tiles.
+    Tile(usize, usize),
     /// A letter of the letter index.
     Index(usize),
     Switch,
@@ -313,8 +363,12 @@ enum Spot {
 
 /// Where everything is, for the size of the window.
 struct Frame {
+    look: Look,
+    width: f32,
     height: f32,
-    side: Rect,
+    /// The side column of the look with two columns.
+    side: Option<Rect>,
+    tile: TileSize,
     list: Rect,
     switch: Option<Rect>,
     field: Rect,
@@ -326,7 +380,76 @@ struct Frame {
     power: Vec<(Spot, Rect)>,
 }
 
-fn frame(s: &Settings, height: f32, searching: bool) -> Frame {
+fn frame(s: &Settings, width: f32, height: f32, searching: bool) -> Frame {
+    let look = Look::of(s.start_layout);
+    let tile = tile_size(s, look, width);
+    match look {
+        Look::TwoColumns => columns_frame(s, height, searching, tile),
+        _ => wide_frame(s, look, width, height, searching, tile),
+    }
+}
+
+/// Modern and Full screen: the search at the top, the list under it, the user and power along the bottom.
+fn wide_frame(
+    s: &Settings,
+    look: Look,
+    width: f32,
+    height: f32,
+    searching: bool,
+    tile: TileSize,
+) -> Frame {
+    let full = look == Look::FullScreen;
+    let (margin, bottom_margin, size) = if full {
+        (48.0, 24.0, 44.0)
+    } else {
+        (20.0, 12.0, 40.0)
+    };
+    let field = if full {
+        Rect::new((width - 460.0) / 2.0, 48.0, 460.0, FIELD)
+    } else {
+        Rect::new(20.0, 18.0, width - 40.0, FIELD)
+    };
+    let bar = s.start_show_user || s.start_show_power;
+    let bar_y = height - bottom_margin - size;
+    let top = field.y + FIELD + if full { 24.0 } else { 12.0 };
+    let bottom = if bar {
+        bar_y - 10.0
+    } else {
+        height - bottom_margin
+    };
+    // full screen: the tiles in the middle, the results 640 wide
+    let list_w = match (full, searching) {
+        (false, _) => width - 40.0,
+        (true, true) => 640.0f32.min(width - 2.0 * margin),
+        (true, false) => tile.columns as f32 * tile.w + 8.0,
+    };
+    let list = Rect::new((width - list_w) / 2.0, top, list_w, bottom - top);
+    let user = s
+        .start_show_user
+        .then(|| Rect::new(margin, bar_y, 240.0, size));
+    let power = if s.start_show_power {
+        let r = Rect::new(width - margin - size, bar_y, size, size);
+        vec![(Spot::PowerMenu, r)]
+    } else {
+        vec![]
+    };
+    Frame {
+        look,
+        width,
+        height,
+        side: None,
+        tile,
+        list,
+        switch: None,
+        field,
+        user,
+        places: vec![],
+        lines: vec![],
+        power,
+    }
+}
+
+fn columns_frame(s: &Settings, height: f32, searching: bool, tile: TileSize) -> Frame {
     let side_w = s.classic_side_width.clamp(160, 320) as f32;
     let (side_x, main_x) = if s.classic_side_left {
         (0.0, side_w)
@@ -400,8 +523,11 @@ fn frame(s: &Settings, height: f32, searching: bool) -> Frame {
         }
     }
     Frame {
+        look: Look::TwoColumns,
+        width: WIDTH,
         height,
-        side,
+        side: Some(side),
+        tile,
         list,
         switch,
         field,
@@ -484,6 +610,7 @@ pub struct Start {
     back: RefCell<Option<Layer>>,
     caret: RefCell<Option<Layer>>,
     height: Cell<f32>,
+    width: Cell<f32>,
     scroll: Cell<f32>,
     hot: Cell<Option<Spot>>,
     /// The chosen result for Enter.
@@ -590,6 +717,7 @@ impl Start {
             back: RefCell::default(),
             caret: RefCell::default(),
             height: Cell::new(580.0),
+            width: Cell::new(WIDTH),
             scroll: Cell::default(),
             hot: Cell::default(),
             selected: Cell::default(),
@@ -716,11 +844,24 @@ impl Start {
         self.letters.set(false);
         self.read_recent(settings);
         let (work, scale) = monitor_work_area(Some(at));
+        let (screen, _) = monitor_bounds(Some(at));
+        let full = Look::of(settings.start_layout) == Look::FullScreen;
         let room = (work.bottom - work.top) as f32 / scale - 110.0;
-        let height = (settings.start_height as f32).min(room).max(400.0);
+        let (width, height) = if full {
+            let size = |a: i32, b: i32| (b - a) as f32 / scale;
+            (
+                size(screen.left, screen.right),
+                size(screen.top, screen.bottom),
+            )
+        } else {
+            let height = (settings.start_height as f32).min(room).max(400.0);
+            (start_width(settings), height)
+        };
         self.height.set(height);
+        self.width.set(width);
+        self.apply_look();
         let (w, h) = (
-            (WIDTH * scale).round() as i32,
+            (width * scale).round() as i32,
             (height * scale).round() as i32,
         );
         let side = self.side.get();
@@ -743,10 +884,16 @@ impl Start {
                 y: at.y,
             },
         };
-        self.window.place(side.rect(at, w, h, work, 0));
+        // the whole monitor without rounded corners and a line, else a popup at the dock
+        self.window.set_frame(if full { 0 } else { 2 }, !full);
+        if full {
+            self.window.place(screen);
+        } else {
+            self.window.place(side.rect(at, w, h, work, 0));
+        }
         let ui = self.window.ui();
         self.window.clear()?;
-        let back = Layer::new(ui, WIDTH, height, scale)?;
+        let back = Layer::new(ui, width, height, scale)?;
         let caret = Layer::new(ui, 1.0, 18.0, scale)?;
         self.window.add(&back.visual()?)?;
         self.window.add(&caret.visual()?)?;
@@ -780,6 +927,15 @@ impl Start {
             (m.apps, m.folders, m.loaded) = (apps, folders, true);
             m.page = if all { Page::All } else { Page::Pinned };
         }
+        let full = Look::of(settings.start_layout) == Look::FullScreen;
+        let (width, height) = if full {
+            (1280.0, 800.0)
+        } else {
+            (start_width(settings), settings.start_height as f32)
+        };
+        self.width.set(width);
+        self.height.set(height);
+        self.apply_look();
         self.read_recent(settings);
         // the Recent folder may be empty here
         let mut m = self.model.borrow_mut();
@@ -803,7 +959,7 @@ impl Start {
         self.hot.set(Some(Spot::Row(1)));
         let gfx = self.window.ui().gfx();
         let (f, rows) = (self.frame(), self.rows());
-        gfx.off_screen(WIDTH, f.height, 1.5, back, |p| {
+        gfx.off_screen(f.width, f.height, 1.5, back, |p| {
             self.paint(p, &f, &rows, 42, c)
         })
     }
@@ -954,7 +1110,29 @@ impl Start {
 
     fn frame(&self) -> Frame {
         let searching = !self.field.borrow().text().trim().is_empty();
-        frame(&self.settings.borrow(), self.height.get(), searching)
+        frame(
+            &self.settings.borrow(),
+            self.width.get(),
+            self.height.get(),
+            searching,
+        )
+    }
+
+    /// The model learns the look of the settings and the size of the tiles at this width.
+    fn apply_look(&self) {
+        let s = self.settings.borrow();
+        let look = Look::of(s.start_layout);
+        let tile = tile_size(&s, look, self.width.get());
+        let mut m = self.model.borrow_mut();
+        (m.look, m.columns, m.tile, m.apps_grid) = (look, tile.columns, tile.h, s.start_apps_grid);
+    }
+
+    /// The item of a tile.
+    fn tile_item(&self, row: usize, tile: usize) -> Option<Item> {
+        match self.rows().get(row) {
+            Some(Row::Tiles(items, _)) => items.get(tile).cloned(),
+            _ => None,
+        }
     }
 
     fn rows(&self) -> Vec<Row> {
@@ -963,7 +1141,8 @@ impl Start {
 
     fn icon(&self, key: &str, px: u32) -> Option<Rc<Pixels>> {
         let mut icons = self.icons.borrow_mut();
-        let found = icons.entry(key.to_string()).or_insert_with(|| {
+        // by size too: the tiles have bigger icons than the rows
+        let found = icons.entry(format!("{px}|{key}")).or_insert_with(|| {
             let own = crate::own_picture::load(key, px);
             own.or_else(|| shell_icon(key, px).ok()).map(Rc::new)
         });
@@ -995,6 +1174,9 @@ impl Start {
     }
 
     fn paint(&self, p: &Painter, f: &Frame, rows: &[Row], px: u32, c: &Palette) {
+        // full screen is always dark, as in the original: the apps stand out best on it
+        let dark = Palette::new(false, c.accent);
+        let c = if f.look == Look::FullScreen { &dark } else { c };
         let s = self.settings.borrow();
         let hot = self.hot.get();
         let lit = |spot: Spot, r: Rect, fill: Option<Color>| {
@@ -1005,30 +1187,39 @@ impl Start {
                 p.fill(r, 4.0, c.hover);
             }
         };
+        // a dark veil over the glass of the full screen
+        if f.look == Look::FullScreen {
+            let all = Rect::new(0.0, 0.0, f.width, f.height);
+            p.fill(all, 0.0, Color(0x8C14_1418));
+        }
         // the side column
-        p.fill(f.side, 0.0, side_fill(c));
-        let edge = if s.classic_side_left {
-            f.side.x + f.side.w - 1.0
-        } else {
-            f.side.x
-        };
-        p.fill(Rect::new(edge, 0.0, 1.0, f.height), 0.0, c.divider);
+        if let Some(side) = f.side {
+            p.fill(side, 0.0, side_fill(c));
+            let edge = if s.classic_side_left {
+                side.x + side.w - 1.0
+            } else {
+                side.x
+            };
+            p.fill(Rect::new(edge, 0.0, 1.0, f.height), 0.0, c.divider);
+        }
         if let Some(r) = f.user {
             lit(Spot::User, r, None);
-            let circle = Rect::new(r.x + 8.0, r.y + 8.0, 40.0, 40.0);
+            // 40 in the side column, 32 and 36 at the bottom of the other looks
+            let d = if r.h >= 56.0 { 40.0 } else { r.h - 8.0 };
+            let circle = Rect::new(r.x + 8.0, r.y + (r.h - d) / 2.0, d, d);
             let mut user = self.user.borrow_mut();
             let (name, picture) = user.get_or_insert_with(|| {
                 let px = (40.0 * p.scale).round() as u32;
                 (user_name(), user_picture(px.max(96)).map(Rc::new))
             });
             match picture {
-                Some(picture) => p.picture_round(picture, circle, 20.0),
+                Some(picture) => p.picture_round(picture, circle, d / 2.0),
                 None => {
-                    p.fill(circle, 20.0, c.control);
-                    p.glyph('\u{E77B}', circle, 18.0, c.text);
+                    p.fill(circle, d / 2.0, c.control);
+                    p.glyph('\u{E77B}', circle, d * 0.45, c.text);
                 }
             }
-            let at = Rect::new(circle.x + 51.0, r.y, r.w - 67.0, r.h);
+            let at = Rect::new(circle.x + d + 11.0, r.y, r.w - d - 27.0, r.h);
             p.text(name, at, USER_STYLE, c.text);
         }
         for line in &f.lines {
@@ -1051,8 +1242,14 @@ impl Start {
                 c.text,
             );
         }
+        // the power button of the other looks: a plain button with the sign of power
+        let wide = f.side.is_none();
         for &(spot, r) in &f.power {
-            lit(spot, r, Some(c.control));
+            lit(spot, r, (!wide).then_some(c.control));
+            if wide {
+                p.glyph('\u{E7E8}', r, 18.0, c.text);
+                continue;
+            }
             match spot {
                 Spot::PowerMain => {
                     let id = main_power(&s).unwrap_or("Shut down");
@@ -1097,7 +1294,7 @@ impl Start {
                 let h = row_height(row);
                 if y + h >= f.list.y && y <= f.list.y + f.list.h {
                     let r = Rect::new(f.list.x, y, f.list.w, h);
-                    self.paint_row(p, row, r, Spot::Row(i), px, c);
+                    self.paint_row(p, row, r, (Spot::Row(i), f.tile), px, c);
                 }
                 y += h;
             }
@@ -1146,10 +1343,56 @@ impl Start {
             .paint(p, field_text(field), t("Search"), c);
     }
 
-    fn paint_row(&self, p: &Painter, row: &Row, r: Rect, spot: Spot, px: u32, c: &Palette) {
+    /// The icon of an item: its sign, a group, the icon of the app (`px` pixels) or a sign in its place.
+    fn paint_icon(&self, p: &Painter, item: &Item, icon: Rect, px: u32, c: &Palette) {
+        let key = self.model.borrow().icon_key(&item.key).to_string();
+        match item.what.sign() {
+            Some(sign) => p.glyph(sign, icon, icon.w * 0.64, c.text),
+            None if model::is_group(&key) => p.glyph('\u{E8B7}', icon, icon.w * 0.7, c.text),
+            None => {
+                let file = match &item.what {
+                    What::Tool(file) => file,
+                    _ => &key,
+                };
+                match self.icon(file, px) {
+                    Some(pixels) => p.picture(&pixels, icon),
+                    None => p.glyph(item.what.fallback(), icon, icon.w * 0.64, c.text),
+                }
+            }
+        }
+    }
+
+    fn paint_row(
+        &self,
+        p: &Painter,
+        row: &Row,
+        r: Rect,
+        (spot, tile): (Spot, TileSize),
+        px: u32,
+        c: &Palette,
+    ) {
         let hot = self.hot.get() == Some(spot);
         let Spot::Row(i) = spot else { return };
         match row {
+            Row::Tiles(items, _) => {
+                let style = if tile.icon > 50.0 {
+                    FULL_TILE_NAME
+                } else {
+                    TILE_NAME
+                };
+                for (j, item) in items.iter().enumerate() {
+                    let b = Rect::new(r.x + 4.0 + j as f32 * tile.w, r.y, tile.w, r.h).inset(2.0);
+                    if self.hot.get() == Some(Spot::Tile(i, j)) {
+                        p.fill(b, 4.0, c.hover);
+                    }
+                    let size = tile.icon;
+                    let icon = Rect::new(b.x + (b.w - size) / 2.0, b.y + 8.0, size, size);
+                    let px = (size * p.scale).round() as u32;
+                    self.paint_icon(p, item, icon, px, c);
+                    let name = Rect::new(b.x + 4.0, icon.y + size + 6.0, b.w - 8.0, 20.0);
+                    p.text(&item.name, name, style, c.text);
+                }
+            }
             Row::Letter(l) => {
                 let w = p.gfx.measure(l, LETTER_STYLE).ceil() + 16.0;
                 let b = Rect::new(r.x + 4.0, r.y + 10.0, w, r.h - 12.0);
@@ -1193,21 +1436,7 @@ impl Start {
                     p.fill(b, 4.0, c.hover);
                 }
                 let icon = Rect::new(b.x + 8.0, b.y + (b.h - ICON) / 2.0, ICON, ICON);
-                let key = self.model.borrow().icon_key(&item.key).to_string();
-                match item.what.sign() {
-                    Some(sign) => p.glyph(sign, icon, 18.0, c.text),
-                    None if model::is_group(&key) => p.glyph('\u{E8B7}', icon, 20.0, c.text),
-                    None => {
-                        let file = match &item.what {
-                            What::Tool(file) => file,
-                            _ => &key,
-                        };
-                        match self.icon(file, px) {
-                            Some(pixels) => p.picture(&pixels, icon),
-                            None => p.glyph(item.what.fallback(), icon, 18.0, c.text),
-                        }
-                    }
-                }
+                self.paint_icon(p, item, icon, px, c);
                 let chevron = if let What::Folder(open) = item.what {
                     let glyph = if open { '\u{E70E}' } else { '\u{E70D}' };
                     p.glyph(
@@ -1262,6 +1491,11 @@ impl Start {
                 let h = row_height(row);
                 let clickable = matches!(row, Row::Item(_) | Row::Letter(_));
                 if y >= top && y < top + h {
+                    if let Row::Tiles(items, _) = row {
+                        let j = ((x - f.list.x - 4.0) / f.tile.w).floor();
+                        let on = j >= 0.0 && (j as usize) < items.len();
+                        return on.then_some(Spot::Tile(i, j as usize));
+                    }
                     return clickable.then_some(Spot::Row(i));
                 }
                 top += h;
@@ -1302,9 +1536,12 @@ impl Start {
 
     fn launch(&self, i: usize, admin: bool) {
         let rows = self.rows();
-        let Some(item) = rows.get(i).and_then(Row::item) else {
-            return;
-        };
+        if let Some(item) = rows.get(i).and_then(Row::item) {
+            self.launch_item(item, admin);
+        }
+    }
+
+    fn launch_item(&self, item: &Item, admin: bool) {
         match item.what {
             What::Folder(open) => {
                 let mut m = self.model.borrow_mut();
@@ -1340,6 +1577,11 @@ impl Start {
     fn click(&self, spot: Spot, x: f32) {
         let s = self.settings.borrow().clone();
         match spot {
+            Spot::Tile(i, j) => {
+                if let Some(item) = self.tile_item(i, j) {
+                    self.launch_item(&item, admin_keys());
+                }
+            }
             Spot::Row(i) => {
                 // a letter opens the letter index
                 if let Some(Row::Letter(_)) = self.rows().get(i) {
@@ -1570,14 +1812,16 @@ impl Start {
     }
 
     fn entry_menu(&self, i: usize) {
-        let rows = self.rows();
-        let Some(item) = rows
-            .get(i)
-            .and_then(Row::item)
-            .filter(|i| i.what == What::App)
-        else {
+        let item = self.rows().get(i).and_then(Row::item).cloned();
+        if let Some(item) = item {
+            self.item_menu(&item);
+        }
+    }
+
+    fn item_menu(&self, item: &Item) {
+        if item.what != What::App {
             return;
-        };
+        }
         let key = item.key.clone();
         let me = self.me.borrow().clone();
         let run = move |admin: bool| {
@@ -1805,14 +2049,20 @@ impl Handler for Start {
             Event::Leave => self.hot.set(None),
             Event::Wheel(_) if self.letters.get() => return,
             Event::Wheel(w) => self.scroll_by(-w * 100.0),
-            Event::Up(Button::Left, x, y) => {
-                if let Some(spot) = self.under(x, y) {
-                    self.click(spot, x);
-                }
-            }
+            Event::Up(Button::Left, x, y) => match self.under(x, y) {
+                Some(spot) => self.click(spot, x),
+                // full screen: a click on empty space closes it
+                None if self.frame().look == Look::FullScreen => return self.close(),
+                None => {}
+            },
             Event::Up(Button::Right, x, y) => {
                 match self.under(x, y) {
                     Some(Spot::Row(i)) => self.entry_menu(i),
+                    Some(Spot::Tile(i, j)) => {
+                        if let Some(item) = self.tile_item(i, j) {
+                            self.item_menu(&item);
+                        }
+                    }
                     None => self.settings_menu(),
                     _ => {}
                 }
@@ -1853,7 +2103,7 @@ mod tests {
     #[test]
     fn the_frame_fits() {
         let s = Settings::default();
-        let f = frame(&s, 580.0, false);
+        let f = frame(&s, WIDTH, 580.0, false);
         assert!(f.list.y + f.list.h < f.switch.unwrap().y);
         assert!(f.switch.unwrap().y + f.switch.unwrap().h < f.field.y);
         assert!(f.field.y + f.field.h <= 580.0 - 12.0);
@@ -1868,6 +2118,23 @@ mod tests {
         assert_eq!(main_power(&s), Some("Shut down"));
         assert_eq!(shown_places(&s).concat().len(), 8);
         // while searching the list is longer
-        assert!(frame(&s, 580.0, true).list.h > f.list.h);
+        assert!(frame(&s, WIDTH, 580.0, true).list.h > f.list.h);
+        // the other looks: the search at the top, the list under it, the user and power at the bottom
+        for (layout, width) in [(0, 570.0), (2, 1600.0)] {
+            let s = Settings {
+                start_layout: layout,
+                start_show_user: true,
+                ..Settings::default()
+            };
+            let f = frame(&s, width, 900.0, false);
+            let (user, power) = (f.user.unwrap(), f.power[0].1);
+            assert!(f.side.is_none() && f.switch.is_none());
+            assert!(f.field.y + f.field.h < f.list.y);
+            assert!(f.list.y + f.list.h < user.y && user.y == power.y);
+            assert!(power.x + power.w <= width && f.list.x >= 0.0);
+            assert!(f.list.x + f.list.w <= width);
+            let tile = f.tile;
+            assert!(tile.columns as f32 * tile.w <= f.list.w + 0.5, "{tile:?}");
+        }
     }
 }

@@ -33,6 +33,8 @@ fn row_height(r: &Row) -> f32 {
         Row::Item(_) => ROW,
         Row::Heading(_) | Row::Letter(_) => GROUP,
         Row::Note(_) | Row::Small(_) => NOTE,
+        // only on the home page of Start
+        Row::Tiles(..) => 0.0,
     }
 }
 
@@ -275,6 +277,7 @@ impl Spotlight {
                         NAME,
                         c.text2,
                     ),
+                    Row::Tiles(..) => {}
                     Row::Item(item) => {
                         if chosen_row == Some(i) {
                             p.fill(r, 4.0, chosen(c));

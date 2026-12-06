@@ -515,6 +515,21 @@ mod tests {
                 let picture = start.picture(settings, all, query, &colors, back)?;
                 picture.save_png(&folder.join(format!("start-{page}-{name}.png")))?;
             }
+            // the other looks of Start
+            for (look, layout, grid) in [
+                ("modern", 0, false),
+                ("modern-grid", 0, true),
+                ("full", 2, false),
+            ] {
+                let settings = &config::Settings {
+                    start_show_recent: true,
+                    start_layout: layout,
+                    start_apps_grid: grid,
+                    ..settings.clone()
+                };
+                let picture = start.picture(settings, false, "", &colors, back)?;
+                picture.save_png(&folder.join(format!("start-{look}-{name}.png")))?;
+            }
             let picture = spotlight.picture("no", &colors, back)?;
             picture.save_png(&folder.join(format!("spotlight-{name}.png")))?;
             let watch = std::rc::Rc::new(system::Watch::new(|| {}));
