@@ -14,6 +14,9 @@ use ui::*;
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::core::Result;
 
+/// A dragged icon: its entry, its pin (none: a running app), where it was pressed (along the dock), moved yet.
+type PinDrag = (usize, Option<usize>, f32, bool);
+
 pub struct SecondDock {
     window: Rc<Window>,
     bar: AppBar,
@@ -36,9 +39,8 @@ pub struct SecondDock {
     /// The icons read again at the size of this monitor, when its scale is bigger than that of the main one.
     icons: RefCell<super::IconsAt>,
     icons_px: Cell<u32>,
-    /// A pin pressed and maybe dragged: its entry, its place among the pins, where it was pressed (along the dock)
-    /// and whether it moves (as on the main dock).
-    drag: Cell<Option<(usize, usize, f32, bool)>>,
+    /// An icon pressed and maybe dragged (as on the main dock).
+    drag: Cell<Option<PinDrag>>,
 }
 
 /// After a while over an app with windows: its previews (as on the main dock).
@@ -345,9 +347,11 @@ impl SecondDock {
                         Some(icons) => look.app_with(p, i, r.w, r.h, &c, icons[i].as_ref()),
                         None => look.app(p, i, r.w, r.h, &c),
                     });
-                    if let Some((_, line)) =
-                        crate::apps::drop_place(&look.entries, &lying, pin, along)
-                    {
+                    let target = match pin {
+                        Some(pin) => crate::apps::drop_place(&look.entries, &lying, pin, along),
+                        None => crate::apps::running_place(&look.entries, &lying, along),
+                    };
+                    if let Some((_, line)) = target {
                         let mark = if places.vertical {
                             Rect::new(l.y, line - 1.0, look.sizes.slot, 2.0)
                         } else {
@@ -682,35 +686,69 @@ impl SecondDock {
                 self.tip(None);
                 let part = self.under(x, y);
                 self.pressed.set(part);
-                // a pin can be dragged to another place, as on the main dock
+                // a pin, or a running app that is not pinned, can be dragged to another place, as on the main dock
                 if let (Button::Left, Some(Part::App(i)), Some(d)) = (b, part, self.dock())
-                    && let Some(pin) = d.look().entries.get(i).and_then(|e| e.pin)
+                    && let Some(pin) = d.look().entries.get(i).and_then(|e| {
+                        let running = e.kind == crate::apps::Kind::App
+                            && !e.windows.is_empty()
+                            && e.program.is_some();
+                        (e.pin.is_some() || running).then_some(e.pin)
+                    })
                 {
                     self.drag.set(Some((i, pin, self.along(x, y), false)));
                     self.window.capture();
                 }
             }
             Event::Up(_, x, y) if self.drag.get().is_some_and(|d| d.3) => {
-                let Some((_, pin, _, _)) = self.drag.take() else {
+                let Some((entry, pin, _, _)) = self.drag.take() else {
                     return Ok(());
                 };
                 self.window.release_capture();
                 self.pressed.set(None);
                 let along = self.along(x, y);
+                let on_bin = self.under(x, y) == Some(Part::Extra(Extra::Bin));
                 if let Some(d) = self.dock() {
                     let look = d.look();
                     let place = self.places.borrow().as_ref().and_then(|p| {
-                        crate::apps::drop_place(&look.entries, &p.lying(&p.apps), pin, along)
+                        let lying = p.lying(&p.apps);
+                        match pin {
+                            Some(pin) => crate::apps::drop_place(&look.entries, &lying, pin, along),
+                            None => crate::apps::running_place(&look.entries, &lying, along),
+                        }
                     });
-                    drop(look);
-                    if let Some((to, _)) = place
-                        && to != pin
-                    {
-                        d.change_pins(|pins| {
+                    match (pin, place) {
+                        // onto the Recycle Bin: unpinned
+                        (Some(pin), _) if on_bin => {
+                            let known = d.pins.borrow().get(pin).cloned();
+                            d.change_pins(|pins| {
+                                if pins.get(pin) == known.as_ref() {
+                                    pins.remove(pin);
+                                }
+                            })?;
+                        }
+                        (Some(pin), Some((to, _))) if to != pin => d.change_pins(|pins| {
                             let moved = pins.remove(pin);
                             pins.insert(to.min(pins.len()), moved);
-                        })?;
+                        })?,
+                        // among the running apps that are not pinned, for this run
+                        (None, Some((to, _))) => {
+                            let shown: Vec<String> = look
+                                .entries
+                                .iter()
+                                .filter(|e| e.pin.is_none() && e.kind == crate::apps::Kind::App)
+                                .filter_map(|e| e.program.clone())
+                                .collect();
+                            if let Some(program) =
+                                look.entries.get(entry).and_then(|e| e.program.clone())
+                            {
+                                *d.running_order.borrow_mut() =
+                                    crate::apps::moved_running(&shown, &program, to);
+                                d.update_apps()?;
+                            }
+                        }
+                        _ => {}
                     }
+                    drop(look);
                     // all docks drawn again with the new order (or the pin back in its place)
                     d.build()?;
                 }
