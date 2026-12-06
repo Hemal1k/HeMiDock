@@ -78,6 +78,8 @@ pub enum Row {
     OwnZones,
     /// The workspace of `Facts::spaces` at this place: Load, Save, Remove.
     Space(usize),
+    /// "Choose…": the calendars of Outlook shown in the calendar.
+    Calendars,
 }
 
 /// The pages of HeMiDock on GitHub (the licenses of the original are of its .NET parts: not here).
@@ -873,7 +875,7 @@ fn clock(r: &mut Rows) {
             let address = s.calendar_ics.trim().to_lowercase();
             s.calendar_source == 2 && address.starts_with("http://")
         });
-    r.later("Calendars")
+    r.add("Calendars", None, Row::Calendars)
         .when(|s, f| f.outlook && s.calendar_source == 1);
     let days = ["Automatic", "Monday", "Sunday"];
     r.choice("First day of the week", "CalendarFirstDay", &days);

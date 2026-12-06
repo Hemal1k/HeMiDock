@@ -121,6 +121,8 @@ struct View {
 type Change = Box<dyn Fn(&dyn Fn(&mut Settings))>;
 /// The places found for a text of the city: the text, the names.
 type Cities = std::sync::Arc<std::sync::Mutex<Option<(String, Vec<String>)>>>;
+/// The calendars of Outlook for the row that asked (None: Outlook did not answer).
+type Calendars = std::sync::Arc<std::sync::Mutex<Option<(usize, Option<Vec<String>>)>>>;
 type TraySource = Box<dyn Fn() -> Vec<String>>;
 /// The file names of the apps with an open window.
 type AppsSource = Box<dyn Fn() -> Vec<String>>;
@@ -163,6 +165,7 @@ pub struct SettingsWindow {
     note: RefCell<Option<(usize, String)>>,
     /// The places found for the city typed (the text asked for, the names), from the thread of the search.
     cities: Cities,
+    calendars: Calendars,
 }
 
 /// The timer of the search for cities: a short pause in typing first.
@@ -200,6 +203,7 @@ impl SettingsWindow {
             preview: RefCell::default(),
             note: RefCell::default(),
             cities: std::sync::Arc::default(),
+            calendars: std::sync::Arc::default(),
         });
         *me.me.borrow_mut() = Rc::downgrade(&me);
         let weak: Weak<dyn Handler> = Rc::downgrade(&me) as Weak<SettingsWindow>;
@@ -1047,6 +1051,11 @@ impl SettingsWindow {
                 let middle = Style::new(Font::Text, 14.0, Align::Middle);
                 p.text(t("Add…"), r, middle, c.text);
             }
+            Row::Calendars => {
+                button(r, lit);
+                let middle = Style::new(Font::Text, 14.0, Align::Middle);
+                p.text(t("Choose…"), r, middle, c.text);
+            }
             Row::NewSpace => {
                 button(r, lit);
                 let middle = Style::new(Font::Text, 14.0, Align::Middle);
@@ -1256,7 +1265,7 @@ impl SettingsWindow {
                         return Some(Spot::Swatch(i, k));
                     }
                 }
-                Row::Tray(_) | Row::AddRule | Row::NewSpace => {
+                Row::Tray(_) | Row::AddRule | Row::NewSpace | Row::Calendars => {
                     if placed.control.inset(-4.0).contains(x, y) {
                         return Some(Spot::Row(i));
                     }
@@ -1620,6 +1629,17 @@ impl SettingsWindow {
                 }
             }
             Row::NewSpace => self.space(SpaceAction::New),
+            Row::Calendars => {
+                // Outlook may take a moment (it may have to start): on a thread of its own
+                let (into, waker) = (self.calendars.clone(), self.window.waker());
+                std::thread::spawn(move || {
+                    let names = system::outlook::calendar_names().ok();
+                    *into
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((i, names));
+                    waker.wake();
+                });
+            }
             Row::AddRule => {
                 let apps = self
                     .apps_source
@@ -1814,6 +1834,67 @@ impl SettingsWindow {
         self.menu_under(i, |r| r, items)
     }
 
+    /// The calendars of Outlook came: a menu with each of them shown or hidden.
+    fn offer_calendars(&self) -> Result<()> {
+        let came = self
+            .calendars
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        let Some((i, names)) = came else {
+            return Ok(());
+        };
+        let Some(names) = names else {
+            let items = vec![MenuItem::new(
+                ' ',
+                t("Outlook did not answer.").to_string(),
+                || {},
+            )];
+            return self.menu_under(i, |r| r, items);
+        };
+        let hidden: Vec<String> = self
+            .settings
+            .borrow()
+            .outlook_calendars_hidden
+            .split('|')
+            .filter(|n| !n.is_empty())
+            .map(String::from)
+            .collect();
+        let me = self.me.borrow().clone();
+        let items = names
+            .into_iter()
+            .map(|name| {
+                let off = hidden.iter().any(|h| h.eq_ignore_ascii_case(&name));
+                let me = me.clone();
+                let glyph = if off { ' ' } else { '\u{E73E}' };
+                MenuItem::new(glyph, name.clone(), move || {
+                    if let Some(w) = me.upgrade() {
+                        w.toggle_calendar(&name, !off);
+                    }
+                })
+            })
+            .collect();
+        self.menu_under(i, |r| r, items)
+    }
+
+    /// Shows or hides a calendar of Outlook (the months read so far are read again).
+    fn toggle_calendar(&self, name: &str, hide: bool) {
+        let list = self.settings.borrow().outlook_calendars_hidden.clone();
+        let mut list: Vec<String> = list
+            .split('|')
+            .filter(|n| !n.is_empty() && !n.eq_ignore_ascii_case(name))
+            .map(String::from)
+            .collect();
+        if hide {
+            list.push(name.to_string());
+        }
+        let value = serde_json::Value::String(list.join("|"));
+        self.change(|s| {
+            s.set("OutlookCalendarsHidden", &value);
+        });
+        let _ = self.redraw();
+    }
+
     /// A place of the menu: it is the city.
     fn choose_city(&self, name: &str) {
         if self.city_row().is_some() {
@@ -1968,7 +2049,10 @@ impl SettingsWindow {
                 self.window.stop_timer(CITY_TIMER);
                 self.find_cities();
             }
-            Event::Wake => self.offer_cities()?,
+            Event::Wake => {
+                self.offer_cities()?;
+                self.offer_calendars()?;
+            }
             _ => {}
         }
         Ok(())
@@ -2246,6 +2330,7 @@ fn control_place(gfx: &ui::Gfx, row: &Row, card: Rect, s: &Settings) -> Rect {
         }
         Row::Item(..) => middle(100.0 + 2.0 * BOX + 8.0, BOX),
         Row::AddRule => middle((gfx.measure(t("Add…"), BODY) + 32.0).max(100.0), BOX),
+        Row::Calendars => middle((gfx.measure(t("Choose…"), BODY) + 32.0).max(100.0), BOX),
         Row::NewSpace => middle((gfx.measure(t("Save"), BODY) + 32.0).max(100.0), BOX),
         Row::Space(_) | Row::OwnZones => {
             let parts = space_parts(gfx, Rect::default(), buttons_of(row));
