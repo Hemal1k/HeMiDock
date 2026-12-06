@@ -1,8 +1,9 @@
 //! The docks of the other monitors (`DockAllMonitors`, as `ArrangeDocks` of the original): the same apps as the dock of
 //! the main monitor, Start and the buttons, and the clock when there is no top bar; the notification area and the
-//! status icons stay on the main dock. Everything they do goes through the main dock (its apps, Start, menus and
-//! calendar), only placed at this monitor.
+//! status icons only with `StatusMonitor` 1 (else they stay on the main dock). Everything they do goes through the main
+//! dock (its apps, Start, menus, control center and calendar), only placed at this monitor.
 
+use super::tray_drag::{self, Target, TrayDrag};
 use super::{Dock, Part, place_of};
 use crate::layout::{Extra, Places};
 use shell::{AppBar, Edge};
@@ -41,6 +42,8 @@ pub struct SecondDock {
     icons_px: Cell<u32>,
     /// An icon pressed and maybe dragged (as on the main dock).
     drag: Cell<Option<PinDrag>>,
+    /// An icon of the notification area pressed and maybe dragged (with `StatusMonitor` 1).
+    tray_drag: Cell<Option<TrayDrag>>,
 }
 
 /// After a while over an app with windows: its previews (as on the main dock).
@@ -69,6 +72,7 @@ impl SecondDock {
             icons: RefCell::default(),
             icons_px: Cell::default(),
             drag: Cell::default(),
+            tray_drag: Cell::default(),
         });
         let weak: Weak<dyn Handler> = Rc::downgrade(&me) as Weak<SecondDock>;
         me.window.set_handler(weak);
@@ -205,7 +209,8 @@ impl SecondDock {
             look.places(
                 ui.gfx(),
                 items.pinned.len(),
-                d.arrow_shown(!items.hidden.is_empty()),
+                d.arrow_shown(!items.hidden.is_empty())
+                    || self.tray_drag.get().is_some_and(|t| t.moving),
                 &d.signs.borrow(),
                 d.texts_width(),
                 d.desks_shown(),
@@ -384,8 +389,57 @@ impl SecondDock {
         if !places.tray.is_empty() || places.arrow.is_some() {
             let items = d.items();
             let size = look.sizes.tray_icon;
+            let dragged = self.tray_drag.get().filter(|t| t.moving);
             for (i, (r, item)) in places.tray.iter().zip(&items.pinned).enumerate() {
+                if dragged.is_some_and(|t| t.icon == i) {
+                    continue;
+                }
                 item.paint(p, *r, size, hot == Some(Part::Tray(i)), c);
+            }
+            // the dragged icon at the mouse, a line where it goes
+            if let (Some(t), Some((mx, my))) = (dragged, self.mouse.get())
+                && let (Some(item), Some(cell)) =
+                    (items.pinned.get(t.icon), places.tray.get(t.icon))
+            {
+                let along = if places.vertical { my } else { mx };
+                let side = size + 10.0;
+                let ghost = if places.vertical {
+                    Rect::new(
+                        cell.x + (cell.w - side) / 2.0,
+                        along - side / 2.0,
+                        side,
+                        side,
+                    )
+                } else {
+                    Rect::new(
+                        along - side / 2.0,
+                        cell.y + (cell.h - side) / 2.0,
+                        side,
+                        side,
+                    )
+                };
+                p.at(ghost.x, ghost.y, |p| {
+                    item.paint(p, Rect::new(0.0, 0.0, side, side), size, false, c);
+                });
+                let icons = places.lying(&places.tray);
+                let line = match tray_drag::target(places, &items, along, &item.icon) {
+                    Some(Target::Before(Some(b))) => items
+                        .pinned
+                        .iter()
+                        .zip(&icons)
+                        .find(|(i, _)| i.icon.identifier() == b.identifier())
+                        .map(|(_, r)| (r.x - 1.0, r.y, r.h)),
+                    Some(Target::Before(None)) => icons.last().map(|r| (r.x + r.w, r.y, r.h)),
+                    _ => None,
+                };
+                if let Some((x, y, h)) = line {
+                    let mark = if places.vertical {
+                        Rect::new(y, x, h, 2.0)
+                    } else {
+                        Rect::new(x, y, 2.0, h)
+                    };
+                    p.fill(mark, 1.0, c.accent);
+                }
             }
             if let Some(r) = places.arrow {
                 let arrow = match look.settings.dock_position {
@@ -558,9 +612,15 @@ impl SecondDock {
             // the notification area and the status icons of every dock (`StatusMonitor` 1): what the main dock does,
             // opened at this one
             (_, Part::Tray(i)) => {
-                if let (Some(t), Some(icon)) =
-                    (d.tray(), d.items().pinned.get(i).map(|p| p.icon.clone()))
+                let icon = d.items().pinned.get(i).map(|p| p.icon.clone());
+                // Ctrl + click: under the arrow, as on the main dock
+                if button == Button::Left
+                    && tray_drag::ctrl()
+                    && let Some(icon) = &icon
                 {
+                    return d.keep_tray_icon(icon, None, false);
+                }
+                if let (Some(t), Some(icon)) = (d.tray(), icon) {
                     let place = self.window.to_screen(r);
                     self.window.activate();
                     t.clicks.down(&icon, button);
@@ -639,7 +699,22 @@ impl SecondDock {
                     }
                 }
             }
-            Event::Leave if self.drag.get().is_some() => {}
+            Event::Move(x, y) if self.tray_drag.get().is_some() => {
+                self.mouse.set(Some((x, y)));
+                if let Some(mut t) = self.tray_drag.get() {
+                    if !t.moving && (self.along(x, y) - t.from).abs() >= super::DRAG_START {
+                        t.moving = true;
+                        self.tray_drag.set(Some(t));
+                        self.tip(None);
+                        // the arrow comes, the places move
+                        self.build()?;
+                    }
+                    if t.moving {
+                        self.redraw()?;
+                    }
+                }
+            }
+            Event::Leave if self.drag.get().is_some() || self.tray_drag.get().is_some() => {}
             Event::Move(x, y) => {
                 let hot = self.under(x, y);
                 self.mouse.set(Some((x, y)));
@@ -698,6 +773,16 @@ impl SecondDock {
                     self.drag.set(Some((i, pin, self.along(x, y), false)));
                     self.window.capture();
                 }
+                if let (Button::Left, Some(Part::Tray(i))) = (b, part)
+                    && !tray_drag::ctrl()
+                {
+                    self.tray_drag.set(Some(TrayDrag {
+                        icon: i,
+                        from: self.along(x, y),
+                        moving: false,
+                    }));
+                    self.window.capture();
+                }
             }
             Event::Up(_, x, y) if self.drag.get().is_some_and(|d| d.3) => {
                 let Some((entry, pin, _, _)) = self.drag.take() else {
@@ -754,8 +839,33 @@ impl SecondDock {
                 }
                 self.build()?;
             }
+            Event::Up(_, x, y) if self.tray_drag.get().is_some_and(|t| t.moving) => {
+                let Some(t) = self.tray_drag.take() else {
+                    return Ok(());
+                };
+                self.window.release_capture();
+                self.pressed.set(None);
+                let along = self.along(x, y);
+                let over_arrow = self.under(x, y) == Some(Part::Arrow);
+                if let Some(d) = self.dock() {
+                    let items = d.items();
+                    if let Some(icon) = items.pinned.get(t.icon).map(|i| i.icon.clone()) {
+                        let target = if over_arrow {
+                            Some(Target::Arrow)
+                        } else {
+                            self.places
+                                .borrow()
+                                .as_ref()
+                                .and_then(|p| tray_drag::target(p, &items, along, &icon))
+                        };
+                        d.tray_dropped(&icon, target)?;
+                    }
+                }
+                // the arrow goes again when nothing is hidden
+                self.build()?;
+            }
             Event::Up(button, x, y) => {
-                if self.drag.take().is_some() {
+                if self.drag.take().is_some() | self.tray_drag.take().is_some() {
                     self.window.release_capture();
                 }
                 let part = self.under(x, y);

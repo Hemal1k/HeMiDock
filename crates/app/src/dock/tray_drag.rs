@@ -20,7 +20,7 @@ pub(super) struct TrayDrag {
 
 /// Where a dragged icon goes.
 #[derive(Clone, Debug, PartialEq)]
-enum Target {
+pub(super) enum Target {
     /// Under the arrow: hidden.
     Arrow,
     /// Among the icons of the area: before this one, or at the end.
@@ -61,26 +61,45 @@ impl Dock {
             return Some(Target::Arrow);
         }
         let l = self.layers()?;
-        let p = &l.places;
-        let items = self.items();
-        let icons = p.lying(&p.tray);
-        // the area with some room around it
-        let arrow = p.arrow.map(|a| p.lying(&[a])[0]);
-        let first = icons.first().copied().or(arrow)?;
-        let last = icons.last().copied().unwrap_or(first);
-        if along < first.x - 30.0 || along > last.x + last.w + 30.0 {
-            return None;
-        }
-        let before = items
-            .pinned
-            .iter()
-            .zip(&icons)
-            .filter(|(i, _)| i.icon.identifier() != dragged.identifier())
-            .find(|(_, r)| r.x + r.w / 2.0 > along)
-            .map(|(i, _)| i.icon.clone());
-        Some(Target::Before(before))
+        target(&l.places, &self.items(), along, dragged)
     }
 
+    /// A dragged icon let go (on this dock or another one): under the arrow, or kept at its new place.
+    pub(super) fn tray_dropped(&self, icon: &TrayIcon, target: Option<Target>) -> Result<()> {
+        match target {
+            Some(Target::Arrow) => self.keep_tray_icon(icon, None, false),
+            Some(Target::Before(before)) => self.keep_tray_icon(icon, before.as_ref(), true),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Where an icon dragged along a dock with these places goes, at `along` (not over the arrow).
+pub(super) fn target(
+    p: &crate::layout::Places,
+    items: &crate::tray::Items,
+    along: f32,
+    dragged: &TrayIcon,
+) -> Option<Target> {
+    let icons = p.lying(&p.tray);
+    // the area with some room around it
+    let arrow = p.arrow.map(|a| p.lying(&[a])[0]);
+    let first = icons.first().copied().or(arrow)?;
+    let last = icons.last().copied().unwrap_or(first);
+    if along < first.x - 30.0 || along > last.x + last.w + 30.0 {
+        return None;
+    }
+    let before = items
+        .pinned
+        .iter()
+        .zip(&icons)
+        .filter(|(i, _)| i.icon.identifier() != dragged.identifier())
+        .find(|(_, r)| r.x + r.w / 2.0 > along)
+        .map(|(i, _)| i.icon.clone());
+    Some(Target::Before(before))
+}
+
+impl Dock {
     /// The pressed icon follows the mouse: the arrow shows up, a line marks the place.
     pub(super) fn tray_drag_to(&self, along: f32, over_arrow: bool) -> Result<bool> {
         let Some(mut d) = self.tray_drag.get() else {
@@ -170,13 +189,8 @@ impl Dock {
         }
         self.pressed.set(None);
         if let Some((icon, _)) = self.tray_icon(d.icon) {
-            match self.tray_target(along, over_arrow, &icon) {
-                Some(Target::Arrow) => self.keep_tray_icon(&icon, None, false)?,
-                Some(Target::Before(before)) => {
-                    self.keep_tray_icon(&icon, before.as_ref(), true)?;
-                }
-                None => {}
-            }
+            let target = self.tray_target(along, over_arrow, &icon);
+            self.tray_dropped(&icon, target)?;
         }
         // the arrow goes again when nothing is hidden
         self.build()?;
