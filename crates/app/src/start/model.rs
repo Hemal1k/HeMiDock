@@ -555,7 +555,18 @@ impl Model {
             .apps
             .iter()
             .filter_map(|a| {
-                let score = search::score(&search::simple(&a.name), &query);
+                // the English name of the shortcut and the name of the program find the app as well
+                let exe = a.exe.as_deref();
+                let other = search::other_names(&a.name, &a.key, exe)
+                    .iter()
+                    .map(|n| search::score(&search::simple(n), &query).saturating_sub(50))
+                    .max()
+                    .unwrap_or(0);
+                let mut score = search::score(&search::simple(&a.name), &query).max(other);
+                // tools for developers, uninstallers, help and web links go to the end
+                if score > 0 && search::minor(&a.name, &a.key, exe) {
+                    score = score.saturating_sub(700).max(1);
+                }
                 let bonus = self
                     .usage
                     .get(&a.key)

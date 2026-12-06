@@ -73,6 +73,90 @@ pub fn score(name: &str, query: &str) -> u32 {
     0
 }
 
+/// Words of apps hardly anyone looks for: SDK and developer tools, uninstallers, help, readme and web links.
+const MINOR_WORDS: &[&str] = &[
+    "Application Verifier",
+    "Windows Kits",
+    "Windows SDK",
+    "WinDbg",
+    "Debuggable Package",
+    "Developer Command Prompt",
+    "Developer PowerShell",
+    "Native Tools Command Prompt",
+    "Cross Tools Command Prompt",
+    "Debugging Tools",
+    "Windows Performance",
+    "Windows App Cert",
+    "App Certification Kit",
+    "Uninstall",
+    "Odinstal",
+    "Readme",
+    "Read me",
+    "Release Notes",
+    "Documentation",
+    "Dokumentace",
+    "Help",
+    "Nápověda",
+    "Manual",
+    "Website",
+    "Web site",
+    "License",
+    "Licence",
+    "Changelog",
+    "What's New",
+    "Support",
+    "Podpora",
+    "Tools for Unity",
+    "Recovery Media",
+    "Character Map Help",
+];
+
+/// An app found, but after the real ones: a developer tool, an uninstaller, help, a readme or a web link.
+pub fn minor(name: &str, key: &str, exe: Option<&str>) -> bool {
+    let lower = |s: &str| s.to_lowercase();
+    let (name, key, exe) = (lower(name), lower(key), exe.map(lower));
+    let has = |w: &&str| {
+        let w = lower(w);
+        name.contains(&w) || key.contains(&w) || exe.as_ref().is_some_and(|e| e.contains(&w))
+    };
+    MINOR_WORDS.iter().any(has)
+        || [".url", ".chm", ".txt", ".pdf", ".htm", ".html"]
+            .iter()
+            .any(|e| key.ends_with(e))
+}
+
+/// Other names of an app than the one shown: the name of its shortcut file (English in a translated Windows: "Disk
+/// Cleanup"), the name of its program ("cleanmgr") and the short name of a Store app ("Photos").
+pub fn other_names(name: &str, key: &str, exe: Option<&str>) -> Vec<String> {
+    let stem = |p: &str| {
+        let file = p.rsplit(['\\', '/']).next().unwrap_or(p);
+        file.rsplit_once('.').map_or(file, |(s, _)| s).to_string()
+    };
+    let mut names = vec![];
+    const APPS: &str = "shell:appsfolder\\";
+    if key.to_lowercase().starts_with(APPS) {
+        let rel = &key[APPS.len()..];
+        if rel.contains('\\') {
+            names.push(stem(rel));
+        } else if let Some((id, _)) = rel.split_once('!') {
+            // Microsoft.Windows.Photos_8wekyb3d8bbwe!App
+            let family = id.split('_').next().unwrap_or(id);
+            names.push(family.rsplit('.').next().unwrap_or(family).to_string());
+        }
+    }
+    if let Some(exe) = exe {
+        names.push(stem(exe));
+    }
+    let mut seen: Vec<String> = vec![];
+    names.retain(|n| {
+        let l = n.to_lowercase();
+        let keep = n.chars().count() > 1 && l != name.to_lowercase() && !seen.contains(&l);
+        seen.push(l);
+        keep
+    });
+    names
+}
+
 /// One wrong, missing, extra or swapped letter in the beginning of the word, two in longer ones.
 fn typo(word: &str, query: &str) -> bool {
     let q: Vec<char> = query.chars().collect();
@@ -103,6 +187,34 @@ fn typo(word: &str, query: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn minor_apps_and_other_names() {
+        assert!(minor("Uninstall Foo", r"C:\x.lnk", None));
+        assert!(minor("Foo site", r"C:\Foo.url", None));
+        assert!(!minor(
+            "Visual Studio Code",
+            r"C:\code.lnk",
+            Some(r"C:\Code.exe")
+        ));
+        assert_eq!(
+            other_names(
+                "Vyčištění disku",
+                r"shell:AppsFolder\Windows Tools\Disk Cleanup.lnk",
+                Some(r"C:\Windows\cleanmgr.exe")
+            ),
+            ["Disk Cleanup", "cleanmgr"]
+        );
+        assert_eq!(
+            other_names(
+                "Fotky",
+                r"shell:AppsFolder\Microsoft.Windows.Photos_8wekyb3d8bbwe!App",
+                None
+            ),
+            ["Photos"]
+        );
+        assert!(other_names("Code", "x", Some(r"C:\code.exe")).is_empty());
+    }
 
     #[test]
     fn letters_without_accents() {
