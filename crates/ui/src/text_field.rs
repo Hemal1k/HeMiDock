@@ -240,22 +240,52 @@ pub fn clipboard_number() -> u32 {
 }
 
 /// The text of the clipboard for a history: None without one and when the app that copied it keeps it out of
-/// clipboard monitors or the history (passwords).
+/// clipboard monitors or the history (passwords). `CanIncludeInClipboardHistory` keeps it out only with the value 0
+/// (HeMiDock skips the text whenever the format is there, even when it allows the history: fixed here, asked
+/// 2026-12-06).
 pub fn clipboard_text(hwnd: HWND) -> Option<String> {
     // SAFETY: names of formats; asks only whether they are there.
-    let private = unsafe {
+    let (excluded, history) = unsafe {
         let excluded = RegisterClipboardFormatW(windows::core::w!(
             "ExcludeClipboardContentFromMonitorProcessing"
         ));
-        let no_history =
-            RegisterClipboardFormatW(windows::core::w!("CanIncludeInClipboardHistory"));
-        IsClipboardFormatAvailable(excluded).is_ok()
-            || IsClipboardFormatAvailable(no_history).is_ok()
+        let history = RegisterClipboardFormatW(windows::core::w!("CanIncludeInClipboardHistory"));
+        (excluded, history)
     };
-    if private {
+    // SAFETY: as above.
+    if unsafe { IsClipboardFormatAvailable(excluded) }.is_ok() {
+        return None;
+    }
+    // SAFETY: as above.
+    if unsafe { IsClipboardFormatAvailable(history) }.is_ok()
+        && history_value(hwnd, history) == Some(0)
+    {
         return None;
     }
     paste(hwnd).filter(|t| !t.trim().is_empty())
+}
+
+/// The DWORD of the format `CanIncludeInClipboardHistory`.
+fn history_value(hwnd: HWND, format: u32) -> Option<u32> {
+    // SAFETY: the number is read within the size of its memory while the clipboard is open.
+    unsafe {
+        OpenClipboard(Some(hwnd)).ok()?;
+        let value = GetClipboardData(format).ok().and_then(|h| {
+            let memory = HGLOBAL(h.0);
+            if GlobalSize(memory) < 4 {
+                return None;
+            }
+            let p = GlobalLock(memory).cast::<u32>();
+            if p.is_null() {
+                return None;
+            }
+            let v = p.read_unaligned();
+            let _ = GlobalUnlock(memory);
+            Some(v)
+        });
+        let _ = CloseClipboard();
+        value
+    }
 }
 
 fn paste(hwnd: HWND) -> Option<String> {
