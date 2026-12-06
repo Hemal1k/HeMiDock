@@ -495,6 +495,19 @@ impl SecondDock {
         if shown {
             self.window.timer(HIDE, 250);
         }
+        // the notification area and the status icons (`StatusMonitor` 1): the same tips as on the main dock
+        let place = hot.and_then(|h| self.places.borrow().as_ref().and_then(|p| place_of(p, h)));
+        let text = match (hot, place) {
+            (Some(Part::Tray(i)), Some(_)) => d.items().pinned.get(i).map(|p| p.icon.title.clone()),
+            (Some(Part::Status), Some(_)) => Some(crate::status::explain(&d.watch.last())),
+            (Some(Part::Lang), Some(_)) => d.language.borrow().as_ref().map(|l| l.name.clone()),
+            (Some(Part::Desk(i)), Some(_)) => Some(crate::status::desk_tip(&d.desks.borrow(), i)),
+            _ => None,
+        };
+        if let (Some(text), Some(r)) = (text, place) {
+            d.tip.show(&text, self.above(&d, r));
+            return;
+        }
         let Some(Part::App(i)) = hot else {
             return;
         };
