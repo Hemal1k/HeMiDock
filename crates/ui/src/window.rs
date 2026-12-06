@@ -273,6 +273,8 @@ impl Window {
                     hInstance: instance,
                     lpszClassName: CLASS,
                     hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+                    // the icon of the exe (resource 1): the title bar, Alt + Tab and the taskbar
+                    hIcon: LoadIconW(Some(instance), PCWSTR(1 as _)).unwrap_or_default(),
                     ..Default::default()
                 });
             });
