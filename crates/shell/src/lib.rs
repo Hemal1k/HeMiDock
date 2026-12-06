@@ -10,6 +10,7 @@ pub mod game_mode;
 pub mod keys;
 pub mod launcher;
 pub mod notify;
+pub mod peek;
 pub mod programs;
 pub mod recent;
 pub mod recycle_bin;

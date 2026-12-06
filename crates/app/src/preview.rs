@@ -129,7 +129,14 @@ pub struct Preview {
     layer: RefCell<Option<Layer>>,
     hot: Cell<Option<(usize, bool)>>,
     hovered: Cell<bool>,
+    /// The card under the mouse whose window Aero Peek shows after a moment, and whether it shows now.
+    peek: Cell<Option<usize>>,
+    peeking: Cell<bool>,
 }
+
+/// The mouse rests on a card this long before its window is shown alone (`_peekTimer`).
+const PEEK: usize = 1;
+const PEEK_MS: u32 = 700;
 
 impl Preview {
     /// The side of its point it opens to: away from the dock.
@@ -147,6 +154,8 @@ impl Preview {
             layer: RefCell::default(),
             hot: Cell::default(),
             hovered: Cell::default(),
+            peek: Cell::default(),
+            peeking: Cell::default(),
         });
         let weak: Weak<Preview> = Rc::downgrade(&preview);
         preview.window.set_handler(weak);
@@ -207,6 +216,7 @@ impl Preview {
     }
 
     pub fn hide(&self) {
+        self.stop_peek();
         self.window.hide();
         self.hovered.set(false);
         self.thumbs.take();
@@ -228,6 +238,31 @@ impl Preview {
     fn point(&self, hot: Option<(usize, bool)>) {
         if self.hot.replace(hot) != hot {
             let _ = self.redraw();
+        }
+        // another card: its window comes after a moment
+        let card = hot.map(|(i, _)| i);
+        if self.peek.get() != card {
+            self.stop_peek();
+            self.peek.set(card);
+            if card.is_some() {
+                self.window.timer(PEEK, PEEK_MS);
+            }
+        }
+    }
+
+    fn start_peek(&self) {
+        self.window.stop_timer(PEEK);
+        if let Some(w) = self.peek.get().and_then(|i| self.window_at(i)) {
+            self.peeking
+                .set(shell::peek::start(w.hwnd(), self.window.hwnd()));
+        }
+    }
+
+    fn stop_peek(&self) {
+        self.window.stop_timer(PEEK);
+        self.peek.set(None);
+        if self.peeking.replace(false) {
+            shell::peek::stop(self.window.hwnd());
         }
     }
 
@@ -281,6 +316,7 @@ impl Handler for Preview {
                     programs::bring_forward(w.hwnd());
                 }
             }
+            Event::Timer(PEEK) => self.start_peek(),
             Event::Theme => {
                 let _ = self.redraw();
             }
