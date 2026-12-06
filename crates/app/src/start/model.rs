@@ -542,6 +542,17 @@ impl Model {
                 });
             (f.name.clone(), apps.collect())
         };
+        if self.look == Look::FullScreen {
+            // a card in the middle (`ShowCard`): its name over at most five tiles in a row
+            let mut rows = vec![Row::Heading(name)];
+            let columns = items.len().clamp(1, 5);
+            rows.extend(
+                items
+                    .chunks(columns)
+                    .map(|c| Row::Tiles(c.to_vec(), self.tile)),
+            );
+            return rows;
+        }
         let mut rows = vec![Row::Item(Item {
             name,
             key: key.to_string(),
@@ -549,11 +560,7 @@ impl Model {
             sub: None,
             indent: false,
         })];
-        if self.look == Look::FullScreen {
-            rows.extend(self.tiles(items));
-        } else {
-            rows.extend(items.into_iter().map(Row::Item));
-        }
+        rows.extend(items.into_iter().map(Row::Item));
         rows
     }
 
@@ -577,6 +584,11 @@ impl Model {
 
     /// The one page of the looks Modern and Full screen: the pinned apps as tiles, all apps (as tiles too with
     /// `StartAppsGrid` in Modern), the recent files (Modern).
+    /// The apps behind the card of a folder (full screen).
+    pub fn home_rows(&self) -> Vec<Row> {
+        self.home()
+    }
+
     fn home(&self) -> Vec<Row> {
         let modern = self.look == Look::Modern;
         let mut rows = vec![];

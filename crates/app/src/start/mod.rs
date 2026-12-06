@@ -40,6 +40,7 @@ const SMALL_POWER: f32 = 34.0;
 const NAME: Style = Style::new(Font::Text, 13.0, Align::Start);
 const LETTER_STYLE: Style = Style::new(Font::Semibold, 14.0, Align::Start);
 const HEADING_STYLE: Style = Style::new(Font::Semibold, 14.0, Align::Start);
+const CARD_TITLE: Style = Style::new(Font::Semibold, 20.0, Align::Middle);
 const SWITCH_STYLE: Style = Style::new(Font::Semibold, 13.0, Align::Start);
 const USER_STYLE: Style = Style::new(Font::Semibold, 13.5, Align::Start);
 const TILE_NAME: Style = Style::new(Font::Text, 12.0, Align::Middle);
@@ -381,6 +382,8 @@ struct Frame {
     /// The lines between the groups.
     lines: Vec<Rect>,
     power: Vec<(Spot, Rect)>,
+    /// Full screen: the card of an opened folder in the middle (the list is inside it).
+    card: Option<Rect>,
 }
 
 fn frame(s: &Settings, width: f32, height: f32, searching: bool) -> Frame {
@@ -449,6 +452,7 @@ fn wide_frame(
         places: vec![],
         lines: vec![],
         power,
+        card: None,
     }
 }
 
@@ -537,6 +541,7 @@ fn columns_frame(s: &Settings, height: f32, searching: bool, tile: TileSize) -> 
         user,
         places,
         lines,
+        card: None,
         power,
     }
 }
@@ -1220,12 +1225,32 @@ impl Start {
 
     fn frame(&self) -> Frame {
         let searching = !self.field.borrow().text().trim().is_empty();
-        frame(
+        let mut f = frame(
             &self.settings.borrow(),
             self.width.get(),
             self.height.get(),
             searching,
-        )
+        );
+        let folder = self.model.borrow().folder.is_some();
+        if f.look == Look::FullScreen && folder && !searching {
+            // as wide as its tiles, as tall as it needs (at most 640 with its margins), in the middle
+            let rows = self.rows();
+            let columns = rows
+                .iter()
+                .filter_map(|r| match r {
+                    Row::Tiles(items, _) => Some(items.len()),
+                    _ => None,
+                })
+                .max()
+                .unwrap_or(1);
+            let content: f32 = rows.iter().map(row_height).sum();
+            let w = columns as f32 * f.tile.w + 8.0;
+            let h = content.min(640.0 - 48.0).min(f.list.h);
+            let (x, y) = ((f.width - w) / 2.0, (f.height - h) / 2.0);
+            f.list = Rect::new(x, y, w, h);
+            f.card = Some(Rect::new(x - 24.0, y - 24.0, w + 48.0, h + 48.0));
+        }
+        f
     }
 
     /// The model learns the look of the settings and the size of the tiles at this width.
@@ -1395,6 +1420,30 @@ impl Start {
                 p.text(l, r, INDEX_STYLE, ink);
             }
         } else {
+            if let Some(card) = f.card {
+                // the apps stay behind the card, as in the original, quieter and without the mouse
+                let home = self.model.borrow().home_rows();
+                let base = frame(&s, f.width, f.height, false);
+                p.clip(base.list, |p| {
+                    let mut y = base.list.y;
+                    for (i, row) in home.iter().enumerate() {
+                        let h = row_height(row);
+                        if y > base.list.y + base.list.h {
+                            break;
+                        }
+                        let r = Rect::new(base.list.x, y, base.list.w, h);
+                        self.paint_row(p, row, r, (Spot::Row(usize::MAX - i), base.tile), px, c);
+                        y += h;
+                    }
+                });
+                p.fill(
+                    Rect::new(0.0, 0.0, f.width, f.height),
+                    0.0,
+                    Color(0x5A00_0000),
+                );
+                p.fill(card, 12.0, Color(0xE62A_2A30));
+                p.outline(card, 12.0, c.divider);
+            }
             self.paint_list(p, f, rows, px, c);
         }
         self.paint_field(p, f, c);
@@ -1551,10 +1600,16 @@ impl Start {
                 p.text(l, Rect::new(b.x + 8.0, b.y, w, b.h), LETTER_STYLE, c.text);
             }
             Row::Heading(h) => {
+                // the name over the card of a folder: bigger, in the middle
+                let card = {
+                    let m = self.model.borrow();
+                    m.look == Look::FullScreen && m.folder.is_some()
+                };
+                let style = if card { CARD_TITLE } else { HEADING_STYLE };
                 p.text(
                     h,
-                    Rect::new(r.x + 4.0, r.y + 6.0, r.w, r.h - 10.0),
-                    HEADING_STYLE,
+                    Rect::new(r.x + 4.0, r.y + 6.0, r.w - 8.0, r.h - 10.0),
+                    style,
                     c.text,
                 );
                 if self.view_heading(row) {
@@ -2353,7 +2408,16 @@ impl Handler for Start {
             Event::Wheel(w) => self.scroll_by(-w * 100.0),
             Event::Up(Button::Left, x, y) => match self.under(x, y) {
                 Some(spot) => self.click(spot, x),
-                // full screen: a click on empty space closes it
+                // full screen: a click beside the card of a folder closes the card, on empty space Start
+                None if self.frame().card.is_some() => {
+                    let card = self.frame().card.unwrap_or_default();
+                    if !card.contains(x, y) {
+                        self.model.borrow_mut().folder = None;
+                        self.scroll.set(0.0);
+                        let _ = self.redraw();
+                    }
+                    return;
+                }
                 None if self.frame().look == Look::FullScreen => return self.close(),
                 None => {}
             },
