@@ -496,7 +496,7 @@ Date format	Formát data
 Weekday and date	Den v týdnu a datum
 Custom format	Vlastní formát
 e.g. d MMM yyyy · dddd d. MMMM · MM/dd/yyyy	např. d MMM yyyy · dddd d. MMMM · MM/dd/yyyy
-Date below, right-aligned	Datum pod časem, vpravo
+Date below	Datum pod časem
 One line	Na jednom řádku
 Recent files	Poslední soubory
 Start button menu	Nabídka tlačítka Start

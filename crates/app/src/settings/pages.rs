@@ -235,9 +235,8 @@ pub struct Page {
 }
 
 /// The fine tuning, under "More options".
-const MORE: [&str; 30] = [
+const MORE: [&str; 29] = [
     "Corner radius",
-    "Shadow",
     "Width of the magnification under the mouse",
     "Magnify only inside the dock",
     "Padding at the ends",
@@ -694,7 +693,7 @@ fn dock(r: &mut Rows, f: &Facts) {
     r.header("Look of the dock");
     r.slider("Corner radius", "Rounding", [0.0, 40.0, 1.0], " px")
         .when(free);
-    r.slider("Shadow", "DockShadow", [0.0, 100.0, 5.0], " %");
+    // "Shadow" (`DockShadow`) of the original is left out: no version of it ever drew a shadow (the key stays in the file)
     let hover = ["Magnification", "Highlight", "Magnification and highlight"];
     r.choice("Animation under the mouse", "HoverEffect", &hover)
         .when(free);
@@ -919,7 +918,7 @@ fn clock(r: &mut Rows) {
     let note = Some("e.g. d MMM yyyy · dddd d. MMMM · MM/dd/yyyy");
     r.add("Custom format", note, Row::Text("CustomDateFormat"))
         .when(|s, _| s.show_clock && s.show_date && s.date_mode == 3);
-    let lines = ["Date below, right-aligned", "One line"];
+    let lines = ["Date below", "One line"];
     r.choice("Arrangement", "ClockLine", &lines)
         .when(|s, _| s.show_clock && s.show_date && !top_bar_on(s));
     r.header("Calendar");

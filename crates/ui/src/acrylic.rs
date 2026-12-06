@@ -97,13 +97,27 @@ fn blend(
     Ok(effect(CLSID_D2D1Blend, vec![mode], vec![back, front]))
 }
 
+/// The tint and the luminosity of the acrylic of Windows at `opacity` (`BackgroundOpacity` 10 – 100): 30 is the acrylic
+/// as it is; more covers what is behind up to a solid colour at 100, less lets more through.
+fn amounts(tint: f32, luminosity: f32, opacity: f64) -> (f32, f32) {
+    let o = opacity.clamp(10.0, 100.0) as f32;
+    if o >= 30.0 {
+        let k = (o - 30.0) / 70.0;
+        (tint + (1.0 - tint) * k, luminosity + (1.0 - luminosity) * k)
+    } else {
+        let k = o / 30.0;
+        (tint * k, luminosity * (0.6 + 0.4 * k))
+    }
+}
+
 /// The brush of a transparent window.
-pub fn brush(c: &Compositor, light: bool) -> Result<CompositionBrush> {
+pub fn brush(c: &Compositor, light: bool, opacity: f64) -> Result<CompositionBrush> {
     let (tint, tint_opacity, luminosity) = if light {
         (Color(0xFFFC_FCFC), 0.0, 0.85)
     } else {
         (Color(0xFF2C_2C2C), 0.15, 0.96)
     };
+    let (tint_opacity, luminosity) = amounts(tint_opacity, luminosity, opacity);
     let behind = CompositionEffectSourceParameter::Create(h!("Behind"))?.cast()?;
     // the names of the two modes are swapped in Direct2D (WinUI does it the same way)
     let toned = blend(D2D1_BLEND_MODE_COLOR.0, behind, flood(tint, luminosity)?)?;
@@ -119,12 +133,21 @@ pub fn brush(c: &Compositor, light: bool) -> Result<CompositionBrush> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_amounts_of_the_glass() {
+        // 30: the acrylic of Windows; 100: solid; 10: lets more through
+        assert_eq!(super::amounts(0.15, 0.96, 30.0), (0.15, 0.96));
+        assert_eq!(super::amounts(0.15, 0.96, 100.0), (1.0, 1.0));
+        let (t, l) = super::amounts(0.15, 0.96, 10.0);
+        assert!(t < 0.15 && l < 0.96);
+    }
+
     /// Windows checks the effects when the brush is made; a window would only fall back to one colour.
     #[test]
     fn windows_takes_the_effects() {
         let ui = crate::Ui::new().unwrap();
         for light in [false, true] {
-            super::brush(ui.compositor(), light).unwrap();
+            super::brush(ui.compositor(), light, 30.0).unwrap();
         }
     }
 }

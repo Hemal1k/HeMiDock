@@ -37,6 +37,8 @@ pub struct Ui {
     glass: Cell<i32>,
     /// Lighter drawing: solid panels and no animations.
     lighter: Cell<bool>,
+    /// How solid the frosted glass is (`BackgroundOpacity`, 10 – 100; 30 is the acrylic of Windows).
+    opacity: Cell<f64>,
     /// `ThemeMode` and the own accent colour of the settings.
     theme: Cell<(i32, Option<u32>)>,
     /// All windows, to tell them of another look.
@@ -69,6 +71,7 @@ impl Ui {
                 speed: Cell::new(1.0),
                 glass: Cell::new(0),
                 lighter: Cell::new(false),
+                opacity: Cell::new(30.0),
                 theme: Cell::new((0, None)),
                 windows: RefCell::default(),
                 _queue: queue,
@@ -109,9 +112,14 @@ impl Ui {
     }
 
     /// The frosted glass (`GlassMode`) and the lighter drawing; every window takes them as another theme.
-    pub fn set_look(&self, glass: i32, lighter: bool) {
-        let old = (self.glass.replace(glass), self.lighter.replace(lighter));
-        if old == (glass, lighter) {
+    pub fn set_look(&self, glass: i32, lighter: bool, opacity: f64) {
+        let opacity = opacity.clamp(10.0, 100.0);
+        let old = (
+            self.glass.replace(glass),
+            self.lighter.replace(lighter),
+            self.opacity.replace(opacity),
+        );
+        if old == (glass, lighter, opacity) {
             return;
         }
         let all = self.windows.borrow().clone();
@@ -389,7 +397,7 @@ impl Window {
         }
         if !self.kind.framed()
             && self.ui.glass()
-            && let Ok(glass) = acrylic::brush(c, p.light)
+            && let Ok(glass) = acrylic::brush(c, p.light, self.ui.opacity.get())
         {
             return self.back.SetBrush(&glass);
         }

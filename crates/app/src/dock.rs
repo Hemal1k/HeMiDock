@@ -257,8 +257,13 @@ impl Look {
         };
         let time = self.time.borrow();
         let [a, b] = self.clock_styles();
-        let clock =
-            gfx.measure(&time.0, a).max(gfx.measure(&time.1, b)) + 16.0 + self.badge_width(gfx);
+        let (ta, tb) = (gfx.measure(&time.0, a), gfx.measure(&time.1, b));
+        let lines = if self.one_line_clock(&time.1) {
+            ta + ONE_LINE_GAP + tb
+        } else {
+            ta.max(tb)
+        };
+        let clock = lines + 16.0 + self.badge_width(gfx);
         let slot = self.sizes.slot;
         let width = |e: &Entry| match e.kind {
             Kind::App => slot,
@@ -422,6 +427,13 @@ impl Look {
         })
     }
 
+    /// "One line" of the arrangement of the clock (`ClockLine` 1): with a date, on a dock along the bottom or the top.
+    fn one_line_clock(&self, date: &str) -> bool {
+        self.settings.clock_line == 1
+            && !date.is_empty()
+            && !crate::layout::vertical(&self.settings)
+    }
+
     /// True when it changed.
     pub fn set_badge(&self, badge: Option<usize>) -> bool {
         self.badge.replace(badge) != badge
@@ -439,6 +451,20 @@ impl Look {
         let time = self.time.borrow();
         let [a, b] = self.clock_styles();
         let (ha, hb) = (a.size * 1.33, b.size * 1.33);
+        if self.one_line_clock(&time.1) {
+            // the time and the date side by side, the pair in the middle
+            let (ta, tb) = (p.gfx.measure(&time.0, a), p.gfx.measure(&time.1, b));
+            let x = r.x + (r.w - ta - ONE_LINE_GAP - tb) / 2.0;
+            p.text(
+                &time.0,
+                Rect::new(x, r.y + (r.h - ha) / 2.0, ta, ha),
+                a,
+                c.text,
+            );
+            let at = Rect::new(x + ta + ONE_LINE_GAP, r.y + (r.h - hb) / 2.0, tb, hb);
+            p.text(&time.1, at, b, c.text);
+            return;
+        }
         let top = r.y + (r.h - ha - hb) / 2.0;
         p.text(&time.0, Rect::new(r.x, top, r.w, ha), a, c.text);
         p.text(&time.1, Rect::new(r.x, top + ha, r.w, hb), b, c.text);
@@ -1284,7 +1310,9 @@ impl Dock {
         let s = &self.look().settings;
         let saving = s.low_graphics_on_battery && system::quick::saving_energy();
         let lighter = s.low_graphics_on || saving || *LEGACY.get_or_init(system::quick::legacy_gpu);
-        self.window.ui().set_look(s.glass_mode, lighter);
+        self.window
+            .ui()
+            .set_look(s.glass_mode, lighter, s.background_opacity);
         self.window.ui().set_theme(s.theme_mode, own_accent(s));
     }
 
@@ -4246,6 +4274,9 @@ fn apply_keys(s: &Settings) {
 }
 
 /// What `--open` can open; a second start sends its number.
+/// The room between the time and the date of a clock on one line.
+const ONE_LINE_GAP: f32 = 8.0;
+
 pub const OPEN: [&str; 5] = ["start", "search", "control", "calendar", "settings"];
 
 /// The pages of the settings `--open settings:<page>` opens (the ids of the original), asked for as `SETTINGS_PAGE` +
