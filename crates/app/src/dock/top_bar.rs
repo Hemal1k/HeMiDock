@@ -161,6 +161,10 @@ pub struct TopBar {
     pressed: Cell<Option<Hit>>,
     /// Edit mode: the part being dragged and where the mouse is.
     dragged: Cell<Option<(&'static str, f32)>>,
+    /// A left press on an icon of the notification area: which, where, and whether it is dragged already.
+    tray_press: Cell<Option<(usize, f32, bool)>>,
+    /// Where the mouse is along the bar while an icon is dragged.
+    mouse: Cell<f32>,
     /// Edit mode: the lower edge dragged, from this place of the mouse (pixels) and this height.
     resize: Cell<Option<(i32, f64)>>,
     /// The active window and the name of its app.
@@ -196,6 +200,8 @@ impl TopBar {
             hot: Cell::default(),
             pressed: Cell::default(),
             dragged: Cell::default(),
+            tray_press: Cell::default(),
+            mouse: Cell::default(),
             resize: Cell::default(),
             app: RefCell::default(),
             names: RefCell::default(),
@@ -279,10 +285,14 @@ impl TopBar {
         let (parts, hits) = lay_out(&view, ui.gfx(), w, h);
         *self.parts.borrow_mut() = parts;
         *self.hits.borrow_mut() = hits;
-        let marker = self.dragged.get().map(|(part, x)| {
-            let (zone, before) = self.drop_place(part, x, w);
-            self.marker(zone, before, w)
-        });
+        let marker = self
+            .dragged
+            .get()
+            .map(|(part, x)| {
+                let (zone, before) = self.drop_place(part, x, w);
+                self.marker(zone, before, w)
+            })
+            .or_else(|| self.tray_marker(&d));
         let (parts, hits) = (self.parts.borrow(), self.hits.borrow());
         let hot = self.hot.get();
         layer.draw(ui, |p| {
@@ -301,6 +311,7 @@ impl TopBar {
             settings: look.settings.clone(),
             tray_icon: look.sizes.tray_icon,
             items: d.items(),
+            arrow: !d.items().hidden.is_empty() || self.tray_press.get().is_some_and(|t| t.2),
             signs: d.signs.borrow().clone(),
             language: d.language.borrow().clone(),
             badge: look.badge.get(),
@@ -730,6 +741,109 @@ impl TopBar {
         }
     }
 
+    /// Where a dragged icon of the area goes when let go at `x`: under the arrow (none), or before an icon (or at the
+    /// end) among the others; nothing when it is far from the area.
+    fn tray_target(
+        &self,
+        d: &Dock,
+        i: usize,
+        x: f32,
+    ) -> Option<Option<Option<shell::tray::TrayIcon>>> {
+        let hits = self.hits.borrow();
+        if hits
+            .iter()
+            .any(|(h, r)| *h == Hit::Overflow && x >= r.x && x < r.x + r.w)
+        {
+            return Some(None);
+        }
+        let items = d.items();
+        let cells: Vec<(usize, Rect)> = hits
+            .iter()
+            .filter_map(|(h, r)| match h {
+                Hit::Tray(j) => Some((*j, *r)),
+                _ => None,
+            })
+            .collect();
+        let first = cells.first()?.1;
+        let last = cells.last()?.1;
+        if x < first.x - 30.0 || x > last.x + last.w + 30.0 {
+            return None;
+        }
+        let before = cells
+            .iter()
+            .filter(|(j, _)| *j != i)
+            .find(|(_, r)| r.x + r.w / 2.0 > x)
+            .and_then(|(j, _)| items.pinned.get(*j))
+            .map(|item| item.icon.clone());
+        Some(Some(before))
+    }
+
+    /// The line where a dragged icon of the area would go.
+    fn tray_marker(&self, d: &Dock) -> Option<f32> {
+        let (i, _, moving) = self.tray_press.get()?;
+        if !moving {
+            return None;
+        }
+        let x = self.mouse.get();
+        let before = self.tray_target(d, i, x)??;
+        let hits = self.hits.borrow();
+        let cell = |want: &dyn Fn(usize) -> bool| {
+            hits.iter().find_map(|(h, r)| match h {
+                Hit::Tray(j) if want(*j) => Some(*r),
+                _ => None,
+            })
+        };
+        let items = d.items();
+        match before {
+            Some(b) => {
+                let at = items
+                    .pinned
+                    .iter()
+                    .position(|item| item.icon.identifier() == b.identifier())?;
+                cell(&|j| j == at).map(|r| r.x)
+            }
+            None => cell(&|j| j + 1 == items.pinned.len()).map(|r| r.x + r.w),
+        }
+    }
+
+    /// An icon dragged out of the window of the hidden icons and let go at `at` (pixels of the screen): kept among the
+    /// icons of the bar when it is over the bar. True when it was.
+    pub(super) fn take_hidden_icon(
+        &self,
+        d: &Dock,
+        icon: &shell::tray::TrayIcon,
+        at: windows::Win32::Foundation::POINT,
+    ) -> Result<bool> {
+        if !self.window.visible() {
+            return Ok(false);
+        }
+        let r = self.window.bounds();
+        let room = (30.0 * self.window.scale()) as i32;
+        if at.x < r.left || at.x >= r.right || at.y < r.top || at.y >= r.bottom + room {
+            return Ok(false);
+        }
+        let x = (at.x - r.left) as f32 / self.window.scale();
+        let before = match self.tray_target(d, usize::MAX, x) {
+            // over the arrow it goes before the first icon (it is hidden already)
+            Some(None) => d.items().pinned.first().map(|i| i.icon.clone()),
+            Some(Some(before)) => before,
+            None => return Ok(false),
+        };
+        d.keep_tray_icon(icon, before.as_ref(), true)?;
+        Ok(true)
+    }
+
+    fn drop_tray_icon(&self, d: &Dock, i: usize, x: f32) -> Result<()> {
+        let Some(item) = d.items().pinned.get(i).cloned() else {
+            return Ok(());
+        };
+        match self.tray_target(d, i, x) {
+            Some(None) => d.keep_tray_icon(&item.icon, None, false),
+            Some(Some(before)) => d.keep_tray_icon(&item.icon, before.as_ref(), true),
+            None => Ok(()),
+        }
+    }
+
     /// The mouse over a tray icon: it learns it, and its name is shown.
     fn tell_tray(&self, d: &Dock, old: Option<Hit>, new: Option<Hit>) {
         d.tip.hide();
@@ -850,6 +964,13 @@ impl TopBar {
             return;
         };
         if !d.look().settings.dock_edit_mode {
+            // an icon of the notification area: dragged, or clicked when let go in place
+            if let Some(Hit::Tray(i)) = self.hit(x, y)
+                && !super::tray_drag::ctrl()
+            {
+                self.tray_press.set(Some((i, x, false)));
+                self.window.capture();
+            }
             return;
         }
         let (_, h) = self.window.client_size();
@@ -879,6 +1000,17 @@ impl TopBar {
             self.dragged.set(Some((part, x)));
             return self.redraw();
         }
+        if let Some((i, from, moving)) = self.tray_press.get() {
+            self.mouse.set(x);
+            if !moving && (x - from).abs() >= super::DRAG_START {
+                self.tray_press.set(Some((i, from, true)));
+                d.tip.hide();
+            }
+            if self.tray_press.get().is_some_and(|t| t.2) {
+                return self.redraw();
+            }
+            return Ok(());
+        }
         let (_, h) = self.window.client_size();
         let edit = d.look().settings.dock_edit_mode;
         self.window.set_cursor(if edit && y >= h - 8.0 {
@@ -901,6 +1033,25 @@ impl TopBar {
         };
         if self.resize.take().is_some() {
             self.window.release_capture();
+            return Ok(());
+        }
+        if let Some((i, _, moving)) = self.tray_press.take() {
+            self.window.release_capture();
+            if moving {
+                self.pressed.set(None);
+                self.drop_tray_icon(&d, i, x)?;
+                return self.redraw();
+            }
+        }
+        // Ctrl + click: the icon goes under the arrow
+        if button == Button::Left
+            && super::tray_drag::ctrl()
+            && let Some(Hit::Tray(i)) = self.hit(x, y)
+        {
+            self.pressed.set(None);
+            if let Some(item) = d.items().pinned.get(i) {
+                d.keep_tray_icon(&item.icon, None, false)?;
+            }
             return Ok(());
         }
         if let Some((part, start)) = self.dragged.take() {
@@ -1017,6 +1168,8 @@ pub struct View {
     pub settings: Settings,
     pub tray_icon: f32,
     pub items: Rc<Items>,
+    /// The arrow of the hidden icons: there are some, or an icon is dragged (it can be dropped there).
+    pub arrow: bool,
     pub signs: Signs,
     pub language: Option<Language>,
     pub badge: Option<usize>,
@@ -1046,7 +1199,7 @@ fn width(v: &View, gfx: &Gfx, id: &str) -> f32 {
             (gfx.measure(&v.app, APP).ceil() + 20.0).min(440.0)
         }
         "tray" => {
-            let arrow = if v.items.hidden.is_empty() { 0.0 } else { 19.0 };
+            let arrow = if v.arrow { 19.0 } else { 0.0 };
             v.items.pinned.len() as f32 * (v.tray_icon + 8.0) + arrow
         }
         "keys" if !v.keys.is_empty() => gfx.measure(&v.keys, KEYS).ceil() + 8.0,
@@ -1127,7 +1280,7 @@ fn lay_out(v: &View, gfx: &Gfx, w: f32, h: f32) -> (Parts, Hits) {
                     let x = r.x + i as f32 * icon;
                     hits.push((Hit::Tray(i), Rect::new(x, r.y, icon, r.h)));
                 }
-                if !v.items.hidden.is_empty() {
+                if v.arrow {
                     let x = r.x + r.w - 19.0;
                     hits.push((Hit::Overflow, Rect::new(x, r.y, 19.0, r.h)));
                 }
@@ -1199,7 +1352,7 @@ fn paint(
                     let lit = hot == Some(Hit::Tray(i));
                     item.paint(p, cell, v.tray_icon, lit, c);
                 }
-                if !v.items.hidden.is_empty() {
+                if v.arrow {
                     let arrow = Rect::new(r.x + r.w - 19.0, r.y, 19.0, r.h);
                     p.glyph('\u{E70D}', arrow, 10.0, c.text);
                 }

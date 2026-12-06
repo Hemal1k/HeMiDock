@@ -465,6 +465,7 @@ mod tests {
                     pinned: vec![],
                     hidden: vec![],
                 }),
+                arrow: false,
                 signs: signs.clone(),
                 language: Some(status::Language {
                     short: "CES".into(),

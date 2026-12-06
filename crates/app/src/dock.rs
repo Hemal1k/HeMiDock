@@ -2183,6 +2183,17 @@ impl Dock {
         if let (Some(r), Some(start)) = (&l.places.start, &l.start) {
             start.set_scale(zoom(r))?;
         }
+        // Show desktop grows by a quarter under the mouse, at once (`DesktopButton` of the original); its layer is the
+        // last of the buttons
+        if l.places.desktop.is_some()
+            && let Some(desktop) = l.buttons.last()
+        {
+            desktop.set_scale(if hot == Some(Part::Desktop) {
+                1.25
+            } else {
+                1.0
+            })?;
+        }
         let lit = icon.filter(|_| look.settings.hover_effect != 0);
         let lit = lit.and_then(|h| place_of(&l.places, h));
         if let Some(r) = lit {

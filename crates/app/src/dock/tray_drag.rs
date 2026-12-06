@@ -183,6 +183,13 @@ impl Dock {
         let Some(at) = at else {
             return self.keep_tray_icon(icon, None, true);
         };
+        // the icons of the area may be on the top bar
+        let bar = self.top_bar.borrow().clone();
+        if let Some(bar) = bar
+            && bar.take_hidden_icon(self, icon, at)?
+        {
+            return Ok(());
+        }
         let mut r = RECT::default();
         // SAFETY: the window of the dock.
         unsafe { GetWindowRect(self.window.hwnd(), &mut r)? };
