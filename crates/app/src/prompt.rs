@@ -31,7 +31,7 @@ pub struct Prompt {
 
 impl Prompt {
     pub fn new(ui: &Rc<Ui>) -> Result<Rc<Prompt>> {
-        let window = Window::new(ui, "HeMiDockRs", WindowKind::Dialog)?;
+        let window = Window::new(ui, logic::brand::NAME, WindowKind::Dialog)?;
         // as `MicaBackdrop` of the original
         window.use_mica();
         let me = Rc::new(Prompt {

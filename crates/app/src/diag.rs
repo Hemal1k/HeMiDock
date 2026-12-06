@@ -166,9 +166,12 @@ fn with_state(work: impl FnOnce(&mut State)) {
 }
 
 /// At the start and after every change of the settings: debug mode on or off, the logs in the `Logs` folder of the
-/// test copy (None: nothing is written).
+/// test copy (None: nothing is written); the production build: `Logs` beside `Config`, as the original.
 pub fn apply(on: bool, folder: Option<&std::path::Path>) {
-    let logs = folder.map(|f| f.join("Logs"));
+    let logs = folder.map(|f| match f.parent() {
+        Some(data) if logic::brand::PRODUCTION => data.join("Logs"),
+        _ => f.join("Logs"),
+    });
     {
         let mut s = STATE.lock().unwrap_or_else(PoisonError::into_inner);
         match (&logs, s.as_mut()) {
@@ -342,8 +345,9 @@ pub fn error(place: &str, message: &str) {
         return;
     }
     let line = format!(
-        "{} [{place}] (HeMiDockRs {}, thread {}) {message}\n",
+        "{} [{place}] ({} {}, thread {}) {message}\n",
         stamp(),
+        logic::brand::NAME,
         env!("CARGO_PKG_VERSION"),
         thread()
     );
@@ -496,7 +500,8 @@ pub fn system_info() -> String {
         .map(|e| e.display().to_string())
         .unwrap_or_default();
     let mut s = format!(
-        "HeMiDockRs {}\n  exe {exe}, args \"{}\"\n",
+        "{} {}\n  exe {exe}, args \"{}\"\n",
+        logic::brand::NAME,
         env!("CARGO_PKG_VERSION"),
         args.join(" ")
     );

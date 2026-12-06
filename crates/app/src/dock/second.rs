@@ -53,7 +53,7 @@ const HIDE: usize = 2;
 
 impl SecondDock {
     pub fn new(ui: &Rc<Ui>, dock: Weak<Dock>, at: POINT) -> Result<Rc<SecondDock>> {
-        let window = Window::new(ui, "HeMiDockRs second dock", WindowKind::Bar)?;
+        let window = Window::new(ui, &logic::brand::named("second dock"), WindowKind::Bar)?;
         let me = Rc::new(SecondDock {
             bar: AppBar::new(window.hwnd()),
             window,

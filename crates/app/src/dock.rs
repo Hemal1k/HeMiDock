@@ -10,6 +10,7 @@ use crate::spotlight::Spotlight;
 use crate::start::Start;
 use crate::status::{self, Language, Signs};
 use crate::tray::{Clicks, Items, Overflow, cursor};
+use crate::updater;
 use config::{Pin, Settings};
 use logic::text::{t, t1};
 use shell::fullscreen::{self, FullScreen};
@@ -22,6 +23,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
+use std::sync::PoisonError;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use system::Watch;
@@ -573,6 +575,17 @@ struct Layers {
 }
 
 /// The notification area in place of the one of Windows.
+/// The own updates: what a check found, what came from its thread, when the next check is due, what the update does
+/// now ("Downloading HeMiDock 2.0.1…") and whether the installer runs (the dock ends).
+#[derive(Default)]
+pub struct OwnUpdate {
+    found: RefCell<Option<crate::updater::Release>>,
+    came: std::sync::Arc<std::sync::Mutex<Option<Option<crate::updater::Release>>>>,
+    due: RefCell<Option<Instant>>,
+    busy: std::sync::Arc<std::sync::Mutex<String>>,
+    quit: std::sync::Arc<AtomicBool>,
+}
+
 pub struct TrayParts {
     pub tray: Rc<Tray>,
     overflow: Rc<Overflow>,
@@ -633,6 +646,8 @@ pub struct Dock {
     toast_anchor: Cell<Option<shell::toasts::Anchor>>,
     /// What HeMi Launcher found, read every 30 s (when, and the list).
     app_updates: RefCell<(Option<Instant>, Vec<String>)>,
+    /// The own updates of the production build (without HeMi Launcher).
+    own_update: OwnUpdate,
     /// Restart or Shut down of the search after its first Enter, and when.
     quick_armed: RefCell<Option<(String, Instant)>>,
     /// The weather among the status icons, and what a reading brings (from its thread).
@@ -777,6 +792,7 @@ impl Dock {
             desks: RefCell::new(shell::virtual_desktops::read()),
             quick_armed: RefCell::default(),
             app_updates: RefCell::default(),
+            own_update: OwnUpdate::default(),
             toast_anchor: Cell::default(),
             weather: RefCell::default(),
             weather_came: WeatherCame::default(),
@@ -1390,11 +1406,115 @@ impl Dock {
         }
     }
 
+    /// The own updates (`Updater.Start` of the original): only the production build, only without HeMi Launcher; the
+    /// first look 30 s after the start, then as often as chosen. A found version shows among the signs; with "Install
+    /// updates automatically" an installed dock installs it at once.
+    fn watch_own_update(&self) -> Result<()> {
+        if !logic::brand::PRODUCTION {
+            return Ok(());
+        }
+        let u = &self.own_update;
+        // the installer runs: the dock ends, the installer starts it again
+        if u.quit.load(Ordering::Relaxed) {
+            quit();
+            return Ok(());
+        }
+        let came = u.came.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let s = self.look().settings.clone();
+        if let Some(release) = came {
+            let offered = release.filter(|r| updater::offered(r, &s.skipped_update, true));
+            u.found.replace(offered.clone());
+            self.update_status()?;
+            if let Some(r) = offered
+                && s.install_updates
+                && updater::installed_for().is_some()
+            {
+                self.install_own_update(r);
+            }
+        }
+        let now = Instant::now();
+        let due = *u.due.borrow();
+        let due = due.unwrap_or_else(|| {
+            updater::delete_old_downloads();
+            let first = now + Duration::from_secs(30);
+            u.due.replace(Some(first));
+            first
+        });
+        if now < due {
+            return Ok(());
+        }
+        u.due.replace(Some(now + updater::every(s.update_interval)));
+        // with HeMi Launcher the updates are its job: the dock only shows what it found
+        if !s.check_updates || shell::launcher::exe().is_some() {
+            if u.found.replace(None).is_some() {
+                self.update_status()?;
+            }
+            return Ok(());
+        }
+        let into = u.came.clone();
+        std::thread::spawn(move || {
+            *into.lock().unwrap_or_else(PoisonError::into_inner) = Some(updater::check());
+        });
+        Ok(())
+    }
+
+    /// Downloads and runs the installer in the background (a portable dock: the page of the release).
+    fn install_own_update(&self, release: updater::Release) {
+        let u = &self.own_update;
+        let (busy, quit) = (u.busy.clone(), u.quit.clone());
+        std::thread::spawn(move || {
+            let show = |text: String| *busy.lock().unwrap_or_else(PoisonError::into_inner) = text;
+            if updater::install(&release, &show) {
+                quit.store(true, Ordering::Relaxed);
+            }
+        });
+    }
+
     /// The menus of the signs among the status icons: the waiting updates and Windows Security, as by their icons.
     fn status_menu(&self) -> Vec<MenuItem> {
         let now = self.watch.last();
         let s = &self.look().settings;
         let mut items = vec![];
+        // a new version of the dock itself (the production build without HeMi Launcher)
+        if let Some(r) = self.own_update.found.borrow().clone() {
+            let busy = self
+                .own_update
+                .busy
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            if busy.is_empty() {
+                let me = self.me.get().cloned();
+                let install = r.clone();
+                let text = if updater::installed_for().is_some() {
+                    t1("Install HeMiDock {0}", r.version_text())
+                } else {
+                    t1("Download HeMiDock {0}", r.version_text())
+                };
+                items.push(MenuItem::new('\u{E896}', text, move || {
+                    if let Some(d) = me.as_ref().and_then(Weak::upgrade) {
+                        d.install_own_update(install.clone());
+                    }
+                }));
+                let me = self.me.get().cloned();
+                let skipped = r.version_text();
+                items.push(MenuItem::new(
+                    '\u{E711}',
+                    t("Skip this version"),
+                    move || {
+                        if let Some(d) = me.as_ref().and_then(Weak::upgrade) {
+                            let skipped = skipped.clone();
+                            let _ = d.change_settings(|s| s.skipped_update = skipped);
+                            d.own_update.found.replace(None);
+                            let _ = d.update_status();
+                        }
+                    },
+                ));
+            } else {
+                items.push(MenuItem::new('\u{E896}', busy, || {}));
+            }
+            items.push(MenuItem::line());
+        }
         let apps = self.app_updates.borrow().1.clone();
         if !apps.is_empty() {
             items.push(MenuItem::new(
@@ -1485,6 +1605,10 @@ impl Dock {
             .and_then(|w| Some((w.glyph?, w.text.clone())));
         now.shield = self.shield(&now);
         now.app_updates = self.app_updates.borrow().1.clone();
+        if let Some(r) = &*self.own_update.found.borrow() {
+            now.app_updates
+                .push(format!("HeMiDock {}", r.version_text()));
+        }
         // a drive came or went: the button comes or goes
         let drives = now.removable.clone();
         if self.removable.replace(drives) != now.removable {
@@ -3997,6 +4121,7 @@ impl Dock {
                 self.start
                     .watch_clipboard(self.look().settings.search_clipboard);
                 self.watch_launcher()?;
+                self.watch_own_update()?;
                 self.apply_toasts();
                 // windows Windows moved only for the dock go back; no outline around the windows when it is off
                 shell::window_places::apply(true, !self.look().settings.dock_outline);
@@ -4120,9 +4245,10 @@ pub const PIN: usize = 101;
 pub const WORKSPACE_REQUEST: &str = "workspace-request.txt";
 pub const PIN_REQUEST: &str = "pin-requests.txt";
 
-/// Hands a request over in a file of the test copy (a pin is added as a line, a workspace replaces the file).
+/// Hands a request over in a file of the folder of the settings (a pin is added as a line, a workspace replaces the
+/// file).
 pub fn request(file: &str, text: &str, add: bool) {
-    let folder = config::test_folder();
+    let folder = config::data_folder();
     let _ = std::fs::create_dir_all(&folder);
     let path = folder.join(file);
     let text = if add {
@@ -4138,7 +4264,7 @@ pub fn request(file: &str, text: &str, add: bool) {
 
 /// Takes a request handed over: its text, the file gone.
 fn take_request(file: &str) -> Option<String> {
-    let path = config::test_folder().join(file);
+    let path = config::data_folder().join(file);
     let text = std::fs::read_to_string(&path).ok()?;
     let _ = std::fs::remove_file(path);
     Some(text)

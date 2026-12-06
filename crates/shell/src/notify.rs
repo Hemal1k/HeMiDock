@@ -8,7 +8,7 @@ use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegSetKeyValue
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 use windows::core::HSTRING;
 
-pub const APP_ID: &str = "HeMi.HeMiDockRs";
+pub const APP_ID: &str = logic::brand::APP_ID;
 
 /// The picture of the app for its notifications (a PNG, `IconUri`), set once at the start.
 static ICON: std::sync::OnceLock<String> = std::sync::OnceLock::new();

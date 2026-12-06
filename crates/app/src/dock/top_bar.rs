@@ -188,7 +188,7 @@ pub struct TopBar {
 
 impl TopBar {
     pub fn new(ui: &Rc<Ui>, dock: Weak<Dock>) -> Result<Rc<TopBar>> {
-        let window = Window::new(ui, "HeMiDockRs top bar", WindowKind::Bar)?;
+        let window = Window::new(ui, &logic::brand::named("top bar"), WindowKind::Bar)?;
         let bar = Rc::new(TopBar {
             me: RefCell::default(),
             bar: AppBar::new(window.hwnd()),

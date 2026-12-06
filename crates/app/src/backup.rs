@@ -102,6 +102,9 @@ pub fn after_update(folder: &Path) {
     }
     if let Some(last) = last {
         save(folder, &format!("update from {last}"));
+    } else if logic::brand::PRODUCTION && folder.join("settings.json").exists() {
+        // the first start after the original: its settings are kept before anything is written
+        save(folder, "before the first start");
     }
     if let Err(e) = std::fs::write(&mark, now) {
         crate::diag::error("last-version.txt", &e.to_string());

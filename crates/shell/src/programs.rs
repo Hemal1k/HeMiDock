@@ -311,7 +311,8 @@ mod tests {
 
     #[test]
     fn newest_version_of_squirrel_apps() {
-        let dir = std::env::temp_dir().join(format!("HeMiDockRs-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("{}-{}", logic::brand::NAME, std::process::id()));
         let app = dir.join("app-1.0.2");
         std::fs::create_dir_all(&app).unwrap();
         std::fs::write(app.join("Discord.exe"), "").unwrap();

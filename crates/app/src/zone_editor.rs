@@ -76,7 +76,7 @@ pub struct ZoneEditor {
 
 impl ZoneEditor {
     pub fn new(ui: &Rc<Ui>) -> Result<Rc<ZoneEditor>> {
-        let window = Window::new(ui, "HeMiDockRs", WindowKind::Dialog)?;
+        let window = Window::new(ui, logic::brand::NAME, WindowKind::Dialog)?;
         let me = Rc::new(ZoneEditor {
             window,
             layer: RefCell::default(),

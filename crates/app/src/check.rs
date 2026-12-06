@@ -132,7 +132,10 @@ pub fn run(file: Option<std::path::PathBuf>) -> u8 {
     let version = env!("CARGO_PKG_VERSION");
     c.lines.insert(
         0,
-        format!("HeMiDockRs {version} check of the logic: {verdict}"),
+        format!(
+            "{} {version} check of the logic: {verdict}",
+            logic::brand::NAME
+        ),
     );
     let exe = std::env::current_exe().ok();
     let beside = exe.and_then(|e| Some(e.parent()?.join("check.txt")));

@@ -5,3 +5,7 @@ edition.workspace = true
 
 [dependencies]
 serde_json.workspace = true
+
+[features]
+# the data folder of HeMiDock, which this build replaces (docs/09_PRECHOD_NA_RUST.md)
+production = []

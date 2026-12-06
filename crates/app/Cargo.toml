@@ -7,6 +7,10 @@ edition.workspace = true
 name = "HeMiDockRs"
 path = "src/main.rs"
 
+[features]
+# the build that replaces the original: its names, data folder, start at sign-in and updates (docs/09_PRECHOD_NA_RUST.md)
+production = ["logic/production", "config/production"]
+
 [dependencies]
 config.workspace = true
 logic.workspace = true

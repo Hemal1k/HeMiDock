@@ -16,6 +16,8 @@ pub struct Facts {
     pub keyboards: bool,
     pub outlook: bool,
     pub launcher: bool,
+    /// Installed by its installer: it can update itself (the production build).
+    pub installed: bool,
     pub legacy_gpu: bool,
     /// A modem for mobile data.
     pub mobile: bool,
@@ -82,6 +84,10 @@ pub enum Row {
     Calendars,
     /// "Open": the setup guide.
     Guide,
+    /// "Open": HeMi Launcher, which keeps the HeMi apps up to date.
+    Launcher,
+    /// "Check now" with what it found ("HeMiDock 2.0.1 is available.") and then "Install" or "Download".
+    CheckUpdate,
 }
 
 /// The pages of HeMiDock on GitHub and the licenses (`LICENSES`: the notices of the components).
@@ -483,8 +489,13 @@ fn power_page(r: &mut Rows) {
 fn general(r: &mut Rows, f: &Facts) {
     r.add("Setup guide", None, Row::Guide);
     r.choice("Language", "Language", &["Automatic", "English", "Čeština"]);
-    // the start at sign-in is the one of HeMiDock: the test version does not change it
-    r.later("Start at sign-in");
+    // the start at sign-in is the one of HeMiDock: only the production build changes it
+    if logic::brand::PRODUCTION {
+        let note = "Also turns off the delay of Windows for the apps started at sign-in";
+        r.toggle("Start at sign-in", Some(note), "StartAtSignIn");
+    } else {
+        r.later("Start at sign-in");
+    }
     r.toggle(
         "Turn off the highlight of windows and the dock",
         None,
@@ -513,12 +524,36 @@ fn general(r: &mut Rows, f: &Facts) {
     r.choice("Notification position", "ToastPosition", &places)
         .note = Some("At the clock, top right with the top bar");
     r.header("Updates");
-    // the test version never updates itself
-    r.later(if f.launcher {
-        "Updates by HeMi Launcher"
+    if !logic::brand::PRODUCTION {
+        // the test version never updates itself
+        r.later(if f.launcher {
+            "Updates by HeMi Launcher"
+        } else {
+            "Check for updates"
+        });
+    } else if f.launcher {
+        // HeMi Launcher keeps the HeMi apps up to date: no own checks here
+        r.add("Updates by HeMi Launcher", None, Row::Launcher);
     } else {
-        "Check for updates"
-    });
+        r.toggle("Check for updates automatically", None, "CheckUpdates");
+        let every = [
+            "Every hour",
+            "Every 3 hours",
+            "Every 6 hours",
+            "Every 12 hours",
+            "Once a day",
+        ];
+        r.choice("How often to check", "UpdateInterval", &every)
+            .when(|s, _| s.check_updates);
+        let quietly = "In the background, without the window of the installer – the dock starts again by itself";
+        r.toggle(
+            "Install updates automatically",
+            Some(quietly),
+            "InstallUpdates",
+        )
+        .when(|s, f| s.check_updates && f.installed);
+        r.add("Check for updates", None, Row::CheckUpdate);
+    }
     r.header("Colors and effects");
     r.choice("App theme", "ThemeMode", &["Automatic", "Light", "Dark"]);
     let os = ["Light", "Dark", "Sunrise and sunset", "Custom interval"];
@@ -956,7 +991,11 @@ fn keys(r: &mut Rows) {
 fn about(r: &mut Rows) {
     r.header("HeMiDock");
     r.add("Author", None, Row::Info("Richard Hemala".into()));
-    let version = format!("{} (HeMiDockRs)", env!("CARGO_PKG_VERSION"));
+    let version = if logic::brand::PRODUCTION {
+        env!("CARGO_PKG_VERSION").to_string()
+    } else {
+        format!("{} (HeMiDockRs)", env!("CARGO_PKG_VERSION"))
+    };
     r.add("Version", None, Row::Info(version));
     r.header("Links");
     r.add("", None, Row::Links);
@@ -1013,6 +1052,8 @@ pub fn value(s: &Settings, key: &str, windows_light: bool) -> f64 {
         },
         "ZoneLayoutChoice" => logic::zones::choice_of(s.zone_layout) as f64,
         "NoOutline" => f64::from(u8::from(!s.dock_outline)),
+        // kept by Windows, not in the settings (`StartAtSignIn` of the original)
+        "StartAtSignIn" => f64::from(u8::from(crate::autostart::is_on())),
         "Transparency" => 100.0 - s.background_opacity,
         "SysIconsPlace" => f64::from(u8::from(s.sys_icons_on_bar)),
         "StatusAndTrayIconSize" => s.status_icon_size,
@@ -1061,6 +1102,7 @@ pub fn set_value(s: &mut Settings, key: &str, v: f64) -> Also {
             s.set("ZoneLayout", &number(logic::zones::layout_of(n as usize)));
         }
         "NoOutline" => s.dock_outline = v == 0.0,
+        "StartAtSignIn" => crate::autostart::set(v != 0.0),
         "Transparency" => {
             s.set("BackgroundOpacity", &serde_json::Value::from(100.0 - v));
         }

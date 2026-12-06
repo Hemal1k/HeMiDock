@@ -203,7 +203,14 @@ fn options(battery: bool, zone_names: &[String]) -> Vec<OptRow> {
     let mut layouts = names(&logic::zones::NAMES);
     layouts.extend(zone_names.iter().cloned());
     vec![
-        opt("Start at sign-in", Control::Later),
+        opt(
+            "Start at sign-in",
+            if logic::brand::PRODUCTION {
+                Control::Toggle("StartAtSignIn")
+            } else {
+                Control::Later
+            },
+        ),
         choice("App theme", "ThemeMode", &["Automatic", "Light", "Dark"]),
         choice("Color palette", "AccentMode", &["Automatic", "Custom"]),
         choice("Transparency", "GlassMode", &["Automatic", "On", "Off"]),

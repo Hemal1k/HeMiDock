@@ -3,6 +3,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
+use std::sync::PoisonError;
 
 use config::Settings;
 use logic::text::t;
@@ -21,7 +22,11 @@ use crate::control::{
 use shell::keys;
 use std::sync::atomic::Ordering;
 
-pub const TITLE: &str = "HeMiDockRs settings";
+pub const TITLE: &str = if logic::brand::PRODUCTION {
+    "HeMiDock settings"
+} else {
+    "HeMiDockRs settings"
+};
 
 /// The list of the pages.
 const NAV: f32 = 270.0;
@@ -125,6 +130,22 @@ type Change = Box<dyn Fn(&dyn Fn(&mut Settings))>;
 type Cities = std::sync::Arc<std::sync::Mutex<Option<(String, Vec<String>)>>>;
 /// The calendars of Outlook for the row that asked (None: Outlook did not answer).
 type Calendars = std::sync::Arc<std::sync::Mutex<Option<(usize, Option<Vec<String>>)>>>;
+
+/// "Check for updates" of the production build: what it is doing or found.
+#[derive(Clone, Debug, Default, PartialEq)]
+enum Check {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate,
+    Failed,
+    Found(crate::updater::Release),
+    /// "Downloading HeMiDock 2.0.1…"
+    Busy(String),
+    /// The installer runs: the dock ends.
+    Done,
+}
+type Checks = std::sync::Arc<std::sync::Mutex<Check>>;
 type TraySource = Box<dyn Fn() -> Vec<String>>;
 /// The file names of the apps with an open window.
 type AppsSource = Box<dyn Fn() -> Vec<String>>;
@@ -168,6 +189,7 @@ pub struct SettingsWindow {
     /// The places found for the city typed (the text asked for, the names), from the thread of the search.
     cities: Cities,
     calendars: Calendars,
+    update_check: Checks,
     /// The choice of an own colour, made at its first use.
     picker: RefCell<Option<Rc<crate::color_picker::ColorPicker>>>,
     /// Opens the setup guide.
@@ -212,6 +234,7 @@ impl SettingsWindow {
             note: RefCell::default(),
             cities: std::sync::Arc::default(),
             calendars: std::sync::Arc::default(),
+            update_check: std::sync::Arc::default(),
             picker: RefCell::default(),
             on_guide: RefCell::default(),
         });
@@ -306,6 +329,70 @@ impl SettingsWindow {
     }
 
     /// The dock does it, then the rows of the workspaces are read again.
+    /// What "Check for updates" says, and its button (empty: none while it works).
+    fn check_texts(&self) -> (String, &'static str) {
+        let state = self
+            .update_check
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let installed = crate::updater::installed_for().is_some();
+        match state {
+            Check::Idle => (String::new(), "Check now"),
+            Check::Checking => (t("Checking…").into(), ""),
+            Check::UpToDate => (t("HeMiDock is up to date.").into(), "Check now"),
+            Check::Failed => (t("GitHub could not be reached.").into(), "Check now"),
+            Check::Found(r) => (
+                logic::text::t1("HeMiDock {0} is available.", r.version_text()),
+                if installed { "Install" } else { "Download" },
+            ),
+            Check::Busy(text) => (text, ""),
+            Check::Done => (String::new(), ""),
+        }
+    }
+
+    /// "Check now" asks GitHub (a skipped version counts here); "Install" downloads and runs the installer.
+    fn check_update(&self) {
+        let state = self
+            .update_check
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let (into, waker) = (self.update_check.clone(), self.window.waker());
+        let set = move |c: Check| {
+            *into.lock().unwrap_or_else(PoisonError::into_inner) = c;
+            waker.wake();
+        };
+        match state {
+            Check::Idle | Check::UpToDate | Check::Failed => {
+                set(Check::Checking);
+                std::thread::spawn(move || {
+                    set(match crate::updater::check() {
+                        None => Check::Failed,
+                        Some(r) if crate::updater::offered(&r, "", false) => Check::Found(r),
+                        Some(_) => Check::UpToDate,
+                    });
+                });
+            }
+            Check::Found(r) => {
+                set(Check::Busy(logic::text::t1(
+                    "Downloading HeMiDock {0}…",
+                    r.version_text(),
+                )));
+                std::thread::spawn(move || {
+                    let busy = |text: String| {
+                        if !text.is_empty() {
+                            set(Check::Busy(text));
+                        }
+                    };
+                    let done = crate::updater::install(&r, &busy);
+                    set(if done { Check::Done } else { Check::Found(r) });
+                });
+            }
+            Check::Checking | Check::Busy(_) | Check::Done => {}
+        }
+    }
+
     fn space(&self, action: SpaceAction) {
         if let Some(act) = &*self.on_space.borrow() {
             act(action);
@@ -1077,10 +1164,22 @@ impl SettingsWindow {
                 let middle = Style::new(Font::Text, 14.0, Align::Middle);
                 p.text(t("Save"), r, middle, c.text);
             }
-            Row::Guide => {
+            Row::Guide | Row::Launcher => {
                 button(r, lit);
                 let middle = Style::new(Font::Text, 14.0, Align::Middle);
                 p.text(t("Open"), r, middle, c.text);
+            }
+            Row::CheckUpdate => {
+                let middle = Style::new(Font::Text, 14.0, Align::Middle);
+                let (text, label) = self.check_texts();
+                let w = check_button(p.gfx, label);
+                let b = Rect::new(r.x + r.w - w, r.y, w, BOX);
+                if !label.is_empty() {
+                    button(b, lit);
+                    p.text(t(label), b, middle, c.text);
+                }
+                let said = Rect::new(r.x, r.y, r.w - w - 12.0, BOX);
+                p.text(&text, said, BODY_END, c.text2);
             }
             Row::Space(_) | Row::OwnZones => {
                 let middle = Style::new(Font::Text, 14.0, Align::Middle);
@@ -1281,7 +1380,13 @@ impl SettingsWindow {
                         return Some(Spot::Swatch(i, k));
                     }
                 }
-                Row::Tray(_) | Row::AddRule | Row::NewSpace | Row::Calendars | Row::Guide => {
+                Row::Tray(_)
+                | Row::AddRule
+                | Row::NewSpace
+                | Row::Calendars
+                | Row::Guide
+                | Row::Launcher
+                | Row::CheckUpdate => {
                     if placed.control.inset(-4.0).contains(x, y) {
                         return Some(Spot::Row(i));
                     }
@@ -1661,6 +1766,8 @@ impl SettingsWindow {
                     open();
                 }
             }
+            Row::Launcher => shell::launcher::open(),
+            Row::CheckUpdate => self.check_update(),
             Row::Calendars => {
                 // Outlook may take a moment (it may have to start): on a thread of its own
                 let (into, waker) = (self.calendars.clone(), self.window.waker());
@@ -2098,6 +2205,16 @@ impl SettingsWindow {
             Event::Wake => {
                 self.offer_cities()?;
                 self.offer_calendars()?;
+                // "Check for updates" moved on (from its thread); the installer runs: the dock ends
+                let state = self
+                    .update_check
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone();
+                if state == Check::Done {
+                    ui::quit();
+                }
+                self.redraw()?;
             }
             _ => {}
         }
@@ -2381,7 +2498,8 @@ fn control_place(gfx: &ui::Gfx, row: &Row, card: Rect, s: &Settings) -> Rect {
         Row::AddRule => middle((gfx.measure(t("Add…"), BODY) + 32.0).max(100.0), BOX),
         Row::Calendars => middle((gfx.measure(t("Choose…"), BODY) + 32.0).max(100.0), BOX),
         Row::NewSpace => middle((gfx.measure(t("Save"), BODY) + 32.0).max(100.0), BOX),
-        Row::Guide => middle((gfx.measure(t("Open"), BODY) + 32.0).max(100.0), BOX),
+        Row::Guide | Row::Launcher => middle((gfx.measure(t("Open"), BODY) + 32.0).max(100.0), BOX),
+        Row::CheckUpdate => middle(420.0, BOX),
         Row::Space(_) | Row::OwnZones => {
             let parts = space_parts(gfx, Rect::default(), buttons_of(row));
             let w = parts.last().map_or(0.0, |b| b.x + b.w);
@@ -2392,6 +2510,15 @@ fn control_place(gfx: &ui::Gfx, row: &Row, card: Rect, s: &Settings) -> Rect {
             middle(160.0 + 6.0 + remove, BOX)
         }
         Row::Header | Row::Hint | Row::Gap => card,
+    }
+}
+
+/// The width of the button of "Check for updates" (none while it works).
+fn check_button(gfx: &ui::Gfx, label: &'static str) -> f32 {
+    if label.is_empty() {
+        0.0
+    } else {
+        (gfx.measure(t(label), BODY) + 32.0).max(100.0)
     }
 }
 
@@ -2464,6 +2591,7 @@ fn facts() -> Facts {
         weather: crate::weather::tip(),
         outlook: system::outlook::available(),
         launcher: shell::launcher::exe().is_some(),
+        installed: crate::updater::installed_for().is_some(),
         legacy_gpu: system::quick::legacy_gpu(),
         mobile: system::radios::state(system::radios::Kind::Mobile).is_some(),
         tray_apps: vec![],

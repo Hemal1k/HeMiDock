@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod apps;
+mod autostart;
 mod backup;
 mod calendar;
 mod check;
@@ -25,6 +26,7 @@ mod start;
 mod status;
 mod theme_schedule;
 mod tray;
+mod updater;
 mod weather;
 mod zone_editor;
 
@@ -37,10 +39,10 @@ use ui::Ui;
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, POINT};
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::System::Threading::*;
-use windows::core::{PCWSTR, Result, w};
+use windows::core::{HSTRING, Result};
 
 /// The title of the main window, `--exit` finds it by this.
-const TITLE: &str = "HeMiDockRs";
+const TITLE: &str = logic::brand::NAME;
 const USAGE: &str = "HeMiDockRs [--config FOLDER] [--monitor X,Y] [--seconds N] [--hide-taskbar] [--tray] [--exit]      [--open start|search|control|calendar|settings[:PAGE]] [--wait-pid PID] [--workspace NAME] [--pin-start FILE] [--startup] [--measure] | --check [FILE]";
 
 #[derive(Default)]
@@ -66,6 +68,10 @@ struct Options {
     startup: bool,
     /// Opens and closes the pop-ups in rounds, the memory goes into the log.
     cycle: bool,
+    /// The installer: the start at sign-in and "Pin to Start" of Explorer point to this program (production build).
+    repair: bool,
+    /// The uninstaller: the dock ends, the start at sign-in and the verb of Explorer go; the settings stay.
+    uninstall: bool,
 }
 
 fn options() -> Option<Options> {
@@ -78,6 +84,8 @@ fn options() -> Option<Options> {
         match a.as_str() {
             "--config" => o.config = Some(args.next()?.into()),
             "--exit" => o.exit = true,
+            "--repair" => o.repair = true,
+            "--uninstall" => o.uninstall = true,
             "--open" => o.open = Some(open_arg(args.next().as_deref().unwrap_or("settings"))?),
             // the older forms
             "--search" => o.open = Some(open_arg("search")?),
@@ -135,7 +143,7 @@ fn wait_for(pid: u32) {
 }
 
 /// Does a program with this mutex run?
-fn runs(mutex: PCWSTR) -> bool {
+fn runs(mutex: &HSTRING) -> bool {
     // SAFETY: the handle is closed at once.
     unsafe {
         let found = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, mutex);
@@ -166,9 +174,14 @@ fn czech(own: i32) -> bool {
 }
 
 fn start(o: Options) -> Result<ExitCode> {
-    // only the copy for tests is written to
-    let save = o.config.is_none().then(config::test_folder);
-    let folder = o.config.unwrap_or_else(config::test_folder);
+    // only the copy for tests is written to (the production build: the folder of HeMiDock); a folder given is only read
+    let save = o.config.is_none().then(config::data_folder);
+    if let Some(f) = &save {
+        let _ = std::fs::create_dir_all(f);
+        // before anything is written: the settings of the version before
+        backup::after_update(f);
+    }
+    let folder = o.config.unwrap_or_else(config::data_folder);
     let (mut settings, pins) = load(&folder);
     // the classic Outlook on this PC and no source of appointments yet: its calendar is shown, once (written only into
     // the test copy)
@@ -185,7 +198,7 @@ fn start(o: Options) -> Result<ExitCode> {
     diag::watch_panics();
     diag::apply(settings.debug_mode, save.as_deref());
     // two docks would fight for the taskbar
-    if runs(w!("HeMiDock_SingleInstance")) {
+    if !logic::brand::PRODUCTION && runs(&HSTRING::from("HeMiDock_SingleInstance")) {
         eprintln!("HeMiDock is running, close it first.");
         return Ok(ExitCode::from(2));
     }
@@ -193,11 +206,11 @@ fn start(o: Options) -> Result<ExitCode> {
     std::thread::spawn(system::wifi::wipe_leftovers);
     // SAFETY: plain calls; the mutex stays until the program ends.
     let second = unsafe {
-        CreateMutexW(None, true, w!("HeMiDockRs_SingleInstance"))?;
+        CreateMutexW(None, true, &HSTRING::from(logic::brand::MUTEX))?;
         GetLastError() == ERROR_ALREADY_EXISTS
     };
     if second {
-        eprintln!("HeMiDockRs is already running.");
+        eprintln!("{TITLE} is already running.");
         return Ok(ExitCode::from(3));
     }
     diag::mark("settings read");
@@ -207,7 +220,7 @@ fn start(o: Options) -> Result<ExitCode> {
     let png = save
         .clone()
         .unwrap_or_else(std::env::temp_dir)
-        .join("HeMiDockRs.png");
+        .join(format!("{TITLE}.png"));
     // a plain path for Windows (the test folder is written with ".."; on a network drive without asking it)
     let png = png
         .components()
@@ -246,13 +259,19 @@ fn start(o: Options) -> Result<ExitCode> {
     // files of the original
     let game_file = match &save {
         Some(folder) => folder.join("gamemode.txt"),
-        None => std::env::temp_dir().join("HeMiDockRs-gamemode.txt"),
+        None => std::env::temp_dir().join(format!("{TITLE}-gamemode.txt")),
     };
-    if let Some(f) = &save {
-        backup::after_update(f);
-    }
+    let verb = settings.replace_start_menu;
     let dock = Dock::new(&ui, settings, pins, &folder, save, o.monitor, taskbar)?;
     diag::mark("dock made");
+    // the production build: the start at sign-in of the version before and "Pin to Start" of Explorer point to this
+    // program (in the background: the task is read by schtasks)
+    if logic::brand::PRODUCTION {
+        std::thread::spawn(move || {
+            autostart::take_over();
+            autostart::explorer_verb(verb);
+        });
+    }
     // busy background programs slowed down during full screen; they get their speed back at the end
     let _game = shell::game_mode::GameMode::start(game_file);
     if o.tray {
@@ -320,18 +339,43 @@ fn main() -> ExitCode {
         watchdog::run(dock, before);
         return ExitCode::SUCCESS;
     }
-    let Some(o) = options() else {
+    let Some(mut o) = options() else {
         eprintln!("{USAGE}");
         return ExitCode::FAILURE;
     };
-    if o.exit {
+    // the production build always takes the place of the taskbar and its notification area (no test switches)
+    if logic::brand::PRODUCTION {
+        o.hide_taskbar = true;
+        o.tray = true;
+    }
+    if o.repair {
+        let (settings, _) = load(&config::data_folder());
+        logic::text::set_czech(czech(settings.language));
+        if autostart::is_on() {
+            autostart::set(true);
+        }
+        autostart::explorer_verb(settings.replace_start_menu);
+        return ExitCode::SUCCESS;
+    }
+    if o.exit || o.uninstall {
         ui::close_window(TITLE);
+        if o.uninstall {
+            autostart::set(false);
+            autostart::explorer_verb(false);
+            // the dock gives the taskbar back before the uninstaller removes its files (at most 5 s)
+            for _ in 0..50 {
+                if !runs(&HSTRING::from(logic::brand::MUTEX)) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
         return ExitCode::SUCCESS;
     }
     if let Some(pid) = o.wait_pid {
         wait_for(pid);
     }
-    let running = runs(w!("HeMiDockRs_SingleInstance"));
+    let running = runs(&HSTRING::from(logic::brand::MUTEX));
     // the start at sign-in came twice, or the dock runs already
     if o.startup && running {
         return ExitCode::SUCCESS;

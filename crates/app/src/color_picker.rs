@@ -91,7 +91,7 @@ pub struct ColorPicker {
 
 impl ColorPicker {
     pub fn new(ui: &Rc<Ui>) -> Result<Rc<ColorPicker>> {
-        let window = Window::new(ui, "HeMiDockRs", WindowKind::Dialog)?;
+        let window = Window::new(ui, logic::brand::NAME, WindowKind::Dialog)?;
         // hue across, saturation down (as the spectrum of WinUI), at full brightness
         let spectrum = pixels(180, 120, |x, y| hsv_to_rgb(x * 360.0, 1.0 - y, 1.0));
         let me = Rc::new(ColorPicker {

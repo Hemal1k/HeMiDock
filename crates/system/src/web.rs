@@ -24,6 +24,33 @@ pub fn get_text(address: &str) -> Result<String> {
     Ok(client.GetStringAsync(&uri)?.join()?.to_string())
 }
 
+/// Text from the API of GitHub, which wants a name of the client (`HeMiDock-Updater`, as the original) and its kind of
+/// JSON. Waits for the answer: not on the thread of the windows.
+pub fn get_github(address: &str) -> Result<String> {
+    let uri = Uri::CreateUri(&HSTRING::from(address))?;
+    let client = client()?;
+    let headers = client.DefaultRequestHeaders()?;
+    headers
+        .UserAgent()?
+        .TryParseAdd(&HSTRING::from("HeMiDock-Updater"))?;
+    headers
+        .Accept()?
+        .TryParseAdd(&HSTRING::from("application/vnd.github+json"))?;
+    Ok(client.GetStringAsync(&uri)?.join()?.to_string())
+}
+
+/// The SHA-256 of the bytes in small hex digits (the checksums of a release).
+pub fn sha256_hex(bytes: &[u8]) -> Result<String> {
+    use windows::Security::Cryptography::Core::HashAlgorithmProvider;
+    use windows::Security::Cryptography::CryptographicBuffer;
+    let provider = HashAlgorithmProvider::OpenAlgorithm(&HSTRING::from("SHA256"))?;
+    let buffer = CryptographicBuffer::CreateFromByteArray(bytes)?;
+    let hash = provider.HashData(&buffer)?;
+    Ok(CryptographicBuffer::EncodeToHexString(&hash)?
+        .to_string()
+        .to_lowercase())
+}
+
 /// The bytes at an address (a picture); waits for them: not on the thread of the windows.
 pub fn get_bytes(address: &str) -> Result<Vec<u8>> {
     let uri = Uri::CreateUri(&HSTRING::from(address))?;
