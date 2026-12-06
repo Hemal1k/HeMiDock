@@ -20,6 +20,9 @@ pub struct Message {
     state_mask: u32,
     version: u32,
     guid: GUID,
+    /// The text and title of a balloon (`NIF_INFO`).
+    info: String,
+    info_title: String,
 }
 
 /// The numbers of a message one after another.
@@ -63,9 +66,9 @@ impl Message {
         );
         let tip = r.text(128)?;
         let (state, state_mask) = (r.number()?, r.number()?);
-        r.text(256)?;
+        let info = r.text(256)?;
         let version = r.number()?;
-        r.text(64)?;
+        let info_title = r.text(64)?;
         r.number()?;
         let (a, b, c, d) = (
             r.number()?,
@@ -85,7 +88,17 @@ impl Message {
             state_mask,
             version,
             guid: GUID::from_values(a, b, c, d),
+            info,
+            info_title,
         })
+    }
+
+    /// A balloon the app wants to show: its title (may be empty) and text.
+    pub fn balloon(&self) -> Option<(&str, &str)> {
+        let action = NOTIFY_ICON_MESSAGE(self.action);
+        let shown = (action == NIM_ADD || action == NIM_MODIFY) && self.has(NIF_INFO);
+        (shown && !self.info.trim().is_empty())
+            .then_some((self.info_title.trim(), self.info.trim()))
     }
 
     fn has(&self, flag: NOTIFY_ICON_DATA_FLAGS) -> bool {
@@ -286,6 +299,24 @@ pub struct Icons {
 }
 
 impl Icons {
+    /// The name of the icon a message is for: its tip, or else its program.
+    pub fn name_of(&mut self, m: &Message) -> String {
+        let Some(i) = self.find(m) else {
+            return String::new();
+        };
+        let icon = &self.all[i];
+        let program = std::path::Path::new(&icon.path)
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let tip = icon.title.lines().next().unwrap_or_default().trim();
+        if tip.is_empty() {
+            program
+        } else {
+            tip.to_string()
+        }
+    }
+
     fn find(&mut self, m: &Message) -> Option<usize> {
         self.all
             .iter()

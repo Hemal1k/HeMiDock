@@ -223,6 +223,17 @@ impl Server {
             1 => {
                 let message = Message::read(data)?;
                 let taken = self.shared.icons().apply(&message);
+                // a balloon: a notification of Windows, so the message is not lost
+                if let Some((title, text)) = message.balloon() {
+                    let app = self.shared.icons().name_of(&message);
+                    let title = if title.is_empty() {
+                        app.clone()
+                    } else {
+                        title.to_string()
+                    };
+                    let text = text.to_string();
+                    std::thread::spawn(move || crate::notify::toast(&title, &text, &app));
+                }
                 (self.shared.changed)();
                 taken.then_some(LRESULT(1))
             }
