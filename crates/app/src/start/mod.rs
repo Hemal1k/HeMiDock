@@ -1343,6 +1343,29 @@ impl Start {
             .paint(p, field_text(field), t("Search"), c);
     }
 
+    /// A group of pins as a tile: the icons of its first four apps on a square, like a folder of a phone.
+    fn paint_group(&self, p: &Painter, key: &str, r: Rect, c: &Palette) {
+        p.fill(r, 8.0, c.control);
+        let keys: Vec<String> = {
+            let m = self.model.borrow();
+            let items = m.own(key).map(|o| o.items.clone()).unwrap_or_default();
+            items
+                .iter()
+                .take(4)
+                .map(|k| m.icon_key(k).to_string())
+                .collect()
+        };
+        let half = r.w / 2.0;
+        let px = ((half - 8.0) * p.scale).round().max(16.0) as u32;
+        for (n, k) in keys.iter().enumerate() {
+            let (col, row) = ((n % 2) as f32, (n / 2) as f32);
+            let cell = Rect::new(r.x + col * half, r.y + row * half, half, half).inset(4.0);
+            if let Some(pixels) = self.icon(k, px) {
+                p.picture(&pixels, cell);
+            }
+        }
+    }
+
     /// The icon of an item: its sign, a group, the icon of the app (`px` pixels) or a sign in its place.
     fn paint_icon(&self, p: &Painter, item: &Item, icon: Rect, px: u32, c: &Palette) {
         let key = self.model.borrow().icon_key(&item.key).to_string();
@@ -1388,9 +1411,22 @@ impl Start {
                     let size = tile.icon;
                     let icon = Rect::new(b.x + (b.w - size) / 2.0, b.y + 8.0, size, size);
                     let px = (size * p.scale).round() as u32;
-                    self.paint_icon(p, item, icon, px, c);
-                    let name = Rect::new(b.x + 4.0, icon.y + size + 6.0, b.w - 8.0, 20.0);
-                    p.text(&item.name, name, style, c.text);
+                    if model::is_group(&item.key) {
+                        self.paint_group(p, &item.key, icon, c);
+                    } else {
+                        self.paint_icon(p, item, icon, px, c);
+                    }
+                    // the name in two lines at most, as the original
+                    let width = b.w - 8.0;
+                    let (first, second) =
+                        two_lines(&item.name, |s| p.gfx.measure(s, style) <= width);
+                    let line = style.size * 1.34;
+                    let name = Rect::new(b.x + 4.0, icon.y + size + 6.0, width, line);
+                    p.text(&first, name, style, c.text);
+                    if let Some(second) = second {
+                        let next = Rect::new(name.x, name.y + line, width, line);
+                        p.text(&second, next, style, c.text);
+                    }
                 }
             }
             Row::Letter(l) => {
@@ -2012,6 +2048,27 @@ impl Start {
     }
 }
 
+/// A name in two lines at most: the words that fit on the first one, the rest on the second (cut with "…" when
+/// drawn). One word longer than the line stays alone on the first one.
+fn two_lines(name: &str, fits: impl Fn(&str) -> bool) -> (String, Option<String>) {
+    if fits(name) {
+        return (name.to_string(), None);
+    }
+    let words: Vec<&str> = name.split(' ').collect();
+    let mut first = words[0].to_string();
+    let mut used = 1;
+    while used < words.len() {
+        let longer = format!("{first} {}", words[used]);
+        if !fits(&longer) {
+            break;
+        }
+        first = longer;
+        used += 1;
+    }
+    let rest = words[used..].join(" ");
+    (first, (!rest.is_empty()).then_some(rest))
+}
+
 /// The place of the text in the search field.
 fn field_text(field: Rect) -> Rect {
     Rect::new(field.x + 34.0, field.y, field.w - 42.0, field.h)
@@ -2098,6 +2155,24 @@ mod tests {
         assert_eq!(letters[27], ("Ж".to_string(), true));
         let places = index_places(Rect::new(0.0, 0.0, 300.0, 400.0), 28);
         assert!(places[4].x + places[4].w <= 300.0 && places[5].y > places[0].y);
+    }
+
+    #[test]
+    fn names_in_two_lines() {
+        let fits = |s: &str| s.chars().count() <= 10;
+        assert_eq!(two_lines("Claude", fits), ("Claude".into(), None));
+        assert_eq!(
+            two_lines("Visual Studio Code", fits),
+            ("Visual".into(), Some("Studio Code".into()))
+        );
+        assert_eq!(
+            two_lines("VMware Workstation Pro", fits),
+            ("VMware".into(), Some("Workstation Pro".into()))
+        );
+        assert_eq!(
+            two_lines("Abcdefghijklmn", fits),
+            ("Abcdefghijklmn".into(), None)
+        );
     }
 
     #[test]
