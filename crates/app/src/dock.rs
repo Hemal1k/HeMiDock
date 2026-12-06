@@ -678,6 +678,8 @@ pub struct Dock {
     away_full: Cell<bool>,
     /// Auto-hide: away, and how long the mouse has been away from it.
     away_hidden: Cell<bool>,
+    /// The monitors changed: the next of the later placings (`SETTLE_MS`).
+    settle: Cell<usize>,
     mouse_away: Cell<u32>,
 }
 
@@ -695,6 +697,11 @@ const AUTO_HIDE: usize = 5;
 const AUTO_HIDE_MS: u32 = 150;
 /// `--cycle`: the next step of the rounds.
 const CYCLE: usize = 7;
+/// The monitors changed: the docks are placed again a few times.
+const SETTLE: usize = 8;
+/// Windows changes the monitors in steps (the work area, the scaling, the bars of other apps come later): placed only
+/// at once, a dock stayed where the old monitor had its edge (`Settle` of the original: after 0.3, 1, 2.5 and 5 s more).
+const SETTLE_MS: [u32; 4] = [300, 1000, 2500, 5000];
 /// The rounds of `--cycle`, each opens and closes Start, the control center and the calendar.
 const CYCLE_ROUNDS: u32 = 24;
 
@@ -796,6 +803,7 @@ impl Dock {
             full_screen: RefCell::default(),
             away_full: Cell::default(),
             away_hidden: Cell::default(),
+            settle: Cell::default(),
             mouse_away: Cell::default(),
         });
         let weak: Weak<Dock> = Rc::downgrade(&dock);
@@ -4032,7 +4040,20 @@ impl Dock {
                 self.apply_zones();
                 self.build()
             }
-            Event::Screens => self.build(),
+            Event::Screens => {
+                self.settle.set(0);
+                self.window.timer(SETTLE, SETTLE_MS[0]);
+                self.build()
+            }
+            Event::Timer(SETTLE) => {
+                self.window.stop_timer(SETTLE);
+                let next = self.settle.get() + 1;
+                self.settle.set(next);
+                if let Some(ms) = SETTLE_MS.get(next) {
+                    self.window.timer(SETTLE, *ms);
+                }
+                self.build()
+            }
             Event::Explorer => {
                 self.bar.forget();
                 for d in self.seconds.borrow().iter() {
