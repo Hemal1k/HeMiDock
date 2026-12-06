@@ -1499,7 +1499,7 @@ impl Control {
         *self.wifi.borrow_mut() = on.then(|| wifi::Page::new(self.window.waker(), radio));
         self.hot.set(None);
         if let Err(err) = self.place() {
-            eprintln!("control center: {err}");
+            crate::diag::error("control center", &err.to_string());
         }
     }
 
@@ -1517,7 +1517,7 @@ impl Control {
         *self.list.borrow_mut() = page;
         self.hot.set(None);
         if let Err(err) = self.place() {
-            eprintln!("control center: {err}");
+            crate::diag::error("control center", &err.to_string());
         }
     }
 
@@ -1585,7 +1585,7 @@ impl Control {
             page.set_now(now);
         }
         if let Err(err) = self.place() {
-            eprintln!("control center: {err}");
+            crate::diag::error("control center", &err.to_string());
         }
     }
 
@@ -1595,7 +1595,7 @@ impl Control {
         *self.bluetooth.borrow_mut() = on.then(|| bluetooth::Page::new(self.window.waker(), radio));
         self.hot.set(None);
         if let Err(err) = self.place() {
-            eprintln!("control center: {err}");
+            crate::diag::error("control center", &err.to_string());
         }
     }
 
@@ -1611,7 +1611,7 @@ impl Control {
             bluetooth::Ask::Nothing => {}
             bluetooth::Ask::Again => {
                 if let Err(err) = self.place() {
-                    eprintln!("control center: {err}");
+                    crate::diag::error("control center", &err.to_string());
                 }
             }
             bluetooth::Ask::Settings => self.open("ms-settings:bluetooth"),
@@ -1650,7 +1650,7 @@ impl Control {
             self.read_devices();
         }
         if let Err(err) = self.place() {
-            eprintln!("control center: {err}");
+            crate::diag::error("control center", &err.to_string());
         }
     }
 
@@ -2474,7 +2474,7 @@ impl Control {
             keep(&change);
         }
         if let Err(err) = self.place() {
-            eprintln!("control center: {err}");
+            crate::diag::error("control center", &err.to_string());
         }
     }
 
@@ -2655,7 +2655,7 @@ impl Control {
                 );
                 std::thread::spawn(move || {
                     if let Err(err) = system::sound::set_default(&id) {
-                        eprintln!("sound device: {err}");
+                        crate::diag::error("sound device", &err.to_string());
                     }
                     *into.lock().unwrap_or_else(PoisonError::into_inner) = Some(read_page());
                     waker.wake();
@@ -2688,7 +2688,7 @@ impl Control {
                 self.state.borrow_mut().editing = self.editing.get();
                 self.hot.set(None);
                 if let Err(err) = self.place() {
-                    eprintln!("control center: {err}");
+                    crate::diag::error("control center", &err.to_string());
                 }
             }
             Spot::EditBadge(id) => {
@@ -3125,7 +3125,7 @@ impl Handler for Control {
         if self.window.visible()
             && let Err(err) = self.redraw()
         {
-            eprintln!("control center: {err}");
+            crate::diag::error("control center", &err.to_string());
         }
     }
 }

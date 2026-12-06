@@ -52,7 +52,7 @@ pub fn save(folder: &Path, reason: &str) {
 fn save_as(folder: &Path, root: &Path, name: &str, reason: &str) {
     let dir = root.join(name);
     if let Err(e) = std::fs::create_dir_all(&dir) {
-        eprintln!("backup: {e}");
+        crate::diag::error("backup", &e.to_string());
         return;
     }
     for file in FILES {
@@ -66,7 +66,7 @@ fn save_as(folder: &Path, root: &Path, name: &str, reason: &str) {
     for old in backups(root).into_iter().skip(KEEP) {
         let _ = std::fs::remove_dir_all(old);
     }
-    eprintln!("backup: {reason}");
+    crate::diag::error("backup", reason);
 }
 
 /// When the newest backup was made: its name, `yyyyMMdd-HHmmss-fff`.
@@ -104,7 +104,7 @@ pub fn after_update(folder: &Path) {
         save(folder, &format!("update from {last}"));
     }
     if let Err(e) = std::fs::write(&mark, now) {
-        eprintln!("last-version.txt: {e}");
+        crate::diag::error("last-version.txt", &e.to_string());
     }
 }
 

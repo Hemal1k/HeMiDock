@@ -7,6 +7,7 @@ mod calendar;
 mod check;
 mod clock;
 mod control;
+mod diag;
 mod dialogs;
 mod dock;
 mod items;
@@ -173,6 +174,8 @@ fn start(o: Options) -> Result<ExitCode> {
         let _ = std::fs::write(save.join("settings.json"), settings.to_json());
     }
     logic::text::set_czech(czech(settings.language));
+    diag::watch_panics();
+    diag::apply(settings.debug_mode, save.as_deref());
     // two docks would fight for the taskbar
     if runs(w!("HeMiDock_SingleInstance")) {
         eprintln!("HeMiDock is running, close it first.");

@@ -507,7 +507,7 @@ impl ZoneEditor {
 impl Handler for ZoneEditor {
     fn event(&self, e: Event) {
         if let Err(err) = self.handle(e) {
-            eprintln!("zone editor: {err}");
+            crate::diag::error("zone editor", &err.to_string());
         }
     }
 }

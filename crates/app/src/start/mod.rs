@@ -638,7 +638,7 @@ impl Start {
         if let Some(folder) = &self.save {
             let text = config::tray::write(&m.pins);
             if let Err(e) = std::fs::write(folder.join("startpins.json"), text) {
-                eprintln!("startpins.json: {e}");
+                crate::diag::error("startpins.json", &e.to_string());
             }
         }
         drop(m);
@@ -1476,7 +1476,7 @@ impl Start {
                 }
             });
             if let Err(e) = asked {
-                eprintln!("rename: {e}");
+                crate::diag::error("rename", &e.to_string());
             }
         };
         let (me, key_now) = (self.me.borrow().clone(), key.to_string());
@@ -1494,7 +1494,7 @@ impl Start {
                     start.save_own();
                 }
                 Ok(_) => {}
-                Err(e) => eprintln!("start icon: {e}"),
+                Err(e) => crate::diag::error("start icon", &e.to_string()),
             }
         };
         let mut items = vec![
@@ -1545,7 +1545,7 @@ impl Start {
         if let Some(folder) = &self.save {
             let text = config::tray::write(&m.pins);
             if let Err(e) = std::fs::write(folder.join("startpins.json"), text) {
-                eprintln!("startpins.json: {e}");
+                crate::diag::error("startpins.json", &e.to_string());
             }
         }
         drop(m);
@@ -1565,7 +1565,7 @@ impl Start {
             None => Ok(()),
         };
         if let Err(e) = result {
-            eprintln!("startpins-own.json: {e}");
+            crate::diag::error("startpins-own.json", &e.to_string());
         }
     }
 
@@ -1793,7 +1793,7 @@ impl Handler for Start {
         if self.window.visible()
             && let Err(err) = self.redraw()
         {
-            eprintln!("start: {err}");
+            crate::diag::error("start", &err.to_string());
         }
     }
 }

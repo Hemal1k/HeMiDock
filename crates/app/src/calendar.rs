@@ -1474,7 +1474,7 @@ impl Handler for Calendar {
             _ => Ok(()),
         };
         if let Err(err) = result {
-            eprintln!("calendar: {err}");
+            crate::diag::error("calendar", &err.to_string());
         }
     }
 }

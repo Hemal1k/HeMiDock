@@ -519,7 +519,7 @@ impl TopBar {
                 if let Some(d) = me.upgrade()
                     && let Err(e) = d.change_settings(f)
                 {
-                    eprintln!("top bar: {e}");
+                    crate::diag::error("top bar", &e.to_string());
                 }
             }
         };
@@ -557,7 +557,7 @@ impl TopBar {
                                 s.top_bar_widgets = on.join("|");
                             };
                             if let Err(e) = d.change_settings(off) {
-                                eprintln!("top bar: {e}");
+                                crate::diag::error("top bar", &e.to_string());
                             }
                         }
                     },
@@ -1370,7 +1370,7 @@ fn paint_system(p: &Painter, r: Rect, c: &Palette) {
 impl Handler for TopBar {
     fn event(&self, e: Event) {
         if let Err(err) = self.handle(e) {
-            eprintln!("top bar: {err}");
+            crate::diag::error("top bar", &err.to_string());
         }
     }
 }

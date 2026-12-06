@@ -95,7 +95,7 @@ impl Spotlight {
                 s.search();
                 s.selected.set(chosen);
                 if let Err(e) = s.replace() {
-                    eprintln!("quick search: {e}");
+                    crate::diag::error("quick search", &e.to_string());
                 }
             }
         });
@@ -450,7 +450,7 @@ impl Handler for Spotlight {
             _ => Ok(()),
         };
         if let Err(err) = result {
-            eprintln!("quick search: {err}");
+            crate::diag::error("quick search", &err.to_string());
         }
     }
 }

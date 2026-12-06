@@ -230,7 +230,7 @@ fn buttons(w: f32, h: f32) -> [Rect; 2] {
 impl Handler for Prompt {
     fn event(&self, e: Event) {
         if let Err(err) = self.handle(e) {
-            eprintln!("prompt: {err}");
+            crate::diag::error("prompt", &err.to_string());
         }
     }
 }

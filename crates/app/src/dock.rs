@@ -715,7 +715,7 @@ impl Dock {
             has: Box::new(move |key| has.upgrade().is_some_and(|d| d.has_pin(key))),
             set: Box::new(move |key, on| {
                 if let Some(Err(e)) = set.upgrade().map(|d| d.pin_from_start(key, on)) {
-                    eprintln!("{e}");
+                    crate::diag::error("dock", &e.to_string());
                 }
             }),
         });
@@ -725,7 +725,7 @@ impl Dock {
             if let Some(d) = planned.upgrade()
                 && let Err(e) = d.change_settings(|s| s.planned_shutdown = text)
             {
-                eprintln!("{e}");
+                crate::diag::error("dock", &e.to_string());
             }
         });
         let changes = weak.clone();
@@ -733,7 +733,7 @@ impl Dock {
             if let Some(d) = changes.upgrade()
                 && let Err(e) = d.change_settings(change)
             {
-                eprintln!("{e}");
+                crate::diag::error("dock", &e.to_string());
             }
         });
         dock.settings_window.set_folder(dock.save.clone());
@@ -759,7 +759,7 @@ impl Dock {
             match action {
                 SpaceAction::New => {
                     if let Err(e) = d.ask_workspace() {
-                        eprintln!("workspace: {e}");
+                        crate::diag::error("workspace", &e.to_string());
                     }
                 }
                 SpaceAction::Load(name) => d.open_workspace(&name),
@@ -793,7 +793,7 @@ impl Dock {
             if let Some(d) = opens.upgrade()
                 && let Err(e) = d.open_settings(Some("start"))
             {
-                eprintln!("{e}");
+                crate::diag::error("dock", &e.to_string());
             }
         });
         let (finds, opens) = (weak.clone(), weak.clone());
@@ -808,7 +808,7 @@ impl Dock {
                 if let Some(d) = opens.upgrade() {
                     let s = d.look().settings.clone();
                     if let Err(e) = d.settings_window.open_found(&s, key) {
-                        eprintln!("{e}");
+                        crate::diag::error("dock", &e.to_string());
                     }
                 }
             }),
@@ -826,7 +826,7 @@ impl Dock {
             if let Some(d) = files.upgrade()
                 && let Err(e) = d.settings_file(action)
             {
-                eprintln!("settings file: {e}");
+                crate::diag::error("settings file", &e.to_string());
             }
         });
         let changes = weak.clone();
@@ -834,7 +834,7 @@ impl Dock {
             if let Some(d) = changes.upgrade()
                 && let Err(e) = d.change_settings(change)
             {
-                eprintln!("{e}");
+                crate::diag::error("dock", &e.to_string());
             }
         });
         dock.window.set_handler(weak);
@@ -945,10 +945,12 @@ impl Dock {
         let old = self.look();
         let mut s = old.settings.clone();
         change(&mut s);
+        crate::diag::settings_changed(&old.settings, &s);
+        crate::diag::apply(s.debug_mode, self.save.as_deref());
         if let Some(folder) = &self.save
             && let Err(e) = std::fs::write(folder.join("settings.json"), s.to_json())
         {
-            eprintln!("settings.json: {e}");
+            crate::diag::error("settings.json", &e.to_string());
         }
         let (_, scale) = monitor_work_area(self.monitor());
         let new = Look::new(s, old.entries.clone(), scale, Some(&old));
@@ -996,7 +998,7 @@ impl Dock {
                 let s = &self.look().settings;
                 let text = settings_file::export(s, &self.pins.borrow(), &start, &own, &at);
                 if let Err(e) = std::fs::write(&file, text) {
-                    eprintln!("export: {e}");
+                    crate::diag::error("export", &e.to_string());
                 }
             }
             FileAction::Import => {
@@ -1504,7 +1506,7 @@ impl Dock {
         if let Some(bar) = bar
             && let Err(e) = bar.redraw()
         {
-            eprintln!("top bar: {e}");
+            crate::diag::error("top bar", &e.to_string());
         }
     }
 
@@ -1724,7 +1726,7 @@ impl Dock {
             *w = WeatherState::default();
             drop(w);
             if had && let Err(e) = self.update_status() {
-                eprintln!("weather: {e}");
+                crate::diag::error("weather", &e.to_string());
             }
             return;
         }
@@ -2305,7 +2307,7 @@ impl Dock {
         let me = self.me.get().cloned().unwrap_or_default();
         move || {
             if let Some(Err(e)) = me.upgrade().map(|d| run(&d)) {
-                eprintln!("{e}");
+                crate::diag::error("dock", &e.to_string());
             }
         }
     }
@@ -2375,7 +2377,7 @@ impl Dock {
         if let Some(folder) = &self.save {
             let text = Pin::write_all(&self.pins.borrow());
             if let Err(e) = std::fs::write(folder.join("pinned.json"), text) {
-                eprintln!("pinned.json: {e}");
+                crate::diag::error("pinned.json", &e.to_string());
             }
         }
         self.update_apps()
@@ -2441,7 +2443,7 @@ impl Dock {
                     }
                     Ok(_) => Ok(()),
                     Err(e) => {
-                        eprintln!("change icon: {e}");
+                        crate::diag::error("change icon", &e.to_string());
                         Ok(())
                     }
                 }
@@ -2462,7 +2464,7 @@ impl Dock {
                         }
                     });
                     if let Err(e) = result {
-                        eprintln!("rename: {e}");
+                        crate::diag::error("rename", &e.to_string());
                     }
                 })
             });
@@ -2812,7 +2814,7 @@ impl Dock {
         };
         let text = config::workspaces::write(all);
         if let Err(e) = std::fs::write(folder.join("workspaces.json"), text) {
-            eprintln!("workspaces.json: {e}");
+            crate::diag::error("workspaces.json", &e.to_string());
         }
     }
 

@@ -1599,7 +1599,7 @@ impl SettingsWindow {
                                 self.preview.take();
                                 self.change(|s| s.start_button_image = path.clone());
                             }
-                            Err(e) => eprintln!("start picture: {e}"),
+                            Err(e) => crate::diag::error("start picture", &e.to_string()),
                         }
                     }
                 }
@@ -1936,7 +1936,7 @@ impl SettingsWindow {
 impl Handler for SettingsWindow {
     fn event(&self, e: Event) {
         if let Err(err) = self.handle(e) {
-            eprintln!("settings: {err}");
+            crate::diag::error("settings", &err.to_string());
         }
     }
 }
