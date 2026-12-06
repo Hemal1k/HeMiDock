@@ -169,9 +169,12 @@ pub struct Content<'a> {
     pub usb: f32,
     /// The width of the clock.
     pub clock: f32,
-    /// The width of the system monitor and of Caps / Num Lock, 0 without them.
+    /// The width of the system monitor and of Caps / Num Lock, 0 without them (across a side dock: the widest line).
     pub monitor: f32,
     pub keys: f32,
+    /// Their length one line under another in a side dock.
+    pub monitor_along: f32,
+    pub keys_along: f32,
     /// The number of virtual desktops, 0 when they are not shown.
     pub desks: usize,
     /// The width of the monitor, for a full-width dock (`DockFull`); 0 = as long as its content.
@@ -182,7 +185,6 @@ pub struct Content<'a> {
 pub const DESK: f32 = 24.0;
 
 /// The parts of the dock in their default order (`Parts` of the original); their ids are stored in `DockOrder`.
-/// desks, monitor, keys, usb and desktop are not in HeMiDockRs yet: they keep their place in the order.
 pub const PARTS: [&str; 18] = [
     "start",
     "search",
@@ -296,6 +298,12 @@ fn stand(p: &mut Places, sizes: &Sizes, content: Content<'_>) {
     if p.usb.is_some() {
         thick = thick.max(content.usb);
     }
+    if p.monitor.is_some() {
+        thick = thick.max(content.monitor);
+    }
+    if p.keys.is_some() {
+        thick = thick.max(content.keys);
+    }
     let shift = (thick - sizes.slot) / 2.0;
     let turn = |r: Rect| {
         let f = flip(r);
@@ -318,6 +326,11 @@ fn stand(p: &mut Places, sizes: &Sizes, content: Content<'_>) {
     p.status = p.status.map(|r| middle(r, content.status_thick, r.w));
     p.lang = p.lang.map(|r| middle(r, content.lang, r.w));
     p.usb = p.usb.map(|r| middle(r, content.usb, r.w));
+    p.monitor = p.monitor.map(|r| middle(r, content.monitor, r.w));
+    p.keys = p.keys.map(|r| middle(r, content.keys, r.w));
+    for r in &mut p.desks {
+        *r = turn(*r);
+    }
     p.clock = p.clock.map(|r| middle(r, content.clock, r.w));
     p.desktop = p.desktop.map(turn);
     for part in &mut p.parts {
@@ -479,21 +492,23 @@ fn lay(
                 p.status = Some(cell(from, status));
                 status
             }
-            // in a row only: one under another they are not in HeMiDockRs yet
-            "monitor" if monitor > 0.0 && !side => {
-                p.monitor = Some(cell(from, monitor));
-                monitor
+            // one line under another in a side dock
+            "monitor" if monitor > 0.0 => {
+                let len = if side { content.monitor_along } else { monitor };
+                p.monitor = Some(cell(from, len));
+                len
             }
-            "desks" if desks > 0 && !side => {
+            "desks" if desks > 0 => {
                 let step = DESK + GAP;
                 p.desks = (0..=desks)
                     .map(|i| cell(from + i as f32 * step, DESK))
                     .collect();
                 (desks + 1) as f32 * step - GAP
             }
-            "keys" if keys > 0.0 && !side => {
-                p.keys = Some(cell(from, keys));
-                keys
+            "keys" if keys > 0.0 => {
+                let len = if side { content.keys_along } else { keys };
+                p.keys = Some(cell(from, len));
+                len
             }
             "usb" if usb > 0.0 => {
                 p.usb = Some(cell(from, usb));
@@ -595,10 +610,12 @@ mod tests {
             ..bar
         };
         assert!(places(&bottom, &z, content).clock.is_some());
-        // the system monitor and the keys before the notification area, in a row only
+        // the system monitor and the keys before the notification area
         let texts = Content {
             monitor: 120.0,
             keys: 30.0,
+            monitor_along: 68.0,
+            keys_along: 38.0,
             desks: 2,
             ..content
         };
@@ -612,7 +629,14 @@ mod tests {
             dock_position: 1,
             ..s
         };
-        assert!(places(&side, &z, texts).monitor.is_none());
+        // one under another at a side edge: lines along, the widest across, the dock as thick as it
+        let p = places(&side, &z, texts);
+        let (monitor, keys) = (p.monitor.unwrap(), p.keys.unwrap());
+        assert_eq!((monitor.w, monitor.h), (120.0, 68.0));
+        assert_eq!(keys.h, 38.0);
+        assert!(monitor.y + monitor.h <= keys.y);
+        assert!(p.thickness >= 126.0);
+        assert!(p.desks.windows(2).all(|d| d[0].y + d[0].h <= d[1].y));
     }
 
     #[test]

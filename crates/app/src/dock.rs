@@ -235,11 +235,11 @@ impl Look {
         tray: usize,
         arrow: bool,
         signs: &Signs,
-        texts: [f32; 4],
+        texts: [f32; 6],
         desks: usize,
         screen: f32,
     ) -> Places {
-        let [lang, monitor, keys, usb] = texts;
+        let [lang, monitor, keys, usb, monitor_along, keys_along] = texts;
         // one under another at a side edge
         let side = crate::layout::vertical(&self.settings);
         let (status, status_thick) = if side {
@@ -270,6 +270,8 @@ impl Look {
             status_thick,
             monitor,
             keys,
+            monitor_along,
+            keys_along,
             desks,
         };
         places(&self.settings, &self.sizes, content)
@@ -1817,7 +1819,8 @@ impl Dock {
         let monitor = places.monitor.map(add).transpose()?;
         let keys = places.keys.map(add).transpose()?;
         let desks = match (places.desks.first(), places.desks.last()) {
-            (Some(a), Some(b)) => Some(add(Rect::new(a.x, a.y, b.x + b.w - a.x, a.h))?),
+            // in a row, or one under another at a side edge
+            (Some(a), Some(b)) => Some(add(Rect::new(a.x, a.y, b.x + b.w - a.x, b.y + b.h - a.y))?),
             _ => None,
         };
         *self.layers.borrow_mut() = Some(Rc::new(Layers {
@@ -1867,7 +1870,7 @@ impl Dock {
             .places
             .desks
             .iter()
-            .map(|r| Rect::new(r.x - first.x, 0.0, r.w, r.h))
+            .map(|r| Rect::new(r.x - first.x, r.y - first.y, r.w, r.h))
             .collect();
         let hot = match self.hot.get() {
             Some(Part::Desk(i)) => Some(i),
@@ -2012,11 +2015,26 @@ impl Dock {
                 .borrow_mut()
                 .sample(s.monitor_gpu || s.monitor_vram);
             self.sample.set(sample);
-            status::monitor_text(&s, &sample, false)
+            // one under another in a side dock, as the original
+            let between = if crate::layout::vertical(&s) {
+                "
+"
+            } else {
+                "  "
+            };
+            status::monitor_parts(&s, &sample, false).join(between)
         } else {
             String::new()
         };
-        let keys = status::keys_text(&s, " ");
+        let keys = status::keys_text(
+            &s,
+            if crate::layout::vertical(&s) {
+                "
+"
+            } else {
+                " "
+            },
+        );
         let gfx = self.window.ui().gfx();
         let wide = |t: &str| status::text_width(gfx, t);
         let old = (
@@ -2037,13 +2055,16 @@ impl Dock {
     }
 
     /// The widths of the keyboard language, the system monitor, the keys and the removable drives in the dock.
-    fn texts_width(&self) -> [f32; 4] {
+    fn texts_width(&self) -> [f32; 6] {
         let gfx = self.window.ui().gfx();
+        let (monitor, keys) = (self.monitor_text.borrow(), self.keys_text.borrow());
         [
             self.language_width(),
-            status::text_width(gfx, &self.monitor_text.borrow()),
-            status::text_width(gfx, &self.keys_text.borrow()),
+            status::text_width(gfx, &monitor),
+            status::text_width(gfx, &keys),
             self.usb_width(),
+            status::text_height(&monitor),
+            status::text_height(&keys),
         ]
     }
 

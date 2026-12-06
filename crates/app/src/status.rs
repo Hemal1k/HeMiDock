@@ -434,7 +434,20 @@ pub fn text_width(gfx: &Gfx, text: &str) -> f32 {
         .chars()
         .map(|c| if c.is_ascii_digit() { '0' } else { c })
         .collect();
-    gfx.measure(&template, SMALL_TEXT).ceil() + 8.0
+    // the widest line of a text one line under another
+    let widest = template
+        .lines()
+        .map(|l| gfx.measure(l, SMALL_TEXT))
+        .fold(0.0, f32::max);
+    widest.ceil() + 8.0
+}
+
+/// The height of a text of the dock with its lines one under another, 0 when empty.
+pub fn text_height(text: &str) -> f32 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    text.lines().count() as f32 * 15.0 + 8.0
 }
 
 /// Caps Lock and Num Lock while they are on.
@@ -455,6 +468,11 @@ pub fn keys_text(s: &Settings, between: &str) -> String {
 /// The system monitor as one line: in the dock "CPU  42%  RAM  61%  ↓350 kB/s ↑12 kB/s", on the top bar with a space
 /// before the % and more room between.
 pub fn monitor_text(s: &Settings, m: &system::monitor::Sample, bar: bool) -> String {
+    monitor_parts(s, m, bar).join(if bar { "   " } else { "  " })
+}
+
+/// The parts of the system monitor: CPU, RAM, GPU, VRAM and the network.
+pub fn monitor_parts(s: &Settings, m: &system::monitor::Sample, bar: bool) -> Vec<String> {
     use system::monitor::{speed, vram_text};
     let comma = system::locale::number_signs().0 == ",";
     let percent = |name: &str, v: Option<f64>| match (v, bar) {
@@ -484,7 +502,7 @@ pub fn monitor_text(s: &Settings, m: &system::monitor::Sample, bar: bool) -> Str
             parts.push(format!("↓{down} ↑{up}"));
         }
     }
-    parts.join(if bar { "   " } else { "  " })
+    parts
 }
 
 /// The red of Windows for what needs an action (SystemFillColorCritical).
