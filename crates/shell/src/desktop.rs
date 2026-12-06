@@ -19,6 +19,17 @@ pub fn toggle_desktop() {
     }
 }
 
+/// The windows kept on top by the dock (their line has the accent colour; the outlines leave them).
+static MARKED: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(vec![]);
+
+/// The window is kept on top by the dock.
+pub fn is_marked(h: HWND) -> bool {
+    MARKED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(&(h.0 as isize))
+}
+
 /// The active window stays above the others (again: no more); while it does, its border has the colour of `accent`
 /// (0x00BBGGRR). `outline`: the other windows keep the border of Windows.
 pub fn toggle_topmost(accent: u32, outline: bool) {
@@ -30,6 +41,15 @@ pub fn toggle_topmost(accent: u32, outline: bool) {
         }
         let on = GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
         let after = if on { HWND_NOTOPMOST } else { HWND_TOPMOST };
+        {
+            let mut marked = MARKED
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            marked.retain(|&m| m != h.0 as isize && IsWindow(Some(HWND(m as _))).as_bool());
+            if !on {
+                marked.push(h.0 as isize);
+            }
+        }
         let _ = SetWindowPos(
             h,
             Some(after),

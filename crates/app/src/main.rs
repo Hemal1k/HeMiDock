@@ -219,6 +219,8 @@ fn start(o: Options) -> Result<ExitCode> {
     ui::run();
     // the notifications of Windows back into their corner
     shell::toasts::stop();
+    // the outlines of the windows as before
+    shell::window_places::stop();
     Ok(ExitCode::SUCCESS)
 }
 

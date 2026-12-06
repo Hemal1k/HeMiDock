@@ -18,6 +18,7 @@ pub mod toasts;
 pub mod tray;
 pub mod virtual_desktops;
 pub mod watchdog;
+pub mod window_places;
 pub mod zones;
 
 pub use app_rules::set as set_app_rules;

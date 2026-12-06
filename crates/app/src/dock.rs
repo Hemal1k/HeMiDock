@@ -3438,6 +3438,8 @@ impl Dock {
                     .watch_clipboard(self.look().settings.search_clipboard);
                 self.watch_launcher()?;
                 self.apply_toasts();
+                // windows Windows moved only for the dock go back; no outline around the windows when it is off
+                shell::window_places::apply(true, !self.look().settings.dock_outline);
                 REMOVE_READ_MAIL.store(self.look().settings.remove_read_mail, Ordering::Relaxed);
                 if !self.look().tick() {
                     return Ok(());
