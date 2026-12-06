@@ -294,7 +294,7 @@ pub fn connect(ssid: &str, key: Option<&str>, automatic: bool) -> Outcome {
 }
 
 /// The folders of the profiles with a key for netsh start so (in %TEMP%).
-const TEMP_PREFIX: &str = "HeMiDockRs-wifi-";
+const TEMP_PREFIX: &str = "HeMiDock-wifi-";
 
 /// Text for XML.
 fn escape(text: &str) -> String {

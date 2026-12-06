@@ -770,6 +770,6 @@ Keyboard shortcuts	Klávesové zkratky
 Opens Start with the search	Otevře Start s hledáním
 Menu of the Start button	Nabídka tlačítka Start
 Force quit	Vynutit ukončení
-Not in HeMiDockRs yet	V HeMiDockRs zatím není
+Not available yet	Zatím není k dispozici
 Open HeMi Launcher	Otevřít HeMi Launcher
 Choose a colour	Vybrat barvu

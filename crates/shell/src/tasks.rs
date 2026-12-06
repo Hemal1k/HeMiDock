@@ -149,7 +149,7 @@ pub struct Tasks(Rc<State>);
 impl Tasks {
     /// `changed` is called when the windows may be different.
     pub fn new(changed: impl Fn() + 'static) -> Result<Tasks> {
-        const CLASS: PCWSTR = w!("HeMiDockRs.Tasks");
+        const CLASS: PCWSTR = w!("HeMiDock.Tasks");
         // SAFETY: plain calls; the window procedure lives as long as the program.
         let (window, message) = unsafe {
             let instance: HINSTANCE = GetModuleHandleW(None)?.into();

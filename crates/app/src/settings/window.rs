@@ -22,11 +22,7 @@ use crate::control::{
 use shell::keys;
 use std::sync::atomic::Ordering;
 
-pub const TITLE: &str = if logic::brand::PRODUCTION {
-    "HeMiDock settings"
-} else {
-    "HeMiDockRs settings"
-};
+pub const TITLE: &str = "HeMiDock settings";
 
 /// The list of the pages.
 const NAV: f32 = 270.0;
@@ -1087,7 +1083,7 @@ impl SettingsWindow {
                 }
             }
             Row::Info(text) => p.text(text, r, BODY_END, c.text2),
-            Row::Later => p.text(t("Not in HeMiDockRs yet"), r, BODY_END, c.text2),
+            Row::Later => p.text(t("Not available yet"), r, BODY_END, c.text2),
             Row::Nav(_) => p.glyph('\u{E76C}', r, 12.0, c.text),
             Row::Picture => {
                 let shown = Rect::new(r.x, r.y + (BOX - 28.0) / 2.0, 28.0, 28.0);
@@ -2473,7 +2469,7 @@ fn control_place(gfx: &ui::Gfx, row: &Row, card: Rect, s: &Settings) -> Rect {
             middle(BOX + 6.0 + key, BOX)
         }
         Row::Info(text) => middle(gfx.measure(text, BODY) + 2.0, 20.0),
-        Row::Later => middle(gfx.measure(t("Not in HeMiDockRs yet"), BODY) + 2.0, 20.0),
+        Row::Later => middle(gfx.measure(t("Not available yet"), BODY) + 2.0, 20.0),
         Row::Quick(..) => middle(124.0, BOX),
         Row::Nav(_) => middle(20.0, BOX),
         Row::Item(List::Places, ..) => middle(100.0, BOX),

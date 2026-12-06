@@ -52,7 +52,7 @@ pub enum Row {
     Key(&'static str),
     /// A text without a setting (the version).
     Info(String),
-    /// A part of the page HeMiDockRs does not have yet: only its title.
+    /// A part of the page the Rust version does not have yet: only its title.
     Later,
     /// The part (false) or quick button at this place of the control center: arrows and a switch.
     Quick(bool, usize),
@@ -994,7 +994,7 @@ fn about(r: &mut Rows) {
     let version = if logic::brand::PRODUCTION {
         env!("CARGO_PKG_VERSION").to_string()
     } else {
-        format!("{} (HeMiDockRs)", env!("CARGO_PKG_VERSION"))
+        format!("{} (test)", env!("CARGO_PKG_VERSION"))
     };
     r.add("Version", None, Row::Info(version));
     r.header("Links");

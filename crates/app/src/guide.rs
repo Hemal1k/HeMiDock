@@ -781,7 +781,7 @@ impl Guide {
                     }
                     Control::Later => {
                         let style = Style::new(Font::Text, 13.0, Align::End);
-                        p.text(t("Not in HeMiDockRs yet"), control, style, c.text2);
+                        p.text(t("Not available yet"), control, style, c.text2);
                     }
                 }
             }

@@ -430,7 +430,7 @@ mod tests {
     fn the_rules() {
         // 3 s of a 5 s tick is a hog, 2 s not
         assert!(hog(30_000_000) && !hog(20_000_000));
-        assert!(kept("Discord.exe") && kept("svchost.exe") && kept("HeMiDockRs.exe"));
+        assert!(kept("Discord.exe") && kept("svchost.exe") && kept("HeMiDock.exe"));
         assert!(!kept("Code.exe"));
         let c = Changed {
             pid: 1234,

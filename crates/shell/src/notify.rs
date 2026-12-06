@@ -1,4 +1,4 @@
-//! A notification of Windows under the own app id of the test version (`HeMi.HeMiDockRs`, not the one of HeMiDock): the
+//! A notification of Windows under the own app id of the test version (`HeMi.HeMiDock`): the
 //! balloons of the icons of the notification area become notifications, so their message is not lost (asked
 //! 2026-12-06: HeMiDock takes them and shows nothing).
 
@@ -61,7 +61,7 @@ pub fn xml(title: &str, text: &str, app: &str) -> String {
 /// Shows a notification of Windows (on any thread).
 pub fn toast(title: &str, text: &str, app: &str) -> bool {
     let key = format!(r"Software\Classes\AppUserModelId\{APP_ID}");
-    write_user(&key, "DisplayName", "HeMiDock (Rust)");
+    write_user(&key, "DisplayName", "HeMiDock");
     if let Some(icon) = ICON.get() {
         write_user(&key, "IconUri", icon);
     }

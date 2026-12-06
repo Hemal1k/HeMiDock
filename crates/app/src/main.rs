@@ -43,7 +43,7 @@ use windows::core::{HSTRING, Result};
 
 /// The title of the main window, `--exit` finds it by this.
 const TITLE: &str = logic::brand::NAME;
-const USAGE: &str = "HeMiDockRs [--config FOLDER] [--monitor X,Y] [--seconds N] [--hide-taskbar] [--tray] [--exit]      [--open start|search|control|calendar|settings[:PAGE]] [--wait-pid PID] [--workspace NAME] [--pin-start FILE] [--startup] [--measure] | --check [FILE]";
+const USAGE: &str = "HeMiDock [--config FOLDER] [--monitor X,Y] [--seconds N] [--hide-taskbar] [--tray] [--exit]      [--open start|search|control|calendar|settings[:PAGE]] [--wait-pid PID] [--workspace NAME] [--pin-start FILE] [--startup] [--measure] | --check [FILE]";
 
 #[derive(Default)]
 struct Options {
@@ -205,11 +205,6 @@ fn start(o: Options) -> Result<ExitCode> {
     logic::text::set_czech(czech(settings.language));
     diag::watch_panics();
     diag::apply(settings.debug_mode, save.as_deref());
-    // two docks would fight for the taskbar
-    if !logic::brand::PRODUCTION && runs(&HSTRING::from("HeMiDock_SingleInstance")) {
-        eprintln!("HeMiDock is running, close it first.");
-        return Ok(ExitCode::from(2));
-    }
     // a profile with a Wi-Fi key left in %TEMP% by a crash
     std::thread::spawn(system::wifi::wipe_leftovers);
     // SAFETY: plain calls; the mutex stays until the program ends.

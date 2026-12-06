@@ -1,14 +1,12 @@
 // Embeds the icon, the version info and the manifest into the exe (as `ApplicationIcon` and `app.manifest` of the
-// original). The test build is named HeMiDockRs, the production build (feature `production`) HeMiDock.
+// original). Both builds are named HeMiDock.
 fn main() {
     println!("cargo:rerun-if-changed=../../assets/HeMiDock.ico");
     println!("cargo:rerun-if-changed=build.rs");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
-    // the production build replaces HeMiDock and carries its names (the installer names the file HeMiDock.exe)
-    let production = std::env::var_os("CARGO_FEATURE_PRODUCTION").is_some();
-    let name = if production { "HeMiDock" } else { "HeMiDockRs" };
+    let name = "HeMiDock";
     let mut res = winresource::WindowsResource::new();
     res.set_icon("../../assets/HeMiDock.ico")
         .set("FileDescription", name)

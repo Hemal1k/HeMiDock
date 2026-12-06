@@ -258,7 +258,7 @@ impl Waker {
     }
 }
 
-const CLASS: PCWSTR = w!("HeMiDockRs");
+const CLASS: PCWSTR = w!("HeMiDock");
 
 impl Window {
     pub fn new(ui: &Rc<Ui>, title: &str, kind: WindowKind) -> Result<Rc<Window>> {

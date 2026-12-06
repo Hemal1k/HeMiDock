@@ -262,15 +262,15 @@ fn overlay() -> Option<HWND> {
         RegisterClassW(&WNDCLASSW {
             lpfnWndProc: Some(procedure),
             hInstance: instance,
-            lpszClassName: w!("HeMiDockRs.Zones"),
+            lpszClassName: w!("HeMiDock.Zones"),
             ..Default::default()
         });
         let ex =
             WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
         CreateWindowExW(
             ex,
-            w!("HeMiDockRs.Zones"),
-            w!("HeMiDockRs zones"),
+            w!("HeMiDock.Zones"),
+            w!("HeMiDock zones"),
             WS_POPUP,
             0,
             0,
