@@ -449,6 +449,7 @@ mod tests {
                     "Daft Punk – Get Lucky (feat. Pharrell Williams and Nile Rodgers)".into(),
                     true,
                 )),
+                lighter: false,
             };
             let hot = Some(dock::top_bar::Hit::Clock);
             let shot = dock::top_bar::picture(&view, 1920.0, hot, gfx, &colors, back)?;

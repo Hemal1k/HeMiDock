@@ -315,6 +315,7 @@ impl TopBar {
                 .borrow()
                 .clone()
                 .filter(|_| d.look().settings.top_bar_media),
+            lighter: self.window.ui().lighter(),
         }
     }
 
@@ -1031,6 +1032,8 @@ pub struct View {
     pub desks: shell::virtual_desktops::Desktops,
     /// What plays ("Artist – title") and whether it plays; None when nothing (or not shown).
     pub media: Option<(String, bool)>,
+    /// The lighter drawing is on (by hand, on battery, or with an old graphics driver).
+    pub lighter: bool,
 }
 
 /// The width of a part, 0 when it is not shown.
@@ -1172,7 +1175,7 @@ fn paint(
 ) {
     let s = &v.settings;
     // a line along the lower edge (with the outline)
-    if s.dock_outline || s.low_graphics_on {
+    if s.dock_outline || v.lighter {
         p.fill(Rect::new(0.0, h - 1.0, w, 1.0), 0.0, c.divider);
     }
     for &(hit, r) in hits {
