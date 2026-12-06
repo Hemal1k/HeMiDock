@@ -24,6 +24,8 @@ pub struct Appointment {
     pub all_day: bool,
     pub id: String,
     pub store: String,
+    /// The calendar in the order of Outlook (hidden ones counted too): its colour in the calendar of the clock.
+    pub calendar: usize,
 }
 
 /// The classic Outlook is installed (its automation interface is registered).
@@ -265,13 +267,13 @@ pub fn appointments(
 ) -> Result<Vec<Appointment>> {
     with_outlook(move |ns| {
         let mut all = vec![];
-        for folder in calendars(ns) {
+        for (calendar, folder) in calendars(ns).into_iter().enumerate() {
             let name = folder.text("Name");
             if hidden.iter().any(|h| h.eq_ignore_ascii_case(&name)) || all.len() >= 400 {
                 continue;
             }
             let store = folder.text("StoreID");
-            let _ = read_folder(&folder, &store, from, to, local_to_utc, &mut all);
+            let _ = read_folder(&folder, &store, calendar, from, to, local_to_utc, &mut all);
         }
         Ok(all)
     })
@@ -280,6 +282,7 @@ pub fn appointments(
 fn read_folder(
     folder: &Object,
     store: &str,
+    calendar: usize,
     from: i64,
     to: i64,
     local_to_utc: fn(i64) -> i64,
@@ -316,6 +319,7 @@ fn read_folder(
                     .is_some_and(|v| bool::try_from(&v).unwrap_or(false)),
                 id: a.text("EntryID"),
                 store: store.to_string(),
+                calendar,
             });
         }
         if into.len() >= 400 {

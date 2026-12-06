@@ -117,8 +117,27 @@ fn read_events(source: &str, page: i64, cache: &Mutex<Read>) -> Option<Vec<ics::
 /// A page read from Outlook: its first day, the hidden calendars, when, the appointments.
 type OutlookPage = (i64, String, std::time::Instant, Vec<ics::Event>);
 
+/// An appointment of Outlook by its subject and start: its id, store and calendar.
+type OutlookKey = (String, i64, String, String, usize);
+
 /// The appointments of Outlook by their subject and start: their id and store, to open them.
-static OUTLOOK_IDS: Mutex<Vec<(String, i64, String, String)>> = Mutex::new(vec![]);
+static OUTLOOK_IDS: Mutex<Vec<OutlookKey>> = Mutex::new(vec![]);
+
+/// The colour of a calendar of Outlook, as the original: the first one in the accent colour, the others each their own.
+fn calendar_color(e: &ics::Event, accent: Color) -> Color {
+    const COLORS: [u32; 6] = [0x3FB950, 0xD29922, 0xE5534B, 0xAF7BFF, 0x36D1C4, 0xFF7AB6];
+    let calendar = {
+        let ids = OUTLOOK_IDS.lock().unwrap_or_else(PoisonError::into_inner);
+        ids.iter()
+            .find(|k| k.0 == e.summary && k.1 == e.start)
+            .map_or(0, |k| k.4)
+    };
+    if calendar == 0 {
+        return accent;
+    }
+    let c = COLORS[(calendar - 1) % COLORS.len()];
+    Color(0xFF00_0000 | c)
+}
 
 /// The id and store of an appointment of Outlook shown now.
 fn outlook_id(e: &ics::Event) -> Option<(String, String)> {
@@ -162,7 +181,14 @@ fn outlook_events(page: i64, hidden: &str) -> Option<Vec<ics::Event>> {
         }
         for a in &found {
             if !ids.iter().any(|k| k.0 == a.subject && k.1 == a.start) {
-                ids.push((a.subject.clone(), a.start, a.id.clone(), a.store.clone()));
+                let key = (
+                    a.subject.clone(),
+                    a.start,
+                    a.id.clone(),
+                    a.store.clone(),
+                    a.calendar,
+                );
+                ids.push(key);
             }
         }
     }
@@ -823,7 +849,7 @@ impl Calendar {
                     p.fill(
                         Rect::new(row.x, row.y + 4.0, 3.0, row.h - 8.0),
                         1.5,
-                        c.accent,
+                        calendar_color(&e, c.accent),
                     );
                     let time = if e.all_day {
                         t("All day").to_string()
