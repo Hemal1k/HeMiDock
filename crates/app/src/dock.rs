@@ -737,6 +737,23 @@ impl Dock {
                 eprintln!("{e}");
             }
         });
+        let (finds, opens) = (weak.clone(), weak.clone());
+        dock.start.set_dock_settings(crate::start::DockSettings {
+            find: Box::new(move |query| {
+                finds.upgrade().map_or(vec![], |d| {
+                    let s = d.look().settings.clone();
+                    d.settings_window.find(&s, query)
+                })
+            }),
+            open: Box::new(move |key| {
+                if let Some(d) = opens.upgrade() {
+                    let s = d.look().settings.clone();
+                    if let Err(e) = d.settings_window.open_found(&s, key) {
+                        eprintln!("{e}");
+                    }
+                }
+            }),
+        });
         let files = weak.clone();
         dock.settings_window.set_on_file(move |action| {
             if let Some(d) = files.upgrade()

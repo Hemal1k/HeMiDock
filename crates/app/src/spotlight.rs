@@ -325,6 +325,7 @@ impl Spotlight {
             What::Copy(_) => {
                 ui::copy_text(self.window.hwnd(), &item.key);
             }
+            What::DockSetting => self.start.open_dock_setting(&item.key),
             What::Folder(_) | What::App | What::Setting | What::Tool(_) => {
                 programs::open(&item.key, "", admin)
             }

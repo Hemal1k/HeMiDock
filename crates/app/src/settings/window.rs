@@ -434,6 +434,65 @@ impl SettingsWindow {
         *self.pages.borrow_mut() = pages::pages(&self.facts.borrow());
     }
 
+    /// The settings a search of Start finds (as `SettingsWindow.Find`): at most four, each its title, its place
+    /// ("Page › Section") and its key for `open_found`.
+    pub fn find(&self, settings: &Settings, query: &str) -> Vec<(String, String, String)> {
+        let simple = logic::search::simple(query);
+        let first = simple.split_whitespace().next().unwrap_or_default();
+        if first.chars().count() < 2 {
+            return vec![];
+        }
+        if self.pages.borrow().is_empty() {
+            self.rebuild();
+        }
+        let pages = self.pages.borrow();
+        let hits = pages::search(&pages, settings, &self.facts.borrow(), query);
+        hits.into_iter()
+            .take(4)
+            .map(|(n, i)| {
+                let page = &pages[n];
+                let section = page.items[..i]
+                    .iter()
+                    .rev()
+                    .find(|it| it.row == Row::Header)
+                    .map(|it| it.title);
+                let place = match section {
+                    Some(s) if !s.is_empty() => format!("{} › {}", t(page.title), t(s)),
+                    _ => t(page.title).to_string(),
+                };
+                (
+                    t(page.items[i].title).to_string(),
+                    place,
+                    format!("{n}:{i}"),
+                )
+            })
+            .collect()
+    }
+
+    /// Opens the page of a setting found in Start and points at it.
+    pub fn open_found(&self, settings: &Settings, key: &str) -> Result<()> {
+        self.open(settings, None)?;
+        let Some((n, i)) = key.split_once(':') else {
+            return Ok(());
+        };
+        let (Ok(n), Ok(i)) = (n.parse::<usize>(), i.parse::<usize>()) else {
+            return Ok(());
+        };
+        let more = self
+            .pages
+            .borrow()
+            .get(n)
+            .and_then(|p| p.items.get(i))
+            .map(|it| it.more);
+        let Some(more) = more else {
+            return Ok(());
+        };
+        self.go_to(n);
+        self.more_open.set(more);
+        self.show_row(i);
+        self.resize()
+    }
+
     fn go_to(&self, n: usize) {
         // a sub-page goes back to its page, a row that opens it sets where it came from
         let parent = self.pages.borrow().get(n).and_then(|p| p.parent);

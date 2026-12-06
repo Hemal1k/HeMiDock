@@ -474,6 +474,18 @@ pub struct Start {
     files_asked: RefCell<String>,
     files_came: FilesCame,
     on_files: RefCell<Option<Box<dyn Fn()>>>,
+    /// Finds the settings of the dock and opens one found (the settings window is the dock's).
+    dock_settings: RefCell<Option<DockSettings>>,
+}
+
+/// A setting of the dock found: its title, its place ("Page › Section"), its key.
+pub type Found = (String, String, String);
+
+/// How Start finds the settings of the dock and opens one by its key.
+#[allow(clippy::type_complexity)]
+pub struct DockSettings {
+    pub find: Box<dyn Fn(&str) -> Vec<Found>>,
+    pub open: Box<dyn Fn(&str)>,
 }
 
 type FilesCame = Arc<Mutex<Option<(String, Vec<shell::file_search::Found>)>>>;
@@ -557,6 +569,7 @@ impl Start {
             files_asked: RefCell::default(),
             files_came: Arc::default(),
             on_files: RefCell::default(),
+            dock_settings: RefCell::default(),
         });
         *start.me.borrow_mut() = Rc::downgrade(&start);
         let weak: Weak<Start> = Rc::downgrade(&start);
@@ -760,9 +773,26 @@ impl Start {
         *self.on_files.borrow_mut() = Some(Box::new(f));
     }
 
-    /// Files and folders of the index for the text, from a thread (once for each text).
+    pub fn set_dock_settings(&self, d: DockSettings) {
+        *self.dock_settings.borrow_mut() = Some(d);
+    }
+
+    /// Opens a setting of the dock found by the search.
+    pub fn open_dock_setting(&self, key: &str) {
+        if let Some(d) = &*self.dock_settings.borrow() {
+            (d.open)(key);
+        }
+    }
+
+    /// Files and folders of the index for the text, from a thread (once for each text); the settings of the dock at
+    /// once.
     fn ask_files(&self, query: &str) {
         let query = query.trim();
+        let dock = self.model.borrow().find.dock && self.model.borrow().dock.0 != query;
+        if dock && let Some(d) = &*self.dock_settings.borrow() {
+            let found = (d.find)(query);
+            self.model.borrow_mut().dock = (query.to_string(), found);
+        }
         if !self.model.borrow().find.files
             || query.chars().count() < 2
             || *self.files_asked.borrow() == query
@@ -1221,6 +1251,10 @@ impl Start {
             What::Copy(_) => {
                 ui::copy_text(self.window.hwnd(), &item.key);
                 self.close();
+            }
+            What::DockSetting => {
+                self.close();
+                self.open_dock_setting(&item.key);
             }
             What::App | What::Setting | What::Tool(_) => {
                 self.close();

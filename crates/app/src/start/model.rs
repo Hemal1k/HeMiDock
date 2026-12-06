@@ -41,6 +41,8 @@ pub enum What {
     Setting,
     /// A tool of Windows or a part of the Control Panel, with the file of its icon.
     Tool(String),
+    /// A setting of the dock: its page opens.
+    DockSetting,
 }
 
 impl What {
@@ -48,7 +50,7 @@ impl What {
     pub fn sign(&self) -> Option<char> {
         match self {
             What::Copy(sign) => Some(*sign),
-            What::Setting => Some('\u{E713}'),
+            What::Setting | What::DockSetting => Some('\u{E713}'),
             _ => None,
         }
     }
@@ -173,6 +175,8 @@ pub struct Model {
     pub clipboard: Vec<String>,
     /// Files and folders of the index for the search text they were found for (they come later, from a thread).
     pub files: (String, Vec<shell::file_search::Found>),
+    /// Settings of the dock for the search text they were found for: title, place, key.
+    pub dock: (String, Vec<(String, String, String)>),
 }
 
 /// What the search looks for: `SearchApps`, `SearchWindowsSettings`, `SearchConversions`, `SearchClipboard`.
@@ -183,6 +187,7 @@ pub struct Finding {
     pub conversions: bool,
     pub clipboard: bool,
     pub files: bool,
+    pub dock: bool,
 }
 
 impl Default for Finding {
@@ -193,6 +198,7 @@ impl Default for Finding {
             conversions: true,
             clipboard: false,
             files: true,
+            dock: true,
         }
     }
 }
@@ -205,6 +211,7 @@ impl Finding {
             conversions: s.search_conversions,
             clipboard: s.search_clipboard,
             files: s.search_files,
+            dock: s.search_dock_settings,
         }
     }
 }
@@ -633,6 +640,18 @@ impl Model {
                 rows.push(item(t(d.name).into(), d.target.into(), what, None));
             }
         }
+        let (asked, found) = &self.dock;
+        if self.find.dock && asked == typed && !found.is_empty() {
+            rows.push(Row::Heading(t("App settings").into()));
+            for (title, place, key) in found {
+                rows.push(item(
+                    title.clone(),
+                    key.clone(),
+                    What::DockSetting,
+                    Some(place.clone()),
+                ));
+            }
+        }
         // files and folders of the index, once they came for this text
         let (asked, files) = &self.files;
         if self.find.files && asked == typed {
@@ -731,6 +750,7 @@ mod tests {
                 conversions: false,
                 clipboard: false,
                 files: false,
+                dock: false,
             },
             ..Model::default()
         };
