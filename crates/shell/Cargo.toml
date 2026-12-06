@@ -9,6 +9,9 @@ logic.workspace = true
 [dependencies.windows]
 workspace = true
 features = [
+    "ApplicationModel",
+    "Management_Deployment",
+    "Foundation_Collections",
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",

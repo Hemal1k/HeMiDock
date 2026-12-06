@@ -16,6 +16,7 @@ mod taskbar;
 pub mod tasks;
 pub mod toasts;
 pub mod tray;
+pub mod uninstall;
 pub mod virtual_desktops;
 pub mod watchdog;
 pub mod window_places;

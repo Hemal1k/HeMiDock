@@ -1637,7 +1637,37 @@ impl Start {
                 (taskbar.set)(&key, !on)
             }));
         }
+        // like the Start menu of Windows: a Store app is removed after a question, a program runs its own uninstaller
+        let uninstall = exe.clone();
+        let mut tail = vec![];
         let exe = exe.or_else(|| (!item.key.starts_with("shell:")).then(|| item.key.clone()));
+        let key = item.key.clone();
+        let (me, name) = (self.me.borrow().clone(), item.name.clone());
+        if shell::uninstall::removable(&key) {
+            tail.push(MenuItem::line());
+            tail.push(MenuItem::new('\u{E74D}', t("Uninstall"), move || {
+                let Some(start) = me.upgrade() else { return };
+                let title = logic::text::t1("Uninstall {0}", &name);
+                let text = t("This app and its data will be removed from this PC.");
+                if crate::dialogs::confirm(start.window.hwnd(), &title, text) {
+                    start.window.hide();
+                    let key = key.clone();
+                    std::thread::spawn(move || shell::uninstall::remove(&key));
+                }
+            }));
+        } else if uninstall.is_some()
+            || key.starts_with("shell:")
+            || key.to_lowercase().ends_with(".lnk")
+        {
+            tail.push(MenuItem::line());
+            let file = uninstall.or_else(|| exe.clone());
+            tail.push(MenuItem::new('\u{E74D}', t("Uninstall"), move || {
+                if let Some(start) = me.upgrade() {
+                    start.window.hide();
+                }
+                shell::uninstall::run_uninstaller(file.as_deref());
+            }));
+        }
         if let Some(exe) = exe {
             items.push(MenuItem::new(
                 '\u{ED43}',
@@ -1647,6 +1677,7 @@ impl Start {
                 },
             ));
         }
+        items.extend(tail);
         drop(model);
         let mut at = POINT::default();
         // SAFETY: a local struct.
