@@ -34,7 +34,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VIRTUAL_KEY, VK_D, VK_LWIN, VK_R, VK_SHIFT, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetForegroundWindow, GetWindowRect, IsIconic,
+    GetCursorPos, GetForegroundWindow, GetWindowRect, IsIconic, WindowFromPoint,
 };
 use windows::core::Result;
 
@@ -1830,7 +1830,8 @@ impl Dock {
             usb,
             clock,
         }));
-        self.point(None)?;
+        // drawn again under a resting mouse (a window title changed): the highlight stays
+        self.point(self.mouse_here())?;
         self.update_bin(true)?;
         self.draw_buttons()?;
         self.draw_marks()?;
@@ -2108,6 +2109,22 @@ impl Dock {
         let desks = (0..p.desks.len()).map(Part::Desk);
         let mut parts = single.chain(extras).chain(apps).chain(tray).chain(desks);
         parts.find(|part| place_of(p, *part).is_some_and(|r| r.contains(x, y)))
+    }
+
+    /// The mouse over the dock, in its points; none while something is dragged.
+    fn mouse_here(&self) -> Option<(f32, f32)> {
+        if self.drag.get().is_some()
+            || self.tray_drag.get().is_some()
+            || self.sizing.get().is_some()
+        {
+            return None;
+        }
+        let (c, r, s) = (cursor(), self.window.bounds(), self.window.scale());
+        let inside = c.x >= r.left && c.x < r.right && c.y >= r.top && c.y < r.bottom;
+        // SAFETY: a plain call.
+        let ours = unsafe { WindowFromPoint(c) } == self.window.hwnd();
+        (inside && ours && self.window.visible())
+            .then(|| ((c.x - r.left) as f32 / s, (c.y - r.top) as f32 / s))
     }
 
     /// The highlight and the magnification for the mouse at `at`.
