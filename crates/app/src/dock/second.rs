@@ -36,6 +36,9 @@ pub struct SecondDock {
     /// The icons read again at the size of this monitor, when its scale is bigger than that of the main one.
     icons: RefCell<super::IconsAt>,
     icons_px: Cell<u32>,
+    /// A pin pressed and maybe dragged: its entry, its place among the pins, where it was pressed (along the dock)
+    /// and whether it moves (as on the main dock).
+    drag: Cell<Option<(usize, usize, f32, bool)>>,
 }
 
 /// After a while over an app with windows: its previews (as on the main dock).
@@ -63,6 +66,7 @@ impl SecondDock {
             magnifying: Cell::default(),
             icons: RefCell::default(),
             icons_px: Cell::default(),
+            drag: Cell::default(),
         });
         let weak: Weak<dyn Handler> = Rc::downgrade(&me) as Weak<SecondDock>;
         me.window.set_handler(weak);
@@ -315,7 +319,37 @@ impl SecondDock {
                 .map(|(x, y)| if places.vertical { y } else { x });
             let zoom =
                 |r: &Rect| along.map_or(1.0, |a| look.sizes.magnified(a - places.middle(*r)));
+            let dragged = self.drag.get().filter(|d| d.3);
             for (i, r) in places.apps.iter().enumerate() {
+                // the dragged pin follows the mouse, a line shows where it goes
+                if let (Some((entry, pin, _, _)), Some((mx, my))) = (dragged, self.mouse.get())
+                    && entry == i
+                {
+                    let along = if places.vertical { my } else { mx };
+                    let lying = places.lying(&places.apps);
+                    let l = lying[i];
+                    let at = (along - l.w / 2.0).clamp(0.0, places.width - l.w);
+                    let moved = if places.vertical {
+                        Rect::new(r.x, at, r.w, r.h)
+                    } else {
+                        Rect::new(at, r.y, r.w, r.h)
+                    };
+                    p.at(moved.x, moved.y, |p| match &own {
+                        Some(icons) => look.app_with(p, i, r.w, r.h, &c, icons[i].as_ref()),
+                        None => look.app(p, i, r.w, r.h, &c),
+                    });
+                    if let Some((_, line)) =
+                        crate::apps::drop_place(&look.entries, &lying, pin, along)
+                    {
+                        let mark = if places.vertical {
+                            Rect::new(l.y, line - 1.0, look.sizes.slot, 2.0)
+                        } else {
+                            Rect::new(line - 1.0, l.y, 2.0, look.sizes.slot)
+                        };
+                        p.fill(mark, 1.0, c.accent);
+                    }
+                    continue;
+                }
                 p.zoomed(zoom(r), r.x + r.w / 2.0, r.y + r.h / 2.0, |p| {
                     p.at(r.x, r.y, |p| match &own {
                         Some(icons) => look.app_with(p, i, r.w, r.h, &c, icons[i].as_ref()),
@@ -328,6 +362,12 @@ impl SecondDock {
                 look.clock(p, r, &c);
             }
         })
+    }
+
+    /// A point of the window along the dock (down in a side dock).
+    fn along(&self, x: f32, y: f32) -> f32 {
+        let vertical = self.places.borrow().as_ref().is_some_and(|p| p.vertical);
+        if vertical { y } else { x }
     }
 
     fn under(&self, x: f32, y: f32) -> Option<Part> {
@@ -473,6 +513,24 @@ impl SecondDock {
 
     fn handle(&self, e: Event) -> Result<()> {
         match e {
+            Event::Move(x, y) if self.drag.get().is_some() => {
+                self.mouse.set(Some((x, y)));
+                if let Some((entry, pin, from, moving)) = self.drag.get() {
+                    let along = self.along(x, y);
+                    if !moving && (along - from).abs() >= super::DRAG_START {
+                        self.drag.set(Some((entry, pin, from, true)));
+                        self.tip(None);
+                        self.magnifying.set(false);
+                        if let Some(d) = self.dock() {
+                            d.preview.hide();
+                        }
+                    }
+                    if self.drag.get().is_some_and(|d| d.3) {
+                        self.redraw()?;
+                    }
+                }
+            }
+            Event::Leave if self.drag.get().is_some() => {}
             Event::Move(x, y) => {
                 let hot = self.under(x, y);
                 self.mouse.set(Some((x, y)));
@@ -515,11 +573,48 @@ impl SecondDock {
                     d.preview.hide();
                 }
             }
-            Event::Down(_, x, y) => {
+            Event::Down(b, x, y) => {
                 self.tip(None);
-                self.pressed.set(self.under(x, y));
+                let part = self.under(x, y);
+                self.pressed.set(part);
+                // a pin can be dragged to another place, as on the main dock
+                if let (Button::Left, Some(Part::App(i)), Some(d)) = (b, part, self.dock())
+                    && let Some(pin) = d.look().entries.get(i).and_then(|e| e.pin)
+                {
+                    self.drag.set(Some((i, pin, self.along(x, y), false)));
+                    self.window.capture();
+                }
+            }
+            Event::Up(_, x, y) if self.drag.get().is_some_and(|d| d.3) => {
+                let Some((_, pin, _, _)) = self.drag.take() else {
+                    return Ok(());
+                };
+                self.window.release_capture();
+                self.pressed.set(None);
+                let along = self.along(x, y);
+                if let Some(d) = self.dock() {
+                    let look = d.look();
+                    let place = self.places.borrow().as_ref().and_then(|p| {
+                        crate::apps::drop_place(&look.entries, &p.lying(&p.apps), pin, along)
+                    });
+                    drop(look);
+                    if let Some((to, _)) = place
+                        && to != pin
+                    {
+                        d.change_pins(|pins| {
+                            let moved = pins.remove(pin);
+                            pins.insert(to.min(pins.len()), moved);
+                        })?;
+                    }
+                    // all docks drawn again with the new order (or the pin back in its place)
+                    d.build()?;
+                }
+                self.build()?;
             }
             Event::Up(button, x, y) => {
+                if self.drag.take().is_some() {
+                    self.window.release_capture();
+                }
                 let part = self.under(x, y);
                 if self.pressed.take() == part
                     && let (Some(part), Some(d)) = (part, self.dock())
