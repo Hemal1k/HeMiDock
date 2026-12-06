@@ -22,6 +22,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use system::Watch;
 use ui::anchor::Side;
@@ -114,6 +115,45 @@ const SMALL_TEXT: Style = status::SMALL_TEXT;
 
 fn badge_text(n: usize) -> String {
     if n > 99 { "99+".into() } else { n.to_string() }
+}
+
+/// New mail in Outlook (the envelope on its icon), and that it changed since the dock looked.
+static NEW_MAIL: AtomicBool = AtomicBool::new(false);
+static MAIL_CHANGED: AtomicBool = AtomicBool::new(false);
+/// Settings → Clock: the notifications of read mail go (read by the mail thread).
+static REMOVE_READ_MAIL: AtomicBool = AtomicBool::new(false);
+
+/// The app is the classic Outlook.
+fn is_mail(e: &Entry) -> bool {
+    e.program
+        .as_deref()
+        .is_some_and(|p| p.to_lowercase().ends_with("outlook.exe"))
+}
+
+/// The unread mail, asked every 4 seconds on a thread of its own (Outlook only while it runs, it is never started for
+/// that); when some was read, its notifications may go.
+fn watch_mail(waker: ui::Waker) {
+    std::thread::Builder::new()
+        .name("Mail".into())
+        .spawn(move || {
+            let mut watch = system::outlook::MailWatch::default();
+            loop {
+                let (changed, fewer) = watch.take(system::outlook::mail_now());
+                if changed {
+                    NEW_MAIL.store(watch.has_mail(), Ordering::Relaxed);
+                    MAIL_CHANGED.store(true, Ordering::Relaxed);
+                    waker.wake();
+                }
+                if fewer && REMOVE_READ_MAIL.load(Ordering::Relaxed) {
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs() as i64);
+                    system::outlook::remove_read_notifications(system::web::utc_to_local(now));
+                }
+                std::thread::sleep(Duration::from_secs(4));
+            }
+        })
+        .ok();
 }
 
 impl Look {
@@ -260,6 +300,12 @@ impl Look {
                 let (x, y) = (at.x + half + 3.0, at.y + half + 3.0);
                 p.picture(&picture, Rect::new(x, y, half, half));
             }
+        } else if NEW_MAIL.load(Ordering::Relaxed) && is_mail(e) {
+            // the overlay of Outlook goes to the hidden taskbar of Windows: the own envelope
+            let d = size * 0.48;
+            let badge = Rect::new(at.x + size - d + 3.0, at.y - 3.0, d, d);
+            p.fill(badge, d / 2.0, c.accent);
+            p.glyph('\u{E715}', badge, size * 0.26, Color(0xFFFF_FFFF));
         }
     }
 
@@ -591,6 +637,7 @@ impl Dock {
         // the virtual desktops: Windows tells when they change
         let desks_waker = window.waker();
         shell::virtual_desktops::watch(move || desks_waker.wake());
+        watch_mail(window.waker());
         apply_keys(&settings);
         // the quick search has a shortcut by default, so the hook is always on, as in the original; only in place of
         // the taskbar while this is a test
@@ -1119,6 +1166,16 @@ impl Dock {
         }
         let pixels = icon.icon.and_then(|h| ui::icon_pixels(h.get(), 32).ok());
         Some(pixels.map_or(0, |p| system::security::state_of(&p.data, p.w, p.h)))
+    }
+
+    /// New mail came or was seen: the icons of Outlook again.
+    fn update_mail(&self) -> Result<()> {
+        if !MAIL_CHANGED.swap(false, Ordering::Relaxed) {
+            return Ok(());
+        }
+        let look = self.look();
+        let outlook = (0..look.entries.len()).filter(|&i| is_mail(&look.entries[i]));
+        outlook.into_iter().try_for_each(|i| self.draw_app(i))
     }
 
     /// The notifications of Windows: where they go now and the clock they go to (kept while the dock is hidden).
@@ -3338,6 +3395,7 @@ impl Dock {
                 self.check_full_screen()?;
                 self.take_weather()?;
                 self.update_desks()?;
+                self.update_mail()?;
                 self.update_language()
             }
             // nothing moves under a pressed button, the click would be lost
@@ -3380,6 +3438,7 @@ impl Dock {
                     .watch_clipboard(self.look().settings.search_clipboard);
                 self.watch_launcher()?;
                 self.apply_toasts();
+                REMOVE_READ_MAIL.store(self.look().settings.remove_read_mail, Ordering::Relaxed);
                 if !self.look().tick() {
                     return Ok(());
                 }

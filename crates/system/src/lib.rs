@@ -11,6 +11,7 @@ pub mod media;
 pub mod monitor;
 mod network;
 pub mod notifications;
+pub mod outlook;
 pub mod power;
 mod privacy;
 pub mod quick;

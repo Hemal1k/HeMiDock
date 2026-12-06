@@ -114,6 +114,57 @@ fn read_events(source: &str, page: i64, cache: &Mutex<Read>) -> Option<Vec<ics::
     Some(calendar.events(page * DAY, (page + 42) * DAY, system::web::utc_to_local))
 }
 
+/// A page read from Outlook: its first day, the hidden calendars, when, the appointments.
+type OutlookPage = (i64, String, std::time::Instant, Vec<ics::Event>);
+
+/// The pages read from Outlook in the last 5 minutes (by their first day and the hidden calendars).
+static OUTLOOK_PAGES: Mutex<Vec<OutlookPage>> = Mutex::new(vec![]);
+
+/// The appointments of 42 days from `page` from the classic Outlook (the running one, or one started in the
+/// background), kept for 5 minutes so paging back and forth does not ask again; None when Outlook does not answer.
+fn outlook_events(page: i64, hidden: &str) -> Option<Vec<ics::Event>> {
+    let fresh = |p: &OutlookPage| p.0 == page && p.1 == hidden && p.2.elapsed().as_secs() < 5 * 60;
+    if let Some(kept) = OUTLOOK_PAGES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .find(|p| fresh(p))
+    {
+        return Some(kept.3.clone());
+    }
+    let names = hidden
+        .split('|')
+        .filter(|n| !n.is_empty())
+        .map(String::from)
+        .collect();
+    let found = system::outlook::appointments(
+        page * DAY,
+        (page + 42) * DAY,
+        names,
+        system::web::local_to_utc,
+    )
+    .ok()?;
+    let events: Vec<ics::Event> = found
+        .into_iter()
+        .map(|a| ics::Event {
+            summary: a.subject,
+            location: a.location,
+            start: a.start,
+            end: a.end,
+            all_day: a.all_day,
+        })
+        .collect();
+    let mut kept = OUTLOOK_PAGES.lock().unwrap_or_else(PoisonError::into_inner);
+    kept.retain(|p| p.2.elapsed().as_secs() < 5 * 60 && !(p.0 == page && p.1 == hidden));
+    kept.push((
+        page,
+        hidden.to_string(),
+        std::time::Instant::now(),
+        events.clone(),
+    ));
+    Some(events)
+}
+
 /// The head of the notifications, the place of "No new notifications", the most the list takes.
 const NOTES_HEAD: f32 = 32.0;
 const NOTES_EMPTY: f32 = 65.0;
@@ -630,7 +681,8 @@ impl Calendar {
     /// The notifications came: without the ones dismissed here; ids that Windows no longer has are forgotten.
     fn events_on(&self) -> bool {
         let s = self.settings.borrow();
-        s.calendar_source == 2 && !s.calendar_ics.trim().is_empty()
+        (s.calendar_source == 2 && !s.calendar_ics.trim().is_empty())
+            || (s.calendar_source == 1 && system::outlook::available())
     }
 
     /// The appointments of the page shown, on a thread of its own, when not there yet.
@@ -641,14 +693,21 @@ impl Calendar {
             return;
         }
         self.loading.set(Some(page));
-        let source = self.settings.borrow().calendar_ics.clone();
+        let (source, outlook) = {
+            let s = self.settings.borrow();
+            let hidden = (s.calendar_source == 1).then(|| s.outlook_calendars_hidden.clone());
+            (s.calendar_ics.clone(), hidden)
+        };
         let (into, read, waker) = (
             self.events_came.clone(),
             self.read.clone(),
             self.window.waker(),
         );
         std::thread::spawn(move || {
-            let events = read_events(&source, page, &read);
+            let events = match outlook {
+                Some(hidden) => outlook_events(page, &hidden),
+                None => read_events(&source, page, &read),
+            };
             *into.lock().unwrap_or_else(PoisonError::into_inner) = Some((page, events));
             waker.wake();
         });

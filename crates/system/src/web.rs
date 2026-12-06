@@ -45,6 +45,11 @@ fn number_after(text: &str, key: &str) -> Option<f64> {
 /// Between 1601 and 1970 in seconds.
 const EPOCH: i64 = 11_644_473_600;
 
+/// Seconds since 1970 on the clock of the user to UTC (the offset of that moment).
+pub fn local_to_utc(local: i64) -> i64 {
+    local - (utc_to_local(local) - local)
+}
+
 /// Seconds since 1970 in UTC to the same on the clock of the user (with summer time of that day).
 pub fn utc_to_local(utc: i64) -> i64 {
     let ticks = (utc + EPOCH) * 10_000_000;

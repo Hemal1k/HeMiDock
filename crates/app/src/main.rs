@@ -151,7 +151,18 @@ fn start(o: Options) -> Result<ExitCode> {
     // only the copy for tests is written to
     let save = o.config.is_none().then(config::test_folder);
     let folder = o.config.unwrap_or_else(config::test_folder);
-    let (settings, pins) = load(&folder);
+    let (mut settings, pins) = load(&folder);
+    // the classic Outlook on this PC and no source of appointments yet: its calendar is shown, once (written only into
+    // the test copy)
+    if let Some(save) = &save
+        && !settings.outlook_offered
+    {
+        settings.outlook_offered = true;
+        if settings.calendar_source == 0 && system::outlook::available() {
+            settings.calendar_source = 1;
+        }
+        let _ = std::fs::write(save.join("settings.json"), settings.to_json());
+    }
     logic::text::set_czech(czech(settings.language));
     // two docks would fight for the taskbar
     if runs(w!("HeMiDock_SingleInstance")) {

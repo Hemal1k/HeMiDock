@@ -92,6 +92,24 @@ pub fn list_if_allowed() -> Option<Vec<(u32, i64)>> {
     Some(all.into_iter().filter_map(read).collect())
 }
 
+/// The notifications, only when Windows already allowed it (the dock never asks for it here). Waits for Windows.
+pub fn list_full_if_allowed() -> Option<Vec<Note>> {
+    let listener = UserNotificationListener::Current().ok()?;
+    if listener.GetAccessStatus().ok()? != UserNotificationListenerAccessStatus::Allowed {
+        return None;
+    }
+    let all = listener
+        .GetNotificationsAsync(NotificationKinds::Toast)
+        .ok()?
+        .join()
+        .ok()?;
+    Some(
+        all.into_iter()
+            .filter_map(|n| read(&n).ok().flatten())
+            .collect(),
+    )
+}
+
 /// Now in 100 ns since 1601 (UTC), as the times of the notifications.
 pub fn now() -> i64 {
     // SAFETY: a plain call.
