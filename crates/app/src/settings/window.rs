@@ -119,6 +119,8 @@ struct View {
 }
 
 type Change = Box<dyn Fn(&dyn Fn(&mut Settings))>;
+/// The places found for a text of the city: the text, the names.
+type Cities = std::sync::Arc<std::sync::Mutex<Option<(String, Vec<String>)>>>;
 type TraySource = Box<dyn Fn() -> Vec<String>>;
 /// The file names of the apps with an open window.
 type AppsSource = Box<dyn Fn() -> Vec<String>>;
@@ -159,7 +161,12 @@ pub struct SettingsWindow {
     recording: Cell<Option<usize>>,
     /// Said under a shortcut: a key that cannot be alone, or a shortcut taken from another action.
     note: RefCell<Option<(usize, String)>>,
+    /// The places found for the city typed (the text asked for, the names), from the thread of the search.
+    cities: Cities,
 }
+
+/// The timer of the search for cities: a short pause in typing first.
+const CITY_TIMER: usize = 41;
 
 impl SettingsWindow {
     pub fn new(ui: &Rc<Ui>) -> Result<Rc<SettingsWindow>> {
@@ -192,6 +199,7 @@ impl SettingsWindow {
             folder: RefCell::default(),
             preview: RefCell::default(),
             note: RefCell::default(),
+            cities: std::sync::Arc::default(),
         });
         *me.me.borrow_mut() = Rc::downgrade(&me);
         let weak: Weak<dyn Handler> = Rc::downgrade(&me) as Weak<SettingsWindow>;
@@ -1737,6 +1745,88 @@ impl SettingsWindow {
         }
     }
 
+    /// The row of the city of the weather is being typed in.
+    fn city_row(&self) -> Option<usize> {
+        let Focus::Row(i) = self.focus.get() else {
+            return None;
+        };
+        matches!(
+            self.item(i).map(|it| it.row),
+            Some(Row::Text("WeatherCity"))
+        )
+        .then_some(i)
+    }
+
+    /// Typed in the city: places are looked for after a short pause.
+    fn typed_city(&self) {
+        if self.city_row().is_some() {
+            self.window.timer(CITY_TIMER, 300);
+        }
+    }
+
+    /// The places for the text of the city, on a thread of its own (the name goes to Open-Meteo, as the setting says).
+    fn find_cities(&self) {
+        if self.city_row().is_none() {
+            return;
+        }
+        let text = self.field.borrow().text().trim().to_string();
+        if text.chars().count() < 2 {
+            return;
+        }
+        let (into, waker) = (self.cities.clone(), self.window.waker());
+        std::thread::spawn(move || {
+            let names = crate::weather::search(&text, 6)
+                .into_iter()
+                .map(|p| p.label)
+                .collect();
+            *into
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((text, names));
+            waker.wake();
+        });
+    }
+
+    /// The places came: a menu under the field, while the same text is still there.
+    fn offer_cities(&self) -> Result<()> {
+        let came = self
+            .cities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        let (Some((text, names)), Some(i)) = (came, self.city_row()) else {
+            return Ok(());
+        };
+        if names.is_empty() || self.field.borrow().text().trim() != text {
+            return Ok(());
+        }
+        let me = self.me.borrow().clone();
+        let items = names
+            .into_iter()
+            .map(|name| {
+                let me = me.clone();
+                MenuItem::new('\u{E707}', name.clone(), move || {
+                    if let Some(w) = me.upgrade() {
+                        w.choose_city(&name);
+                    }
+                })
+            })
+            .collect();
+        self.menu_under(i, |r| r, items)
+    }
+
+    /// A place of the menu: it is the city.
+    fn choose_city(&self, name: &str) {
+        if self.city_row().is_some() {
+            self.focus.set(Focus::Nothing);
+            self.field.borrow_mut().clear();
+        }
+        let value = serde_json::Value::String(name.to_string());
+        self.change(|s| {
+            s.set("WeatherCity", &value);
+        });
+        let _ = self.redraw();
+    }
+
     /// The text of a row is kept when the field is left.
     fn leave_field(&self) {
         let Focus::Row(i) = self.focus.get() else {
@@ -1862,6 +1952,7 @@ impl SettingsWindow {
             Event::Key(key, mods) if self.focus.get() != Focus::Nothing => {
                 if self.field.borrow_mut().key(self.window.hwnd(), key, mods) {
                     self.scroll.set(0.0);
+                    self.typed_city();
                     self.redraw()?;
                 }
             }
@@ -1870,8 +1961,14 @@ impl SettingsWindow {
                 if self.focus.get() == Focus::Search {
                     self.scroll.set(0.0);
                 }
+                self.typed_city();
                 self.redraw()?;
             }
+            Event::Timer(CITY_TIMER) => {
+                self.window.stop_timer(CITY_TIMER);
+                self.find_cities();
+            }
+            Event::Wake => self.offer_cities()?,
             _ => {}
         }
         Ok(())
