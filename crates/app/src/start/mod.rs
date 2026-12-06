@@ -787,15 +787,20 @@ impl Start {
         } else {
             m.unpin(key);
         }
+        drop(m);
+        self.save_pins();
+        // a group of one app is gone with the unpinned one
+        self.save_own();
+    }
+
+    /// `startpins.json` of the test copy.
+    fn save_pins(&self) {
         if let Some(folder) = &self.save {
-            let text = config::tray::write(&m.pins);
+            let text = config::tray::write(&self.model.borrow().pins);
             if let Err(e) = std::fs::write(folder.join("startpins.json"), text) {
                 crate::diag::error("startpins.json", &e.to_string());
             }
         }
-        drop(m);
-        // a group of one app is gone with the unpinned one
-        self.save_own();
     }
 
     /// The settings for the search (also of the quick search); old exchange rates are downloaded once.
@@ -1197,6 +1202,10 @@ impl Start {
             m.apps = apps;
             m.folders = folders;
             m.loaded = true;
+            if m.repair_stale(|k| shell::programs::name(k).is_some()) {
+                drop(m);
+                self.save_pins();
+            }
         }
         let rates = self
             .rates_came

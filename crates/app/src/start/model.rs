@@ -361,7 +361,44 @@ fn usage_bonus(n: u32) -> u32 {
 const MOST_APPS: usize = 8;
 
 impl Model {
-    /// The name of a pinned app: from the list of apps, else as the shell calls it.
+    /// Pins of apps Windows does not know any more point to the app of the same shortcut (by its program or its
+    /// name), as `StartPins.RepairStale` of the original; `known` = the shell has a name for the key. True when changed.
+    pub fn repair_stale(&mut self, known: impl Fn(&str) -> bool) -> bool {
+        const PREFIX: &str = "shell:AppsFolder\\";
+        let mut changed = false;
+        for i in 0..self.pins.len() {
+            let key = self.pins[i].clone();
+            let shell_key = key
+                .get(..PREFIX.len())
+                .is_some_and(|p| p.eq_ignore_ascii_case(PREFIX));
+            if !shell_key
+                || self.apps.iter().any(|a| a.key.eq_ignore_ascii_case(&key))
+                || known(&key)
+            {
+                continue;
+            }
+            let file = shell::catalog::start_menu_file(&key);
+            let name = shell::catalog::stem(&file);
+            let app = self
+                .apps
+                .iter()
+                .find(|a| {
+                    a.exe
+                        .as_deref()
+                        .is_some_and(|e| e.eq_ignore_ascii_case(&file))
+                })
+                .or_else(|| self.apps.iter().find(|a| a.name.eq_ignore_ascii_case(name)));
+            let Some(app) = app else { continue };
+            if self.pins.iter().any(|k| k.eq_ignore_ascii_case(&app.key)) {
+                continue;
+            }
+            crate::diag::write("Start", &format!("pin {key} now points to {}", app.key));
+            self.pins[i] = app.key.clone();
+            changed = true;
+        }
+        changed
+    }
+
     /// Pinned to Start, alone or in a group.
     pub fn is_pinned(&self, key: &str) -> bool {
         let same = |k: &String| k.eq_ignore_ascii_case(key);
@@ -455,10 +492,9 @@ impl Model {
             Some(a) => a.name.clone(),
             // a group of pins comes later
             None if key.starts_with("group:") => return None,
-            None => shell::programs::name(key).or_else(|| {
-                let file = key.rsplit('\\').next()?;
-                Some(file.trim_end_matches(".exe").to_string())
-            })?,
+            None => shell::programs::name(key)
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or_else(|| shell::catalog::stem(key).to_string()),
         };
         let name = self.own(key).and_then(|o| o.name.clone()).unwrap_or(name);
         Some(Item {
@@ -829,6 +865,38 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_pins_find_their_app() {
+        let app = |name: &str, key: &str, exe: Option<&str>| App {
+            name: name.into(),
+            key: key.into(),
+            exe: exe.map(Into::into),
+        };
+        let mut m = Model {
+            pins: vec![
+                r"shell:AppsFolder\C:\Old\Tool.exe".into(),
+                r"shell:AppsFolder\{F38BF404-1D43-42F2-9305-67DE0B28FC23}\Notes.lnk".into(),
+                r"shell:AppsFolder\gone".into(),
+            ],
+            apps: vec![
+                app("Tool", r"C:\Old\Tool.exe", Some(r"C:\Old\Tool.exe")),
+                app("notes", r"shell:AppsFolder\Notes.App", None),
+            ],
+            ..Default::default()
+        };
+        assert!(m.repair_stale(|_| false));
+        assert_eq!(
+            m.pins,
+            [
+                r"C:\Old\Tool.exe",
+                r"shell:AppsFolder\Notes.App",
+                r"shell:AppsFolder\gone"
+            ]
+        );
+        // known to the shell: left alone
+        assert!(!m.repair_stale(|_| true));
+    }
 
     #[test]
     fn the_search_finds_more_than_apps() {

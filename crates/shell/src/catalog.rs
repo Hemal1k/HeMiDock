@@ -295,6 +295,34 @@ fn order(a: &App, b: &App) -> std::cmp::Ordering {
         .then_with(|| a.name.cmp(&b.name))
 }
 
+/// The file in the name of an app (`StartMenuFile` of the original): `shell:AppsFolder\{known folder}\dsa.msc` with
+/// the folder written out, or the rest as it is.
+pub fn start_menu_file(key: &str) -> String {
+    const PREFIX: &str = "shell:AppsFolder\\";
+    let name = match key.get(..PREFIX.len()) {
+        Some(p) if p.eq_ignore_ascii_case(PREFIX) => &key[PREFIX.len()..],
+        _ => key,
+    };
+    let folder = name
+        .strip_prefix('{')
+        .and_then(|rest| rest.split_once('}'))
+        .and_then(|(id, rest)| Some((windows::core::GUID::try_from(id).ok()?, rest)));
+    if let Some((id, rest)) = folder
+        // SAFETY: the text is freed after it is copied.
+        && let Ok(path) = unsafe { SHGetKnownFolderPath(&id, KNOWN_FOLDER_FLAG(0), None) }
+        && let Some(path) = take_text(path)
+    {
+        return path + rest;
+    }
+    name.to_string()
+}
+
+/// The file name without its last extension, as `Path.GetFileNameWithoutExtension`.
+pub fn stem(path: &str) -> &str {
+    let file = path.rsplit(['\\', '/']).next().unwrap_or(path);
+    file.rsplit_once('.').map_or(file, |(s, _)| s)
+}
+
 /// Both folders of programs in Start: of all users and of this one.
 fn program_folders() -> Vec<PathBuf> {
     [FOLDERID_CommonPrograms, FOLDERID_Programs]
@@ -409,6 +437,24 @@ pub fn load() -> (Vec<App>, Vec<Folder>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_in_the_names_of_apps() {
+        let msi = r"shell:AppsFolder\4]f!!L7Nz@[Msdp3gMRl>K!LrR$~2z9$0q3CGs$.x";
+        assert_eq!(
+            start_menu_file(msi),
+            r"4]f!!L7Nz@[Msdp3gMRl>K!LrR$~2z9$0q3CGs$.x"
+        );
+        assert_eq!(stem(msi), "4]f!!L7Nz@[Msdp3gMRl>K!LrR$~2z9$0q3CGs$");
+        assert_eq!(stem(r"C:\a\b.c\Tool.v2.exe"), "Tool.v2");
+        // the Windows folder as a known folder
+        let file =
+            start_menu_file(r"shell:AppsFolder\{F38BF404-1D43-42F2-9305-67DE0B28FC23}\regedit.exe");
+        assert!(
+            file.to_lowercase().ends_with(r"\windows\regedit.exe"),
+            "{file}"
+        );
+    }
 
     #[test]
     fn what_is_an_app() {
