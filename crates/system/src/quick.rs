@@ -213,15 +213,12 @@ pub fn battery_saver() -> Option<bool> {
 /// lighter drawing comes then.
 pub fn saving_energy() -> bool {
     use windows::System::Power::{EnergySaverStatus, PowerManager};
-    use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
     if PowerManager::EnergySaverStatus().is_ok_and(|s| s == EnergySaverStatus::On) {
         return true;
     }
-    let mut s = SYSTEM_POWER_STATUS::default();
-    // SAFETY: a local struct.
-    if unsafe { GetSystemPowerStatus(&mut s) }.is_err() {
+    let Some(s) = crate::power_status() else {
         return false;
-    }
+    };
     let battery = s.BatteryFlag != 128 && s.BatteryLifePercent != 255;
     battery && (s.SystemStatusFlag == 1 || s.ACLineStatus != 1 && s.BatteryLifePercent <= 20)
 }
@@ -229,6 +226,9 @@ pub fn saving_energy() -> bool {
 /// Graphics drivers of the old model (WDDM 1.x, version below 20): the transparent windows were black on them, so the
 /// lighter drawing is used instead.
 pub fn legacy_gpu() -> bool {
+    if crate::simulated_old_gpu() {
+        return true;
+    }
     use windows::Win32::System::Registry::{
         HKEY, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyW, RegOpenKeyExW,
     };

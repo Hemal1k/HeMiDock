@@ -44,9 +44,7 @@ fn function<T>(name: windows::core::PCSTR) -> Option<T> {
 
 /// On the charger, or a PC without a battery.
 fn on_charger() -> bool {
-    let mut st = SYSTEM_POWER_STATUS::default();
-    // SAFETY: a local struct.
-    unsafe { GetSystemPowerStatus(&mut st) }.is_err() || st.ACLineStatus != 0
+    crate::power_status().is_none_or(|st| st.ACLineStatus != 0)
 }
 
 /// The mode chosen for the current source of power (the overlay in force may differ for a while); None when this PC or

@@ -1359,6 +1359,10 @@ impl Control {
         Ok(())
     }
 
+    pub fn shown(&self) -> bool {
+        self.window.visible()
+    }
+
     /// Above the point of the screen (pixels).
     pub fn toggle(&self, at: POINT, settings: &Settings) -> Result<()> {
         self.scroll.set(0.0);

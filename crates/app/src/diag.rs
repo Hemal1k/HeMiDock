@@ -412,8 +412,21 @@ pub fn watch_panics() {
     }));
 }
 
+/// A line into `log-<day>.txt` whatever the debug mode says (the rounds of `--cycle`).
+pub fn note(place: &str, text: &str) {
+    let line = format!(
+        "{} [{place}] {text}
+",
+        stamp()
+    );
+    with_state(|s| {
+        let logs = s.logs.clone();
+        s.errors.append(&logs, &line);
+    });
+}
+
 /// Memory, handles and threads of the dock.
-fn resources() -> String {
+pub fn resources() -> String {
     use windows::Win32::System::Threading::{
         GR_GDIOBJECTS, GR_USEROBJECTS, GetCurrentProcess, GetGuiResources, GetProcessHandleCount,
     };

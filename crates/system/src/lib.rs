@@ -51,13 +51,74 @@ pub(crate) fn on_battery() -> bool {
     battery().is_some_and(|b| !b.plugged)
 }
 
+/// `--simulate` (debug only in the original, `Simulation`): hardware this PC does not have, for a test –
+/// `battery=34,charging,saver` (a battery at 34 %, on the charger, battery saver on) and `oldgpu` (an old graphics
+/// driver). Set once at the start; without it nothing changes.
+static SIMULATED: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+pub fn simulate(parts: &str) {
+    let list = parts
+        .to_lowercase()
+        .split(',')
+        .map(|p| p.trim().to_string())
+        .collect();
+    let _ = SIMULATED.set(list);
+}
+
+fn simulated(part: &str) -> bool {
+    SIMULATED.get().is_some_and(|all| {
+        all.iter()
+            .any(|p| p == part || p.starts_with(&format!("{part}=")))
+    })
+}
+
+/// The power state of Windows, or the simulated battery.
+pub(crate) fn power_status() -> Option<SYSTEM_POWER_STATUS> {
+    if simulated("battery") {
+        let percent = SIMULATED
+            .get()
+            .and_then(|all| {
+                all.iter()
+                    .find_map(|p| p.strip_prefix("battery=")?.parse::<u8>().ok())
+            })
+            .unwrap_or(50)
+            .min(100);
+        let charging = simulated("charging");
+        return Some(SYSTEM_POWER_STATUS {
+            ACLineStatus: u8::from(charging),
+            BatteryFlag: if charging {
+                8
+            } else if percent <= 20 {
+                2
+            } else {
+                1
+            },
+            BatteryLifePercent: percent,
+            SystemStatusFlag: u8::from(simulated("saver")),
+            BatteryLifeTime: if charging {
+                u32::MAX
+            } else {
+                u32::from(percent) * 216
+            },
+            BatteryFullLifeTime: u32::MAX,
+        });
+    }
+    let mut s = SYSTEM_POWER_STATUS::default();
+    // SAFETY: a local struct.
+    unsafe { GetSystemPowerStatus(&mut s) }.ok()?;
+    Some(s)
+}
+
+/// An old graphics driver is simulated.
+pub(crate) fn simulated_old_gpu() -> bool {
+    simulated("oldgpu")
+}
+
 /// None on a PC without one.
 fn battery() -> Option<Battery> {
     const NO_BATTERY: u8 = 128;
     const UNKNOWN: u8 = 255;
-    let mut s = SYSTEM_POWER_STATUS::default();
-    // SAFETY: a local struct.
-    unsafe { GetSystemPowerStatus(&mut s) }.ok()?;
+    let s = power_status()?;
     let there = s.BatteryFlag != NO_BATTERY && s.BatteryLifePercent != UNKNOWN;
     there.then_some(Battery {
         percent: s.BatteryLifePercent.min(100),

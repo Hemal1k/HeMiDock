@@ -64,6 +64,8 @@ struct Options {
     pin_start: Option<String>,
     /// Started at sign-in: a second start at the same moment ends at once.
     startup: bool,
+    /// Opens and closes the pop-ups in rounds, the memory goes into the log.
+    cycle: bool,
 }
 
 fn options() -> Option<Options> {
@@ -86,6 +88,8 @@ fn options() -> Option<Options> {
             "--workspace" => o.workspace = Some(args.next()?),
             "--pin-start" => o.pin_start = Some(args.next()?),
             "--startup" => o.startup = true,
+            "--cycle" => o.cycle = true,
+            "--simulate" => system::simulate(&args.next()?),
             "--measure" | "--timing" => {}
             "--seconds" => o.seconds = Some(args.next()?.parse().ok()?),
             "--monitor" => {
@@ -244,6 +248,9 @@ fn start(o: Options) -> Result<ExitCode> {
     };
     if let Some(what) = request {
         ui::ask_window(TITLE, what);
+    }
+    if o.cycle {
+        dock.start_cycle();
     }
     if let Some(s) = o.seconds {
         ui::quit_after(s * 1000);

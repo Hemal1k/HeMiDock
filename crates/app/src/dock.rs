@@ -600,6 +600,8 @@ pub struct Dock {
     web_icons: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
     /// The running apps that are not pinned, in the order they were dragged to (their programs, for this run).
     running_order: RefCell<Vec<String>>,
+    /// `--cycle`: the step of the rounds that comes next.
+    cycle: Cell<Option<u32>>,
     /// An update comes soon.
     waiting: Cell<bool>,
     look: RefCell<Rc<Look>>,
@@ -628,6 +630,10 @@ const HIDE: usize = 4;
 /// Auto-hide looks at the mouse.
 const AUTO_HIDE: usize = 5;
 const AUTO_HIDE_MS: u32 = 150;
+/// `--cycle`: the next step of the rounds.
+const CYCLE: usize = 7;
+/// The rounds of `--cycle`, each opens and closes Start, the control center and the calendar.
+const CYCLE_ROUNDS: u32 = 24;
 
 impl Dock {
     /// On the monitor with the point, or on the main one.
@@ -715,6 +721,7 @@ impl Dock {
             drag: Cell::default(),
             web_icons: Default::default(),
             running_order: RefCell::default(),
+            cycle: Cell::default(),
             waiting: Cell::default(),
             layers: RefCell::default(),
             hot: Cell::default(),
@@ -2759,6 +2766,50 @@ impl Dock {
         }
     }
 
+    /// `--cycle` (`MemoryCycle`, debug only in the original): after 4 s, 24 rounds of opening Start, the control center
+    /// and the calendar (each open 1.2 s, then 0.4 s closed); memory, handles and GDI objects go into the log after the
+    /// rounds 1, 8, 16 and 24.
+    pub fn start_cycle(&self) {
+        self.cycle.set(Some(0));
+        self.window.timer(CYCLE, 4000);
+    }
+
+    fn cycle_step(&self) -> Result<()> {
+        let Some(step) = self.cycle.get() else {
+            self.window.stop_timer(CYCLE);
+            return Ok(());
+        };
+        let (round, part, closing) = (step / 6 + 1, (step % 6) / 2, step % 2 == 1);
+        let shown = match part {
+            0 => self.start.shown(),
+            1 => self.control.shown(),
+            _ => self.calendar.shown(),
+        };
+        // opened, or closed when it is still open (it may have closed by itself)
+        if closing == shown {
+            match part {
+                0 => self.pressed_key(Key::Start)?,
+                1 => self.pressed_key(Key::Control)?,
+                _ => self.shortcut("calendar")?,
+            }
+        }
+        if closing && part == 2 && matches!(round, 1 | 8 | 16 | 24) {
+            crate::diag::note(
+                "Cycle",
+                &format!("round {round}: {}", crate::diag::resources()),
+            );
+        }
+        let next = step + 1;
+        if next >= CYCLE_ROUNDS * 6 {
+            self.cycle.set(None);
+            self.window.stop_timer(CYCLE);
+        } else {
+            self.cycle.set(Some(next));
+            self.window.timer(CYCLE, if closing { 400 } else { 1200 });
+        }
+        Ok(())
+    }
+
     /// The window of the settings, at a page when its id is given.
     pub fn open_settings(&self, page: Option<&str>) -> Result<()> {
         self.settings_window.open(&self.look().settings, page)
@@ -3629,6 +3680,7 @@ impl Dock {
                 self.update_status()?;
                 self.update_tray()
             }
+            Event::Timer(CYCLE) => self.cycle_step(),
             Event::Timer(TICK) => {
                 // a copy: Windows can end the session in the middle of the check
                 let taskbar = self.taskbar.borrow().clone();
