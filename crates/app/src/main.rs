@@ -96,6 +96,8 @@ fn options() -> Option<Options> {
             "--workspace" => o.workspace = Some(args.next()?),
             "--pin-start" => o.pin_start = Some(args.next()?),
             "--startup" => o.startup = true,
+            // started by the installer after an update: like the start at sign-in, nothing when a dock runs already
+            "--after-update" => o.startup = true,
             "--cycle" => o.cycle = true,
             "--simulate" => system::simulate(&args.next()?),
             "--measure" | "--timing" => {}
@@ -183,6 +185,12 @@ fn start(o: Options) -> Result<ExitCode> {
     }
     let folder = o.config.unwrap_or_else(config::data_folder);
     let (mut settings, pins) = load(&folder);
+    // the choice of the updates in the installer, once (production build)
+    if save.is_some()
+        && autostart::take_setup_choice(&mut settings.check_updates, &mut settings.install_updates)
+    {
+        let _ = std::fs::write(folder.join("settings.json"), settings.to_json());
+    }
     // the classic Outlook on this PC and no source of appointments yet: its calendar is shown, once (written only into
     // the test copy)
     if let Some(save) = &save

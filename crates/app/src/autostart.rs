@@ -139,6 +139,28 @@ fn task_name() -> String {
 }
 
 /// Switched off in Task Manager → Startup apps: Windows keeps the Run value and marks it (the first byte odd = off).
+/// What was chosen in the installer (Updates: look for them, install them): it writes it to HKCU\Software\HeMi\HeMiDock
+/// instead of starting the app; taken into the settings once and removed (`TakeSetupChoice` of the original). True when
+/// something was taken.
+pub fn take_setup_choice(check: &mut bool, install: &mut bool) -> bool {
+    if !PRODUCTION {
+        return false;
+    }
+    const KEY: &str = r"Software\HeMi\HeMiDock";
+    let mut took = false;
+    if let Some(v) = read_dword(KEY, "SetupCheckUpdates") {
+        *check = v != 0;
+        took = true;
+    }
+    if let Some(v) = read_dword(KEY, "SetupInstallUpdates") {
+        *install = v != 0;
+        took = true;
+    }
+    delete_value(KEY, "SetupCheckUpdates");
+    delete_value(KEY, "SetupInstallUpdates");
+    took
+}
+
 pub fn disabled_by_user() -> bool {
     first_byte(APPROVED_KEY, VALUE_NAME).is_some_and(|b| b & 1 == 1)
 }
