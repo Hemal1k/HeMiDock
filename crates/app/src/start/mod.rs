@@ -348,6 +348,8 @@ fn row_height(r: &Row) -> f32 {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Spot {
     Row(usize),
+    /// "View: Grid / List" in the heading of all apps (Modern).
+    View,
     /// A tile in a row of tiles.
     Tile(usize, usize),
     /// A letter of the letter index.
@@ -601,6 +603,8 @@ pub struct Start {
     menu: Rc<Menu>,
     /// Opens the page of Start in the settings.
     on_settings: RefCell<Option<Box<dyn Fn()>>>,
+    /// Changes a setting of the dock (the view of all apps).
+    on_change: RefCell<Option<SettingsChange>>,
     /// Asks for the own name of a pin.
     prompt: Rc<crate::prompt::Prompt>,
     model: RefCell<Model>,
@@ -655,6 +659,11 @@ pub struct DockSettings {
     pub set: Box<dyn Fn(&str, crate::quick_row::Hit)>,
 }
 
+type SettingsChange = Box<dyn Fn(&dyn Fn(&mut Settings))>;
+
+/// The style of the button "View: Grid / List".
+const VIEW_STYLE: Style = Style::new(Font::Text, 12.0, Align::Middle);
+
 type FilesCame = Arc<Mutex<Option<(String, Vec<shell::file_search::Found>)>>>;
 
 /// The daily exchange rates of the European Central Bank, kept for the conversions.
@@ -707,6 +716,7 @@ impl Start {
             side: Default::default(),
             menu: Menu::new(ui)?,
             on_settings: RefCell::default(),
+            on_change: RefCell::default(),
             prompt: crate::prompt::Prompt::new(ui)?,
             model: RefCell::new(Model {
                 pins,
@@ -1511,12 +1521,21 @@ impl Start {
                 }
                 p.text(l, Rect::new(b.x + 8.0, b.y, w, b.h), LETTER_STYLE, c.text);
             }
-            Row::Heading(h) => p.text(
-                h,
-                Rect::new(r.x + 4.0, r.y + 6.0, r.w, r.h - 10.0),
-                HEADING_STYLE,
-                c.text,
-            ),
+            Row::Heading(h) => {
+                p.text(
+                    h,
+                    Rect::new(r.x + 4.0, r.y + 6.0, r.w, r.h - 10.0),
+                    HEADING_STYLE,
+                    c.text,
+                );
+                if self.view_heading(row) {
+                    let (b, text) = self.view_button(p.gfx, r);
+                    if self.hot.get() == Some(Spot::View) {
+                        p.fill(b, 4.0, c.hover);
+                    }
+                    p.text(text, b, VIEW_STYLE, c.text2);
+                }
+            }
             Row::Small(s) => {
                 p.fill(
                     Rect::new(r.x + 8.0, r.y + 8.0, r.w - 16.0, 1.0),
@@ -1611,6 +1630,11 @@ impl Start {
                 let h = row_height(row);
                 let clickable = matches!(row, Row::Item(_) | Row::Letter(_));
                 if y >= top && y < top + h {
+                    if self.view_heading(row) {
+                        let r = Rect::new(f.list.x, top, f.list.w, h);
+                        let (b, _) = self.view_button(self.window.ui().gfx(), r);
+                        return b.contains(x, y).then_some(Spot::View);
+                    }
                     if let Row::Tiles(items, _) = row {
                         let j = ((x - f.list.x - 4.0) / f.tile.w).floor();
                         let on = j >= 0.0 && (j as usize) < items.len();
@@ -1697,6 +1721,19 @@ impl Start {
     fn click(&self, spot: Spot, x: f32) {
         let s = self.settings.borrow().clone();
         match spot {
+            Spot::View => {
+                let f = self.frame();
+                let mut top = f.list.y - self.scroll.get();
+                for row in self.rows() {
+                    let h = row_height(&row);
+                    if self.view_heading(&row) {
+                        let r = Rect::new(f.list.x, top, f.list.w, h);
+                        self.view_menu(self.view_button(self.window.ui().gfx(), r).0);
+                        break;
+                    }
+                    top += h;
+                }
+            }
             Spot::Tile(i, j) => {
                 if let Some(item) = self.tile_item(i, j) {
                     self.launch_item(&item, admin_keys());
@@ -1797,6 +1834,58 @@ impl Start {
             };
             let _ = self.menu.open(items, point);
         }
+    }
+
+    pub fn set_on_change(&self, change: impl Fn(&dyn Fn(&mut Settings)) + 'static) {
+        *self.on_change.borrow_mut() = Some(Box::new(change));
+    }
+
+    /// The heading of all apps in the look Modern carries the button of the view.
+    fn view_heading(&self, row: &Row) -> bool {
+        matches!(row, Row::Heading(h) if h == logic::text::t("All apps"))
+            && self.model.borrow().look == Look::Modern
+    }
+
+    /// The button "View: Grid / List" at the right of its heading row.
+    fn view_button(&self, gfx: &Gfx, r: Rect) -> (Rect, &'static str) {
+        let text = if self.settings.borrow().start_apps_grid {
+            logic::text::t("View: Grid")
+        } else {
+            logic::text::t("View: List")
+        };
+        let w = gfx.measure(text, VIEW_STYLE).ceil() + 16.0;
+        (
+            Rect::new(r.x + r.w - w - 4.0, r.y + (r.h - 24.0) / 2.0 + 2.0, w, 24.0),
+            text,
+        )
+    }
+
+    /// Grid or list for all apps, as the original's menu of the button.
+    fn view_menu(&self, at: Rect) {
+        let grid = self.settings.borrow().start_apps_grid;
+        let me = self.me.borrow().clone();
+        let items = [("Grid", true), ("List", false)]
+            .into_iter()
+            .map(|(text, on)| {
+                let me = me.clone();
+                let glyph = if on == grid { '\u{E73E}' } else { ' ' };
+                MenuItem::new(glyph, logic::text::t(text), move || {
+                    let Some(start) = me.upgrade() else { return };
+                    start.settings.borrow_mut().start_apps_grid = on;
+                    start.apply_look();
+                    if let Some(change) = &*start.on_change.borrow() {
+                        change(&|s: &mut Settings| s.start_apps_grid = on);
+                    }
+                    let _ = start.redraw();
+                })
+            })
+            .collect();
+        let screen = self.window.to_screen(at);
+        let point = POINT {
+            x: (screen.left + screen.right) / 2,
+            y: screen.bottom,
+        };
+        let _ = self.menu.open(items, point);
     }
 
     pub fn set_on_settings(&self, open: impl Fn() + 'static) {

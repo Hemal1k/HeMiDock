@@ -812,6 +812,14 @@ impl Dock {
             apps.sort_by_key(|a| a.to_lowercase());
             apps
         });
+        let changes = weak.clone();
+        dock.start.set_on_change(move |change| {
+            if let Some(d) = changes.upgrade()
+                && let Err(e) = d.change_settings(change)
+            {
+                crate::diag::error("dock", &e.to_string());
+            }
+        });
         let opens = weak.clone();
         dock.start.set_on_settings(move || {
             if let Some(d) = opens.upgrade()
@@ -2779,7 +2787,15 @@ impl Dock {
             self.window.stop_timer(CYCLE);
             return Ok(());
         };
-        let (round, part, closing) = (step / 6 + 1, (step % 6) / 2, step % 2 == 1);
+        // the rounds of the original with all three, then 16 rounds of each alone (which of them keeps something)
+        const ALL: u32 = CYCLE_ROUNDS * 6;
+        const ALONE: u32 = 16 * 2;
+        let (round, part, closing) = if step < ALL {
+            (step / 6 + 1, (step % 6) / 2, step % 2 == 1)
+        } else {
+            let s = step - ALL;
+            (s % ALONE / 2 + 1, s / ALONE, s % 2 == 1)
+        };
         let shown = match part {
             0 => self.start.shown(),
             1 => self.control.shown(),
@@ -2793,14 +2809,21 @@ impl Dock {
                 _ => self.shortcut("calendar")?,
             }
         }
-        if closing && part == 2 && matches!(round, 1 | 8 | 16 | 24) {
+        if step < ALL && closing && part == 2 && matches!(round, 1 | 8 | 16 | 24) {
             crate::diag::note(
                 "Cycle",
                 &format!("round {round}: {}", crate::diag::resources()),
             );
         }
+        if step >= ALL && closing && matches!(round, 1 | 16) {
+            let name = ["Start", "control center", "calendar"][part as usize % 3];
+            crate::diag::note(
+                "Cycle",
+                &format!("{name} alone, round {round}: {}", crate::diag::resources()),
+            );
+        }
         let next = step + 1;
-        if next >= CYCLE_ROUNDS * 6 {
+        if next >= ALL + 3 * ALONE {
             self.cycle.set(None);
             self.window.stop_timer(CYCLE);
         } else {
