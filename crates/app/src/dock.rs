@@ -1652,10 +1652,19 @@ impl Dock {
     fn sync_seconds(&self) -> Result<()> {
         let s = self.look().settings.clone();
         let (main, _) = monitor_bounds(self.monitor());
-        let wanted: Vec<POINT> = if s.dock_all_monitors && self.monitor.is_none() {
+        // all monitors: `DockAllMonitors`, or the status icons on every dock (`StatusMonitor` 1, which needs a dock on
+        // each); the status icons on another monitor: the chosen monitor keeps a dock of the apps
+        let wanted: Vec<POINT> = if self.monitor.is_some() {
+            vec![]
+        } else if s.dock_all_monitors || s.status_monitor == 1 {
             ui::monitor_points()
                 .into_iter()
                 .filter(|p| monitor_bounds(Some(*p)).0 != main)
+                .collect()
+        } else if status_monitor(&s).is_some() {
+            dock_monitor(&s)
+                .filter(|p| monitor_bounds(Some(*p)).0 != main)
+                .into_iter()
                 .collect()
         } else {
             vec![]
@@ -2433,10 +2442,12 @@ impl Dock {
 
     /// The monitor of the dock: the one asked for at the start, else the one of the settings (the main one when
     /// that monitor is not connected).
+    /// The monitor of this dock: the one of the status icons when they are on another monitor (`StatusMonitor` 2 and
+    /// more: this dock has them, a dock of the apps goes to the chosen monitor), the chosen one otherwise.
     fn monitor(&self) -> Option<POINT> {
         self.monitor.or_else(|| {
-            let chosen = self.look().settings.dock_monitor.max(0) as usize;
-            ui::monitor_points().get(chosen).copied()
+            let s = &self.look().settings;
+            status_monitor(s).or_else(|| dock_monitor(s))
         })
     }
 
@@ -4070,4 +4081,20 @@ impl Handler for Dock {
             eprintln!("{e:?}: {err}");
         }
     }
+}
+
+/// The monitor chosen for the dock (`DockMonitor`).
+fn dock_monitor(s: &Settings) -> Option<POINT> {
+    ui::monitor_points()
+        .get(s.dock_monitor.max(0) as usize)
+        .copied()
+}
+
+/// The monitor chosen for the status icons and the clock when it is another one than that of the dock and is connected
+/// (`StatusMonitor` 2 and more; not connected: they stay on the dock, as in the original).
+fn status_monitor(s: &Settings) -> Option<POINT> {
+    let i = usize::try_from(s.status_monitor - 2).ok()?;
+    let p = *ui::monitor_points().get(i)?;
+    let dock = dock_monitor(s)?;
+    (monitor_bounds(Some(p)).0 != monitor_bounds(Some(dock)).0).then_some(p)
 }
