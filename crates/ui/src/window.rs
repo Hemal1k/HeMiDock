@@ -224,6 +224,8 @@ pub struct Window {
     _target: DesktopWindowTarget,
     handler: RefCell<Option<Weak<dyn Handler>>>,
     tracking: Cell<bool>,
+    /// Leaves taken back since the last move (the mouse was still over the window).
+    false_leaves: Cell<u8>,
     /// The shape of the mouse pointer over the window.
     cursor: Cell<Cursor>,
     /// The first half of a character outside the basic plane (an emoji).
@@ -348,6 +350,7 @@ impl Window {
                 _target: target,
                 handler: RefCell::default(),
                 tracking: Cell::default(),
+                false_leaves: Cell::default(),
                 cursor: Cell::default(),
                 half: Cell::default(),
             });
@@ -612,6 +615,7 @@ impl Window {
                 return Some(LRESULT(1));
             }
             WM_MOUSEMOVE => {
+                self.false_leaves.set(0);
                 if !self.tracking.replace(true) {
                     let mut t = TRACKMOUSEEVENT {
                         cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
@@ -626,6 +630,25 @@ impl Window {
             }
             WM_MOUSELEAVE => {
                 self.tracking.set(false);
+                // Windows also says so when another window of the app hides (a preview): the mouse is still here
+                let mut at = POINT::default();
+                // SAFETY: plain calls.
+                let here =
+                    unsafe { GetCursorPos(&mut at).is_ok() && WindowFromPoint(at) == self.hwnd };
+                if here && self.false_leaves.get() < 3 {
+                    self.false_leaves.set(self.false_leaves.get() + 1);
+                    let mut t = TRACKMOUSEEVENT {
+                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: self.hwnd,
+                        ..Default::default()
+                    };
+                    // SAFETY: a local struct with its size.
+                    if unsafe { TrackMouseEvent(&mut t) }.is_ok() {
+                        self.tracking.set(true);
+                        return Some(LRESULT(0));
+                    }
+                }
                 self.send(Event::Leave);
             }
             WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
