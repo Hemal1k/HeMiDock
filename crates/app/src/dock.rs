@@ -477,7 +477,8 @@ fn place_of(p: &Places, part: Part) -> Option<Rect> {
 struct Drag {
     /// In the entries.
     entry: usize,
-    pin: usize,
+    /// None: a running app that is not pinned.
+    pin: Option<usize>,
     from: f32,
     /// It moved far enough: a click no more.
     moving: bool,
@@ -597,6 +598,8 @@ pub struct Dock {
     drag: Cell<Option<Drag>>,
     /// Icons of web pins that came from their sites: the shortcut and its picture.
     web_icons: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    /// The running apps that are not pinned, in the order they were dragged to (their programs, for this run).
+    running_order: RefCell<Vec<String>>,
     /// An update comes soon.
     waiting: Cell<bool>,
     look: RefCell<Rc<Look>>,
@@ -711,6 +714,7 @@ impl Dock {
             tip_quiet: Cell::default(),
             drag: Cell::default(),
             web_icons: Default::default(),
+            running_order: RefCell::default(),
             waiting: Cell::default(),
             layers: RefCell::default(),
             hot: Cell::default(),
@@ -942,7 +946,8 @@ impl Dock {
 
     fn update_apps(&self) -> Result<()> {
         let old = self.look();
-        let new = apps::entries(&self.pins.borrow().clone(), self.tasks.list(), &self.known);
+        let mut new = apps::entries(&self.pins.borrow().clone(), self.tasks.list(), &self.known);
+        apps::order_running(&mut new, &self.running_order.borrow());
         if new == old.entries {
             return Ok(());
         }
@@ -3309,7 +3314,10 @@ impl Dock {
         } else {
             l.apps[d.entry].place(along, r.y)?;
         }
-        let place = apps::drop_place(&look.entries, &lying, d.pin, x);
+        let place = match d.pin {
+            Some(pin) => apps::drop_place(&look.entries, &lying, pin, x),
+            None => apps::running_place(&look.entries, &lying, x),
+        };
         if let Some((_, at)) = place {
             put(at - 1.0, r.y)?;
         }
@@ -3348,11 +3356,11 @@ impl Dock {
             return Ok(true);
         }
         // onto the Recycle Bin: unpinned
-        if on_bin {
-            let known = self.pins.borrow().get(d.pin).cloned();
+        if let (true, Some(pin)) = (on_bin, d.pin) {
+            let known = self.pins.borrow().get(pin).cloned();
             self.change_pins(|pins| {
-                if pins.get(d.pin) == known.as_ref() {
-                    pins.remove(d.pin);
+                if pins.get(pin) == known.as_ref() {
+                    pins.remove(pin);
                 }
             })?;
             self.build()?;
@@ -3361,13 +3369,29 @@ impl Dock {
         let (look, l) = (self.look(), self.layers());
         let place = l.as_ref().and_then(|l| {
             let lying = l.places.lying(&l.places.apps);
-            apps::drop_place(&look.entries, &lying, d.pin, x)
+            match d.pin {
+                Some(pin) => apps::drop_place(&look.entries, &lying, pin, x),
+                None => apps::running_place(&look.entries, &lying, x),
+            }
         });
-        match place {
-            Some((to, _)) if to != d.pin => self.change_pins(|pins| {
-                let pin = pins.remove(d.pin);
-                pins.insert(to.min(pins.len()), pin);
+        match (place, d.pin) {
+            (Some((to, _)), Some(pin)) if to != pin => self.change_pins(|pins| {
+                let moved = pins.remove(pin);
+                pins.insert(to.min(pins.len()), moved);
             })?,
+            (Some((to, _)), None) => {
+                // among the running apps that are not pinned, for this run
+                let shown: Vec<String> = look
+                    .entries
+                    .iter()
+                    .filter(|e| e.pin.is_none() && e.kind == Kind::App)
+                    .filter_map(|e| e.program.clone())
+                    .collect();
+                if let Some(program) = look.entries.get(d.entry).and_then(|e| e.program.clone()) {
+                    *self.running_order.borrow_mut() = apps::moved_running(&shown, &program, to);
+                    self.update_apps()?;
+                }
+            }
             _ => {}
         }
         // the icons go back to their places, or to the new ones
@@ -3501,8 +3525,16 @@ impl Dock {
             }
             Event::Down(b, x, y) => {
                 self.pressed.set(self.under(x, y));
+                // a pin, or a running app that is not pinned (the user, 2026-11-23: they could not be moved)
+                let movable = |i: usize| {
+                    let look = self.look();
+                    let e = &look.entries[i];
+                    let running =
+                        e.kind == Kind::App && !e.windows.is_empty() && e.program.is_some();
+                    (e.pin.is_some() || running).then_some(e.pin)
+                };
                 if let (Button::Left, Some(Part::App(i))) = (b, self.under(x, y))
-                    && let Some(pin) = self.look().entries[i].pin
+                    && let Some(pin) = movable(i)
                 {
                     self.drag.set(Some(Drag {
                         entry: i,
@@ -3515,7 +3547,7 @@ impl Dock {
                 } else if let Some(part) = self.part_at(b, x, y) {
                     self.drag.set(Some(Drag {
                         entry: 0,
-                        pin: 0,
+                        pin: None,
                         from: self.along(x, y),
                         moving: false,
                         part: Some(part),

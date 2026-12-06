@@ -303,9 +303,92 @@ pub fn drop_place(
     })
 }
 
+/// Where a dragged running app that is not pinned goes among those (`PinPlace` with `pinned: false`): how many of them
+/// are before the mouse (itself counted, as the original), and where the line goes.
+pub fn running_place(entries: &[Entry], places: &[ui::Rect], x: f32) -> Option<(usize, f32)> {
+    let running: Vec<&ui::Rect> = entries
+        .iter()
+        .zip(places)
+        .filter(|(e, _)| e.pin.is_none() && e.kind == Kind::App && e.program.is_some())
+        .map(|(_, r)| r)
+        .collect();
+    let last = running.last()?;
+    let gap = |r: &ui::Rect| {
+        places
+            .iter()
+            .find(|o| o.x > r.x)
+            .map_or(0.0, |o| (o.x - r.x - r.w) / 2.0)
+    };
+    Some(match running.iter().position(|r| r.x + r.w / 2.0 > x) {
+        Some(i) => (i, running[i].x - gap(last)),
+        None => (running.len(), last.x + last.w + gap(last)),
+    })
+}
+
+/// The new order of the running apps that are not pinned (`MoveRunning`): `shown` are their programs now.
+pub fn moved_running(shown: &[String], program: &str, index: usize) -> Vec<String> {
+    let mut order: Vec<String> = shown
+        .iter()
+        .filter(|p| !p.eq_ignore_ascii_case(program))
+        .cloned()
+        .collect();
+    let from = shown.iter().position(|p| p.eq_ignore_ascii_case(program));
+    let index = match from {
+        Some(f) if f < index => index - 1,
+        _ => index,
+    };
+    order.insert(index.min(order.len()), program.to_string());
+    order
+}
+
+/// The running apps that are not pinned in the order they were dragged to; the others after them as they came.
+pub fn order_running(list: &mut [Entry], order: &[String]) {
+    if order.is_empty() {
+        return;
+    }
+    let Some(first) = list.iter().position(|e| e.pin.is_none()) else {
+        return;
+    };
+    let rank = |e: &Entry| {
+        e.program
+            .as_deref()
+            .and_then(|p| order.iter().position(|o| o.eq_ignore_ascii_case(p)))
+            .unwrap_or(usize::MAX)
+    };
+    list[first..].sort_by_key(rank);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn running_apps_move() {
+        let shown = ["a", "b", "c"].map(String::from);
+        assert_eq!(moved_running(&shown, "a", 3), ["b", "c", "a"]);
+        assert_eq!(moved_running(&shown, "c", 0), ["c", "a", "b"]);
+        assert_eq!(moved_running(&shown, "b", 2), ["a", "b", "c"]);
+        let app = |p: &str, pin| Entry {
+            program: Some(p.into()),
+            pin,
+            ..Default::default()
+        };
+        let mut list = vec![
+            app("p", Some(0)),
+            app("a", None),
+            app("b", None),
+            app("c", None),
+        ];
+        order_running(&mut list, &["c".into(), "a".into()]);
+        let names: Vec<_> = list.iter().map(|e| e.program.clone().unwrap()).collect();
+        assert_eq!(names, ["p", "c", "a", "b"]);
+        let places: Vec<ui::Rect> = (0..4)
+            .map(|i| ui::Rect::new(i as f32 * 50.0, 0.0, 40.0, 40.0))
+            .collect();
+        assert_eq!(running_place(&list, &places, 0.0).map(|p| p.0), Some(0));
+        assert_eq!(running_place(&list, &places, 125.0).map(|p| p.0), Some(2));
+        assert_eq!(running_place(&list, &places, 999.0), Some((3, 190.0)));
+    }
 
     #[test]
     fn a_pin_moves() {
