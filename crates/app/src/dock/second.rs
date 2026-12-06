@@ -33,6 +33,9 @@ pub struct SecondDock {
     /// The mouse over the dock (points), and whether the icons grow under it: from an icon until it leaves the dock.
     mouse: Cell<Option<(f32, f32)>>,
     magnifying: Cell<bool>,
+    /// The icons read again at the size of this monitor, when its scale is bigger than that of the main one.
+    icons: RefCell<super::IconsAt>,
+    icons_px: Cell<u32>,
 }
 
 /// After a while over an app with windows: its previews (as on the main dock).
@@ -58,6 +61,8 @@ impl SecondDock {
             mouse_away: Cell::default(),
             mouse: Cell::default(),
             magnifying: Cell::default(),
+            icons: RefCell::default(),
+            icons_px: Cell::default(),
         });
         let weak: Weak<dyn Handler> = Rc::downgrade(&me) as Weak<SecondDock>;
         me.window.set_handler(weak);
@@ -276,6 +281,15 @@ impl SecondDock {
         let Some(layer) = layer.as_ref() else {
             return Ok(());
         };
+        // sharp on a monitor with a bigger scale: its own icons
+        let (_, scale) = monitor_bounds(Some(self.at));
+        let px = (look.sizes.icon * look.sizes.magnification * scale).round() as u32;
+        let own = (px > look.icon_px).then(|| {
+            if self.icons_px.replace(px) != px {
+                self.icons.borrow_mut().clear();
+            }
+            look.icons_at(px, &mut self.icons.borrow_mut())
+        });
         layer.draw(ui, |p| {
             if let Some(r) = self.hot.get().and_then(|h| place_of(places, h)) {
                 p.fill(r, 6.0, c.hover);
@@ -303,7 +317,10 @@ impl SecondDock {
                 |r: &Rect| along.map_or(1.0, |a| look.sizes.magnified(a - places.middle(*r)));
             for (i, r) in places.apps.iter().enumerate() {
                 p.zoomed(zoom(r), r.x + r.w / 2.0, r.y + r.h / 2.0, |p| {
-                    p.at(r.x, r.y, |p| look.app(p, i, r.w, r.h, &c));
+                    p.at(r.x, r.y, |p| match &own {
+                        Some(icons) => look.app_with(p, i, r.w, r.h, &c, icons[i].as_ref()),
+                        None => look.app(p, i, r.w, r.h, &c),
+                    });
                 });
             }
             look.marks(p, places, &starting, &c);

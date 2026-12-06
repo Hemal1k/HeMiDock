@@ -114,6 +114,8 @@ pub struct Look {
     pub sizes: Sizes,
     pub entries: Vec<Entry>,
     icons: Vec<Option<Rc<Pixels>>>,
+    /// The size the icons were read at (pixels), for a dock of a monitor with a bigger scale.
+    pub icon_px: u32,
     /// The own picture of the Start button (`StartIconLook` 4).
     start_picture: Option<Rc<Pixels>>,
     time: RefCell<(String, String)>,
@@ -168,6 +170,9 @@ fn watch_mail(waker: ui::Waker) {
         .ok();
 }
 
+/// Icons read at another size, by the file and the own picture of the pin.
+pub type IconsAt = HashMap<(String, Option<String>), Option<Rc<Pixels>>>;
+
 impl Look {
     /// `old` = its icons are used again.
     pub fn new(settings: Settings, entries: Vec<Entry>, scale: f32, old: Option<&Look>) -> Look {
@@ -201,6 +206,7 @@ impl Look {
         let look = Look {
             start_picture,
             icons: entries.iter().map(icon).collect(),
+            icon_px: px,
             entries,
             settings,
             sizes,
@@ -286,8 +292,42 @@ impl Look {
         crate::own_picture::start_icon(p, s.start_icon_look, own, slot, size, mono);
     }
 
+    /// The icons read at `px` (a dock of a monitor with a bigger scale than the main one), kept in `known`.
+    pub fn icons_at(&self, px: u32, known: &mut IconsAt) -> Vec<Option<Rc<Pixels>>> {
+        self.entries
+            .iter()
+            .map(|e| {
+                if e.kind != Kind::App {
+                    return None;
+                }
+                let key = (e.icon.clone(), e.own_icon.clone());
+                known
+                    .entry(key)
+                    .or_insert_with(|| {
+                        let own = e.own_icon.as_ref();
+                        let own = own.and_then(|f| crate::own_picture::load(f, px));
+                        own.or_else(|| shell_icon(&e.icon, px).ok()).map(Rc::new)
+                    })
+                    .clone()
+            })
+            .collect()
+    }
+
     /// An icon, or a gap between icons, in a place of this size.
     fn app(&self, p: &Painter, i: usize, width: f32, height: f32, c: &Palette) {
+        self.app_with(p, i, width, height, c, self.icons[i].as_ref());
+    }
+
+    /// As `app`, with the icon given.
+    pub fn app_with(
+        &self,
+        p: &Painter,
+        i: usize,
+        width: f32,
+        height: f32,
+        c: &Palette,
+        icon: Option<&Rc<Pixels>>,
+    ) {
         let (slot, size) = (self.sizes.slot, self.sizes.icon);
         let place = Rect::new(0.0, 0.0, width, height);
         let e = &self.entries[i];
@@ -305,7 +345,7 @@ impl Look {
             return;
         }
         let at = place.inset((slot - size) / 2.0);
-        match &self.icons[i] {
+        match icon {
             Some(icon) => p.picture(icon, at),
             None => p.glyph('\u{E737}', place, (size * 0.7).round(), c.text),
         }
