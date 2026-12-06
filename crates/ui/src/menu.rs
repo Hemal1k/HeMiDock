@@ -67,6 +67,8 @@ pub struct Menu {
     items: RefCell<Vec<MenuItem>>,
     hot: Cell<Option<usize>>,
     width: Cell<f32>,
+    /// Shown by `suggest`: the keyboard stays in the field, which hands over the keys of the menu with `key`.
+    quiet: Cell<bool>,
 }
 
 impl Menu {
@@ -84,6 +86,7 @@ impl Menu {
             items: RefCell::default(),
             hot: Cell::default(),
             width: Cell::default(),
+            quiet: Cell::default(),
         });
         let weak: Weak<Menu> = Rc::downgrade(&menu);
         menu.window.set_handler(weak);
@@ -100,6 +103,59 @@ impl Menu {
 
     /// Above the point of the screen (pixels), in the middle over it (or on the side `set_side` says).
     pub fn open(&self, items: Vec<MenuItem>, at: POINT) -> Result<()> {
+        self.show_at(items, at, false)
+    }
+
+    /// Suggestions for a field (as the list of an `AutoSuggestBox`): the field keeps the keyboard and the typing goes on.
+    pub fn suggest(&self, items: Vec<MenuItem>, at: POINT) -> Result<()> {
+        self.show_at(items, at, true)
+    }
+
+    /// The keys of shown suggestions, from their field: up, down, Enter and Escape. True when the menu took the key.
+    pub fn key(&self, key: VIRTUAL_KEY) -> bool {
+        if !self.quiet.get() || !self.shown() {
+            return false;
+        }
+        match key {
+            VK_DOWN => self.step(true),
+            VK_UP => self.step(false),
+            VK_ESCAPE => self.window.hide(),
+            VK_RETURN => match self.hot.get() {
+                Some(i) => self.choose(i),
+                None => return false,
+            },
+            _ => return false,
+        }
+        true
+    }
+
+    /// Suggestions are shown and the mouse is on them: their field loses the keyboard to a click on them.
+    pub fn suggestions_clicked(&self) -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect};
+        let (mut at, mut r) = (
+            POINT::default(),
+            windows::Win32::Foundation::RECT::default(),
+        );
+        // SAFETY: plain calls on the own window.
+        let read = unsafe {
+            GetCursorPos(&mut at).is_ok() && GetWindowRect(self.window.hwnd(), &mut r).is_ok()
+        };
+        self.quiet.get()
+            && self.shown()
+            && read
+            && (r.left..r.right).contains(&at.x)
+            && (r.top..r.bottom).contains(&at.y)
+    }
+
+    /// The field was left: its suggestions go.
+    pub fn drop_suggestions(&self) {
+        if self.quiet.get() && self.shown() {
+            self.window.hide();
+        }
+    }
+
+    fn show_at(&self, items: Vec<MenuItem>, at: POINT, quiet: bool) -> Result<()> {
+        self.quiet.set(quiet);
         let (work, scale) = monitor_work_area(Some(at));
         let ui = self.window.ui();
         let (w, h) = Self::size(ui.gfx(), &items);
@@ -116,7 +172,11 @@ impl Menu {
         let from = self.side.get().come_from(14.0 * scale);
         let content = self.window.content().cast()?;
         motion::come_in(&content, from, Vector2::default(), 190.0 * ui.speed())?;
-        self.window.show();
+        if quiet {
+            self.window.show_quiet();
+        } else {
+            self.window.show();
+        }
         Ok(())
     }
 

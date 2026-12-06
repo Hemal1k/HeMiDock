@@ -1356,6 +1356,17 @@ impl SettingsWindow {
         part: impl Fn(Rect) -> Rect,
         items: Vec<MenuItem>,
     ) -> Result<()> {
+        self.menu_under_as(i, part, items, false)
+    }
+
+    /// `quiet`: suggestions under the field, which keeps the keyboard.
+    fn menu_under_as(
+        &self,
+        i: usize,
+        part: impl Fn(Rect) -> Rect,
+        items: Vec<MenuItem>,
+        quiet: bool,
+    ) -> Result<()> {
         let (w, _) = self.window.client_size();
         let view = self.view(self.window.ui().gfx(), w);
         if let Some(placed) = view.rows.iter().find(|p| p.item == i) {
@@ -1366,7 +1377,11 @@ impl SettingsWindow {
                 x: (screen.left + screen.right) / 2,
                 y: screen.bottom,
             };
-            self.menu.open(items, at)?;
+            if quiet {
+                self.menu.suggest(items, at)?;
+            } else {
+                self.menu.open(items, at)?;
+            }
         }
         Ok(())
     }
@@ -1845,7 +1860,7 @@ impl SettingsWindow {
                 })
             })
             .collect();
-        self.menu_under(i, |r| r, items)
+        self.menu_under_as(i, |r| r, items, true)
     }
 
     /// The calendars of Outlook came: a menu with each of them shown or hidden.
@@ -1924,6 +1939,7 @@ impl SettingsWindow {
 
     /// The text of a row is kept when the field is left.
     fn leave_field(&self) {
+        self.menu.drop_suggestions();
         let Focus::Row(i) = self.focus.get() else {
             if self.focus.get() == Focus::Search {
                 self.focus.set(Focus::Nothing);
@@ -1977,6 +1993,8 @@ impl SettingsWindow {
                     self.recorded(held << 16 | u32::from(key.0))?;
                 }
             }
+            // a click on the suggestions: the place chosen there is kept, not the text typed
+            Event::Active(false) if self.menu.suggestions_clicked() => {}
             Event::Active(false) => {
                 if matches!(self.focus.get(), Focus::Row(_)) {
                     self.leave_field();
@@ -2029,6 +2047,8 @@ impl SettingsWindow {
                     self.redraw()?;
                 }
             }
+            // the suggestions under the field take their keys
+            Event::Key(key, _) if self.menu.key(key) => {}
             Event::Key(VK_ESCAPE, _) if matches!(self.focus.get(), Focus::Row(_)) => {
                 // the text as it was
                 self.focus.set(Focus::Nothing);
@@ -2045,8 +2065,17 @@ impl SettingsWindow {
                 self.redraw()?;
             }
             Event::Key(key, mods) if self.focus.get() != Focus::Nothing => {
+                let before = self.field.borrow().text().to_string();
                 if self.field.borrow_mut().key(self.window.hwnd(), key, mods) {
-                    self.scroll.set(0.0);
+                    // a moved caret or a selection is no new text: no search for places
+                    if self.field.borrow().text() == before {
+                        self.redraw()?;
+                        return Ok(());
+                    }
+                    // the results of the search start at the top; a field of a row stays where it is
+                    if self.focus.get() == Focus::Search {
+                        self.scroll.set(0.0);
+                    }
                     self.typed_city();
                     self.redraw()?;
                 }

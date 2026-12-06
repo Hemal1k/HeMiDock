@@ -545,6 +545,12 @@ impl Window {
         }
     }
 
+    /// Shown without taking the keyboard from the window in front (suggestions under a field).
+    pub fn show_quiet(&self) {
+        // SAFETY: a call on the own window.
+        let _ = unsafe { ShowWindow(self.hwnd, SW_SHOWNOACTIVATE) };
+    }
+
     pub fn hide(&self) {
         // SAFETY: a call on the own window.
         let _ = unsafe { ShowWindow(self.hwnd, SW_HIDE) };
