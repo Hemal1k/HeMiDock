@@ -62,6 +62,9 @@ type WeatherCame = std::sync::Arc<
     >,
 >;
 
+/// How long Restart and Shut down of the search wait for the second Enter.
+const ARMED: Duration = Duration::from_secs(5);
+
 const SEEN_FILE: &str = "notifications-seen.txt";
 /// From the year 1 to 1601 in 100 ns.
 const DOTNET_1601: i64 = 504_911_232_000_000_000;
@@ -517,6 +520,8 @@ pub struct Dock {
     top_bar: RefCell<Option<Rc<top_bar::TopBar>>>,
     /// The virtual desktops.
     desks: RefCell<shell::virtual_desktops::Desktops>,
+    /// Restart or Shut down of the search after its first Enter, and when.
+    quick_armed: RefCell<Option<(String, Instant)>>,
     /// The weather among the status icons, and what a reading brings (from its thread).
     weather: RefCell<WeatherState>,
     weather_came: WeatherCame,
@@ -629,6 +634,7 @@ impl Dock {
             folder: folder.to_path_buf(),
             top_bar: RefCell::default(),
             desks: RefCell::new(shell::virtual_desktops::read()),
+            quick_armed: RefCell::default(),
             weather: RefCell::default(),
             weather_came: WeatherCame::default(),
             monitor_sampler: RefCell::default(),
@@ -752,6 +758,14 @@ impl Dock {
                         eprintln!("{e}");
                     }
                 }
+            }),
+            controls: Box::new({
+                let weak = weak.clone();
+                move |text| weak.upgrade().map_or(vec![], |d| d.quick_controls(text))
+            }),
+            run: Box::new({
+                let weak = weak.clone();
+                move |id| weak.upgrade().is_none_or(|d| d.run_quick(id))
             }),
         });
         let files = weak.clone();
@@ -2396,6 +2410,100 @@ impl Dock {
     /// The window of the settings, at a page when its id is given.
     pub fn open_settings(&self, page: Option<&str>) -> Result<()> {
         self.settings_window.open(&self.look().settings, page)
+    }
+
+    /// The system controls the search text finds (`QuickControls.Find`): the switches with their state, the actions,
+    /// the saved workspaces. The sliders and choices of the original are not here.
+    fn quick_controls(&self, text: &str) -> Vec<(String, char, String, String)> {
+        use logic::quick_controls::{Kind, finds};
+        let simple = logic::search::simple(text);
+        let mut found = vec![];
+        let armed = self.quick_armed.borrow().clone();
+        for c in logic::quick_controls::find(&simple) {
+            let sub = match c.kind {
+                Kind::Toggle => match self.control.quick_state(c.id) {
+                    Some(on) => t(if on { "On" } else { "Off" }).to_string(),
+                    None => continue,
+                },
+                Kind::Action if c.confirm => {
+                    let again = armed
+                        .as_ref()
+                        .is_some_and(|(id, at)| id == c.id && at.elapsed() < ARMED);
+                    if again {
+                        t("Press Enter again to confirm")
+                    } else {
+                        t("Enter twice")
+                    }
+                    .to_string()
+                }
+                Kind::Action => t("Enter").to_string(),
+                Kind::Slider | Kind::Choice => continue,
+            };
+            found.push((t(c.name).to_string(), c.glyph, c.id.to_string(), sub));
+        }
+        let mut spaces: Vec<String> = self
+            .workspaces()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        spaces.sort();
+        for name in spaces {
+            let words = format!(
+                "workspace|pracovni prostor|{}",
+                logic::search::simple(&name)
+            );
+            if finds(&words, &simple) {
+                found.push((
+                    t1("Open workspace {0}", &name),
+                    '\u{E737}',
+                    format!("ws:{name}"),
+                    t("Enter").to_string(),
+                ));
+            }
+        }
+        found
+    }
+
+    /// Runs a system control of the search; Restart and Shut down only at a second Enter within a few seconds.
+    fn run_quick(&self, id: &str) -> bool {
+        if let Some(name) = id.strip_prefix("ws:") {
+            self.open_workspace(name);
+            return true;
+        }
+        let Some(c) = logic::quick_controls::ALL.iter().find(|c| c.id == id) else {
+            return true;
+        };
+        if c.confirm {
+            let again = self
+                .quick_armed
+                .borrow()
+                .as_ref()
+                .is_some_and(|(armed, at)| armed == id && at.elapsed() < ARMED);
+            if !again {
+                *self.quick_armed.borrow_mut() = Some((id.to_string(), Instant::now()));
+                return false;
+            }
+            *self.quick_armed.borrow_mut() = None;
+        }
+        match id {
+            "lock" => programs::open("rundll32.exe", "user32.dll,LockWorkStation", false),
+            "sleep" => system::power::sleep(),
+            "signout" => programs::open("shutdown.exe", "/l", false),
+            "restart" => programs::open("shutdown.exe", "/r /t 0", false),
+            "shutdown" => programs::open("shutdown.exe", "/s /t 0", false),
+            "bin" => shell::recycle_bin::empty(HWND::default()),
+            "screenshot" => programs::open("ms-screenclip:", "", false),
+            "clipboard" => {
+                self.start.watch_clipboard(false);
+                system::quick::clear_clipboard();
+            }
+            // a switch flips in place: the search stays
+            id => {
+                self.control.quick(id);
+                return false;
+            }
+        }
+        true
     }
 
     /// An own shortcut of the settings.

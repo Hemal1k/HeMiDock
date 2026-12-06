@@ -326,6 +326,14 @@ impl Spotlight {
                 ui::copy_text(self.window.hwnd(), &item.key);
             }
             What::DockSetting => self.start.open_dock_setting(&item.key),
+            What::Control(_) => {
+                if !self.start.run_control(&item.key) {
+                    // a switch flipped or waiting for a second Enter: stays open
+                    self.window.show();
+                    self.search();
+                    let _ = self.replace();
+                }
+            }
             What::Folder(_) | What::App | What::Setting | What::Tool(_) => {
                 programs::open(&item.key, "", admin)
             }

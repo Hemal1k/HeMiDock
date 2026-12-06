@@ -43,6 +43,8 @@ pub enum What {
     Tool(String),
     /// A setting of the dock: its page opens.
     DockSetting,
+    /// A system control (`QuickControls`) with its sign: Enter switches it or runs it.
+    Control(char),
 }
 
 impl What {
@@ -51,6 +53,7 @@ impl What {
         match self {
             What::Copy(sign) => Some(*sign),
             What::Setting | What::DockSetting => Some('\u{E713}'),
+            What::Control(sign) => Some(*sign),
             _ => None,
         }
     }
@@ -177,6 +180,8 @@ pub struct Model {
     pub files: (String, Vec<shell::file_search::Found>),
     /// Settings of the dock for the search text they were found for: title, place, key.
     pub dock: (String, Vec<(String, String, String)>),
+    /// The system controls for the search text: name, sign, id, second line.
+    pub controls: (String, Vec<(String, char, String, String)>),
 }
 
 /// What the search looks for: `SearchApps`, `SearchWindowsSettings`, `SearchConversions`, `SearchClipboard`.
@@ -531,6 +536,15 @@ impl Model {
                 What::App,
                 Some(t(kind).into()),
             ));
+        }
+        // the system controls first: "volume", "wifi", "lock" …
+        let (asked, controls) = &self.controls;
+        if asked == query && !controls.is_empty() {
+            rows.push(Row::Heading(t("Quick controls").into()));
+            for (name, sign, id, sub) in controls {
+                let sub = (!sub.is_empty()).then(|| sub.clone());
+                rows.push(item(name.clone(), id.clone(), What::Control(*sign), sub));
+            }
         }
         let converted = || {
             let numbers = self.numbers.clone().unwrap_or(logic::number::Numbers {

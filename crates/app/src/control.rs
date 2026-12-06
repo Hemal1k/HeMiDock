@@ -2666,19 +2666,7 @@ impl Control {
             Spot::BatterySettings => self.open("ms-settings:powersleep"),
             Spot::BatterySaver => {
                 let Some(on) = now.battery_saver else { return };
-                let (level, done, waker) = (
-                    self.saver_level.clone(),
-                    self.saver_done.clone(),
-                    self.window.waker(),
-                );
-                std::thread::spawn(move || {
-                    let mut previous = *level.lock().unwrap_or_else(PoisonError::into_inner);
-                    system::quick::set_battery_saver(!on, &mut previous);
-                    *level.lock().unwrap_or_else(PoisonError::into_inner) = previous;
-                    // Windows tells the new state then
-                    done.store(true, std::sync::atomic::Ordering::Relaxed);
-                    waker.wake();
-                });
+                self.set_saver(!on);
             }
             Spot::Settings => self.open("ms-settings:"),
             Spot::Media(command) => {
@@ -2720,6 +2708,66 @@ impl Control {
                 std::thread::spawn(move || system::power::set_mode(mode));
             }
             Spot::Slider | Spot::Light => {}
+        }
+    }
+
+    /// The battery saver on or off, on a thread (Windows tells the new state then).
+    fn set_saver(&self, on: bool) {
+        let (level, done, waker) = (
+            self.saver_level.clone(),
+            self.saver_done.clone(),
+            self.window.waker(),
+        );
+        std::thread::spawn(move || {
+            let mut previous = *level.lock().unwrap_or_else(PoisonError::into_inner);
+            system::quick::set_battery_saver(on, &mut previous);
+            *level.lock().unwrap_or_else(PoisonError::into_inner) = previous;
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            waker.wake();
+        });
+    }
+
+    /// The state of a switch of the search (`QuickControls`); None when it is not on this PC.
+    pub fn quick_state(&self, id: &str) -> Option<bool> {
+        let now = self.watch.last();
+        match id {
+            "mute" => now.sound.map(|s| s.muted),
+            "mic" => now.microphone.map(|m| m.muted),
+            "wifi" => now.wifi_radio,
+            "bluetooth" => now.bluetooth_radio,
+            "airplane" => system::quick::airplane(),
+            "dnd" => Some(now.quiet),
+            "dark" => Some(!system::theme::windows_light()),
+            "awake" => Some(self.awake.get()),
+            "saver" => now.battery_saver,
+            _ => None,
+        }
+    }
+
+    /// A switch of the search flipped, as its tile here would.
+    pub fn quick(&self, id: &str) {
+        let Some(on) = self.quick_state(id) else {
+            return;
+        };
+        match id {
+            "mute" => self.watch.toggle_mute(),
+            "mic" => self.watch.toggle_microphone(),
+            "wifi" => self.watch.set_radio(Radio::Wifi, !on),
+            "bluetooth" => self.watch.set_radio(Radio::Bluetooth, !on),
+            "airplane" => system::quick::set_airplane(!on),
+            "dnd" => {
+                let _ = system::quiet::set(!on);
+                self.watch.read();
+            }
+            "dark" => {
+                system::theme::set_windows(on);
+            }
+            "awake" => {
+                self.awake.set(!on);
+                system::power::keep_awake(!on);
+            }
+            "saver" => self.set_saver(!on),
+            _ => {}
         }
     }
 

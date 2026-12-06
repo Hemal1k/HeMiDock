@@ -38,6 +38,13 @@ fn radio_manager() -> Option<IRadioManager> {
 }
 
 /// Airplane mode on or off; None when Windows does not say.
+/// The clipboard and its history of Windows (Win+V) emptied.
+pub fn clear_clipboard() {
+    use windows::ApplicationModel::DataTransfer::Clipboard;
+    let _ = Clipboard::ClearHistory();
+    let _ = Clipboard::Clear();
+}
+
 pub fn airplane() -> Option<bool> {
     let manager = radio_manager()?;
     let (mut on, mut policy, mut reason) = (0, 0, 0);

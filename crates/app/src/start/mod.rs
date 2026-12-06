@@ -486,6 +486,10 @@ pub type Found = (String, String, String);
 pub struct DockSettings {
     pub find: Box<dyn Fn(&str) -> Vec<Found>>,
     pub open: Box<dyn Fn(&str)>,
+    /// The system controls the text finds: name, sign, id, second line.
+    pub controls: Box<dyn Fn(&str) -> Vec<(String, char, String, String)>>,
+    /// Runs one; false when the search stays (a switch flipped, or waiting for a second Enter).
+    pub run: Box<dyn Fn(&str) -> bool>,
 }
 
 type FilesCame = Arc<Mutex<Option<(String, Vec<shell::file_search::Found>)>>>;
@@ -777,6 +781,29 @@ impl Start {
         *self.dock_settings.borrow_mut() = Some(d);
     }
 
+    /// Runs a system control found by the search; false when the search stays open.
+    pub fn run_control(&self, id: &str) -> bool {
+        let done = self
+            .dock_settings
+            .borrow()
+            .as_ref()
+            .is_none_or(|d| (d.run)(id));
+        // its state (on / off) changed
+        self.model.borrow_mut().controls.0.clear();
+        done
+    }
+
+    /// The system controls of the text, read again (their state changes).
+    fn ask_controls(&self, query: &str) {
+        let query = query.trim();
+        let found = self
+            .dock_settings
+            .borrow()
+            .as_ref()
+            .map_or(vec![], |d| (d.controls)(query));
+        self.model.borrow_mut().controls = (query.to_string(), found);
+    }
+
     /// Opens a setting of the dock found by the search.
     pub fn open_dock_setting(&self, key: &str) {
         if let Some(d) = &*self.dock_settings.borrow() {
@@ -788,6 +815,9 @@ impl Start {
     /// once.
     fn ask_files(&self, query: &str) {
         let query = query.trim();
+        if self.model.borrow().controls.0 != query {
+            self.ask_controls(query);
+        }
         let dock = self.model.borrow().find.dock && self.model.borrow().dock.0 != query;
         if dock && let Some(d) = &*self.dock_settings.borrow() {
             let found = (d.find)(query);
@@ -1255,6 +1285,14 @@ impl Start {
             What::DockSetting => {
                 self.close();
                 self.open_dock_setting(&item.key);
+            }
+            What::Control(_) => {
+                if self.run_control(&item.key) {
+                    self.close();
+                } else {
+                    let text = self.field.borrow().text().to_string();
+                    self.ask_controls(&text);
+                }
             }
             What::App | What::Setting | What::Tool(_) => {
                 self.close();

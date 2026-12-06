@@ -18,6 +18,7 @@ features = [
     "Win32_System_Threading",
     "Web_Http",
     "ApplicationModel",
+    "ApplicationModel_DataTransfer",
     "UI_Notifications",
     "UI_Notifications_Management",
     "Win32_System_Time",

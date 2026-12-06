@@ -4,6 +4,7 @@ pub mod convert;
 pub mod date;
 pub mod ics;
 pub mod number;
+pub mod quick_controls;
 pub mod search;
 pub mod sound;
 pub mod sun;
