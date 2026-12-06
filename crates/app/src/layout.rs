@@ -25,6 +25,9 @@ impl Sizes {
         // a full dock has only the highlight
         let wanted = if s.hover_effect == 1 || (s.dock_full != 0 && !vertical(s)) {
             1.0
+        } else if s.magnify_inside {
+            // "Magnify only inside the dock": up to the room around the icon
+            (s.magnification as f32).min(((s.icon_size as f32 + 4.0) / icon).max(1.0))
         } else {
             s.magnification as f32
         };

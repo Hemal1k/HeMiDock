@@ -2706,7 +2706,10 @@ impl Dock {
         let (Some(l), look) = (self.layers(), self.look()) else {
             return Ok(());
         };
-        if self.window.ui().speed() <= 0.0 {
+        if self.window.ui().speed() <= 0.0
+            || !look.settings.launch_animation
+            || self.window.ui().lighter()
+        {
             return Ok(());
         }
         let r = l.places.apps[i];

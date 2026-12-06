@@ -115,6 +115,18 @@ impl Signs {
         // switched off: no icon at all
         if s.show_bluetooth && now.bluetooth_radio == Some(true) {
             all.push(Sign::Bluetooth(!now.bluetooth_devices.is_empty()));
+            // the top bar can show the charge of the connected devices next to the icon ("80 % · 70 %")
+            if s.show_bluetooth_battery && crate::settings::pages::top_bar_on(s) {
+                let charges: Vec<String> = now
+                    .bluetooth_devices
+                    .iter()
+                    .filter_map(|d| now.bluetooth_battery.iter().find(|(n, _)| n == d))
+                    .map(|(_, b)| format!("{b} %"))
+                    .collect();
+                if !charges.is_empty() {
+                    all.push(Sign::Number(charges.join(" · ")));
+                }
+            }
         }
         if let Some(v) = now.sound.filter(|_| s.show_volume) {
             all.push(Sign::Glyph {
