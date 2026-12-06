@@ -48,7 +48,7 @@ impl Dock {
         }
     }
 
-    fn pin_paths(&self, files: &[String]) -> Result<()> {
+    pub(super) fn pin_paths(&self, files: &[String]) -> Result<()> {
         let new: Vec<Pin> = files
             .iter()
             .filter(|f| {

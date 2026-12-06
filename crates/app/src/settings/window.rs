@@ -89,6 +89,8 @@ pub enum SpaceAction {
     New,
     Load(String),
     Save(String),
+    /// A shortcut of the workspace pinned to the dock.
+    Pin(String),
     Remove(String),
 }
 
@@ -1508,6 +1510,7 @@ impl SettingsWindow {
                     self.space(match k {
                         0 => SpaceAction::Load(name),
                         1 => SpaceAction::Save(name),
+                        2 => SpaceAction::Pin(name),
                         _ => SpaceAction::Remove(name),
                     });
                 }
@@ -2219,10 +2222,10 @@ fn hex_color(hex: &str) -> Color {
 }
 
 /// The buttons of a row of buttons: a workspace or the own zone layouts.
-fn buttons_of(row: &Row) -> [&'static str; 3] {
+fn buttons_of(row: &Row) -> &'static [&'static str] {
     match row {
-        Row::OwnZones => ["New…", "Edit…", "Remove"],
-        _ => ["Load", "Save", "Remove"],
+        Row::OwnZones => &["New…", "Edit…", "Remove"],
+        _ => &["Load", "Save", "Pin to taskbar", "Remove"],
     }
 }
 
@@ -2241,14 +2244,17 @@ pub(crate) fn zone_names(custom: &str) -> Vec<String> {
 }
 
 /// The buttons of a row side by side from the left of `r`.
-fn space_parts(gfx: &ui::Gfx, r: Rect, names: [&'static str; 3]) -> [Rect; 3] {
+fn space_parts(gfx: &ui::Gfx, r: Rect, names: &[&'static str]) -> Vec<Rect> {
     let mut x = r.x;
-    names.map(|name| {
-        let w = (gfx.measure(t(name), BODY) + 32.0).max(80.0);
-        let b = Rect::new(x, r.y, w, BOX);
-        x += w + 6.0;
-        b
-    })
+    names
+        .iter()
+        .map(|name| {
+            let w = (gfx.measure(t(name), BODY) + 32.0).max(80.0);
+            let b = Rect::new(x, r.y, w, BOX);
+            x += w + 6.0;
+            b
+        })
+        .collect()
 }
 
 /// The choice of a rule and its button "Remove".
@@ -2378,7 +2384,7 @@ fn control_place(gfx: &ui::Gfx, row: &Row, card: Rect, s: &Settings) -> Rect {
         Row::Guide => middle((gfx.measure(t("Open"), BODY) + 32.0).max(100.0), BOX),
         Row::Space(_) | Row::OwnZones => {
             let parts = space_parts(gfx, Rect::default(), buttons_of(row));
-            let w = parts[2].x + parts[2].w;
+            let w = parts.last().map_or(0.0, |b| b.x + b.w);
             middle(w, BOX)
         }
         Row::Rule(_) => {

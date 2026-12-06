@@ -174,6 +174,18 @@ pub fn link(path: &str) -> Link {
     read_link(path).unwrap_or_default()
 }
 
+/// Writes a shortcut at `path` that starts `target` with `arguments`.
+pub fn write_link(path: &str, target: &str, arguments: &str) -> Result<()> {
+    // SAFETY: COM calls on a live object, the texts live through the calls.
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+        link.SetPath(&HSTRING::from(target))?;
+        link.SetArguments(&HSTRING::from(arguments))?;
+        link.cast::<IPersistFile>()?
+            .Save(&HSTRING::from(path), true)
+    }
+}
+
 fn read_link(path: &str) -> Result<Link> {
     let text = |b: &[u16]| {
         let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());

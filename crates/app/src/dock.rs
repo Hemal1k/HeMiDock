@@ -854,6 +854,7 @@ impl Dock {
                 }
                 SpaceAction::Load(name) => d.open_workspace(&name),
                 SpaceAction::Save(name) => d.save_workspace(&name),
+                SpaceAction::Pin(name) => d.pin_workspace(&name),
                 SpaceAction::Remove(name) => d.delete_workspace(&name),
             }
         });
@@ -3223,8 +3224,11 @@ impl Dock {
     fn open_windows(&self) -> Vec<(isize, String)> {
         let look = self.look();
         let windows = look.entries.iter().flat_map(|e| &e.windows);
+        // not the windows of this app (settings, a dialog), as the original
+        let me = std::env::current_exe().unwrap_or_default();
         windows
             .filter(|w| !w.program.is_empty())
+            .filter(|w| !Path::new(&w.program).eq(&me))
             .filter(|w| {
                 !w.program
                     .to_lowercase()
@@ -3254,6 +3258,40 @@ impl Dock {
         let mut all = self.workspaces();
         config::workspaces::put(&mut all, name, places);
         self.write_workspaces(&all);
+    }
+
+    /// A shortcut of the workspace in the folder `Workspaces` of the settings, pinned to the dock: a click starts the
+    /// program with `--workspace`, which the running dock opens (as `WindowManager.PinToDock`).
+    pub fn pin_workspace(&self, name: &str) {
+        let (Some(folder), Ok(exe)) = (&self.save, std::env::current_exe()) else {
+            return;
+        };
+        let folder = folder.join("Workspaces");
+        let file: String = name
+            .chars()
+            .filter(|c| {
+                !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+                    && !c.is_control()
+            })
+            .collect();
+        let link = folder
+            .join(format!("{file}.lnk"))
+            .to_string_lossy()
+            .into_owned();
+        let made = std::fs::create_dir_all(&folder).is_ok()
+            && programs::write_link(
+                &link,
+                &exe.to_string_lossy(),
+                &format!("--workspace \"{name}\""),
+            )
+            .is_ok();
+        if !made {
+            crate::diag::error("workspace", "the shortcut could not be written");
+            return;
+        }
+        if let Err(e) = self.pin_paths(&[link]) {
+            crate::diag::error("workspace", &e.to_string());
+        }
     }
 
     pub fn delete_workspace(&self, name: &str) {
@@ -3331,6 +3369,12 @@ impl Dock {
                         name.to_string()
                     };
                     d.save_workspace(&name);
+                    // the list of the settings shows it
+                    if d.settings_window.shown()
+                        && let Err(e) = d.settings_window.refresh_facts()
+                    {
+                        crate::diag::error("settings", &e.to_string());
+                    }
                 }
             },
         )
