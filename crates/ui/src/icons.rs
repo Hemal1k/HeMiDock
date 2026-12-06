@@ -41,6 +41,33 @@ pub fn shell_photo(path: &str, size: u32) -> Result<Pixels> {
     }
 }
 
+/// The icon of this program (its first icon resource), `size` pixels wide.
+pub fn own_icon(size: u32) -> Option<Pixels> {
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DestroyIcon, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW,
+    };
+    use windows::core::PCWSTR;
+    // SAFETY: the icon of the own exe at the size asked for; destroyed after its pixels are read.
+    unsafe {
+        let module = GetModuleHandleW(None).ok()?;
+        let s = size as i32;
+        let image = LoadImageW(
+            Some(module.into()),
+            PCWSTR(1 as _),
+            IMAGE_ICON,
+            s,
+            s,
+            LR_DEFAULTCOLOR,
+        )
+        .ok()?;
+        let icon = HICON(image.0);
+        let pixels = icon_pixels(icon, size).ok();
+        let _ = DestroyIcon(icon);
+        pixels
+    }
+}
+
 /// The picture of an icon, `size` pixels wide.
 pub fn icon_pixels(icon: HICON, size: u32) -> Result<Pixels> {
     let mut info = ICONINFO::default();

@@ -334,6 +334,8 @@ pub struct Guide {
     /// The slider dragged now: its row.
     dragged: Cell<Option<usize>>,
     on_change: RefCell<Option<Change>>,
+    /// The icon of the app at the top of the first page (`Assets\HeMiDock.png` of the original).
+    logo: Option<ui::Pixels>,
 }
 
 impl Guide {
@@ -343,6 +345,7 @@ impl Guide {
         window.use_mica();
         let guide = Rc::new(Guide {
             me: RefCell::default(),
+            logo: ui::own_icon(128),
             window,
             menu: Menu::new(ui)?,
             layer: RefCell::default(),
@@ -666,10 +669,15 @@ impl Guide {
         let hot = self.hot.get();
         match piece {
             Piece::Intro => {
-                // the sign of the app (the test version has no icon of its own)
+                // the icon of the app, 64 × 64 as in the original
                 let logo = Rect::new(r.x, r.y, 64.0, 64.0);
-                p.fill(logo, 14.0, c.accent);
-                p.glyph('\u{E8A9}', logo, 32.0, on_accent(c));
+                match &self.logo {
+                    Some(icon) => p.picture(icon, logo),
+                    None => {
+                        p.fill(logo, 14.0, c.accent);
+                        p.glyph('\u{E8A9}', logo, 32.0, on_accent(c));
+                    }
+                }
                 let text = t(
                     "The app replaces the Windows taskbar with its own panel with the Start menu, search and control center.",
                 );

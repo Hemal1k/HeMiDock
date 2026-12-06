@@ -17,7 +17,7 @@ mod window;
 
 pub use drop::{DropEffect, DropHandler, Dropped, web_address};
 pub use gfx::{Align, Font, Gfx, Painter, Pixels, Style};
-pub use icons::{icon_pixels, shell_icon, shell_photo};
+pub use icons::{icon_pixels, own_icon, shell_icon, shell_photo};
 pub use info::Info;
 pub use layer::Layer;
 pub use menu::{Menu, MenuItem};
