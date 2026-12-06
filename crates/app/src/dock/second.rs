@@ -26,6 +26,10 @@ pub struct SecondDock {
     pressed: Cell<Option<Part>>,
     /// An app is full screen on this monitor: the dock is away.
     full_screen: RefCell<shell::fullscreen::FullScreen>,
+    away_full: Cell<bool>,
+    /// Auto-hide: away, and how long the mouse has been away from it (ms).
+    away_hidden: Cell<bool>,
+    mouse_away: Cell<u32>,
 }
 
 impl SecondDock {
@@ -41,6 +45,9 @@ impl SecondDock {
             hot: Cell::default(),
             pressed: Cell::default(),
             full_screen: RefCell::default(),
+            away_full: Cell::default(),
+            away_hidden: Cell::default(),
+            mouse_away: Cell::default(),
         });
         let weak: Weak<dyn Handler> = Rc::downgrade(&me) as Weak<SecondDock>;
         me.window.set_handler(weak);
@@ -70,16 +77,89 @@ impl SecondDock {
         let (bounds, _) = monitor_bounds(Some(self.at));
         let full = !popup && check.check(monitor, bounds);
         drop(check);
-        if full == !self.window.visible() {
+        self.away_full.set(full);
+        self.apply_visible()
+    }
+
+    /// Shown unless an app is full screen or auto-hide took it away.
+    fn apply_visible(&self) -> Result<()> {
+        let show = !self.away_full.get() && !self.away_hidden.get();
+        if show == self.window.visible() {
             return Ok(());
         }
-        if full {
+        if show {
+            self.window.show();
+            self.redraw()
+        } else {
             self.hot.set(None);
             self.window.hide();
             Ok(())
-        } else {
-            self.window.show();
-            self.redraw()
+        }
+    }
+
+    /// Auto-hide, as the main dock: away after the delay without the mouse (with dodge only while a window covers
+    /// it), back when the mouse is at the edge of its monitor; `busy`: a popup of the dock is open. Every 150 ms.
+    pub fn auto_hide(&self, busy: bool, step: u32) -> Result<()> {
+        let Some(d) = self.dock() else {
+            return Ok(());
+        };
+        let s = d.look().settings.clone();
+        let mut c = POINT::default();
+        // SAFETY: a local struct.
+        if !s.auto_hide
+            || unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut c) }.is_err()
+        {
+            return Ok(());
+        }
+        let (screen, _) = monitor_bounds(Some(self.at));
+        let b = self.window.bounds();
+        let at_edge = match s.dock_position {
+            1 => c.x <= screen.left + 1 && c.y >= b.top && c.y < b.bottom,
+            2 => c.x >= screen.right - 2 && c.y >= b.top && c.y < b.bottom,
+            3 => c.y <= screen.top + 1 && c.x >= b.left && c.x < b.right,
+            _ => c.y >= screen.bottom - 2 && c.x >= b.left && c.x < b.right,
+        };
+        let stays = busy || s.auto_hide_dodge && !self.covered();
+        if self.away_hidden.get() {
+            if at_edge || stays {
+                self.away_hidden.set(false);
+                self.mouse_away.set(0);
+                return self.apply_visible();
+            }
+            return Ok(());
+        }
+        let over = c.x >= b.left && c.x < b.right && c.y >= b.top && c.y < b.bottom;
+        if over || stays {
+            self.mouse_away.set(0);
+            return Ok(());
+        }
+        let away = self.mouse_away.get() + step;
+        self.mouse_away.set(away);
+        if (away as f64) < s.auto_hide_delay * 1000.0 {
+            return Ok(());
+        }
+        self.away_hidden.set(true);
+        self.apply_visible()
+    }
+
+    /// The window in front lies over this dock.
+    fn covered(&self) -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, GetWindowRect, IsIconic,
+        };
+        // SAFETY: plain calls on a window that may be gone: they fail then.
+        unsafe {
+            let front = GetForegroundWindow();
+            let mut r = RECT::default();
+            if front.is_invalid()
+                || shell::fullscreen::is_shell_or_own(front)
+                || IsIconic(front).as_bool()
+                || GetWindowRect(front, &mut r).is_err()
+            {
+                return false;
+            }
+            let b = self.window.bounds();
+            r.left < b.right && r.right > b.left && r.top < b.bottom && r.bottom > b.top
         }
     }
 
@@ -121,7 +201,7 @@ impl SecondDock {
         self.window.set_frame(round, s.dock_outline);
         let position = s.dock_position;
         let edge = Edge::from_setting(position);
-        // auto-hide: the strip is not kept; the dock stays shown here (it hides only on the main monitor so far)
+        // auto-hide: the strip is not kept
         let area = if s.auto_hide {
             self.bar.release();
             screen
@@ -152,6 +232,9 @@ impl SecondDock {
             right: left + w,
             bottom: y + h,
         });
+        if !s.auto_hide && self.away_hidden.replace(false) {
+            self.apply_visible()?;
+        }
         self.window.clear()?;
         let layer = Layer::new(ui, pw, ph, scale)?;
         self.window.add(&layer.visual()?)?;
@@ -255,6 +338,31 @@ impl SecondDock {
         }
     }
 
+    /// The name of the app under the mouse (with the number of its windows), as on the main dock; here also with the
+    /// previews on, which this dock does not show.
+    fn tip(&self, hot: Option<Part>) {
+        let Some(d) = self.dock() else {
+            return;
+        };
+        d.tip.hide();
+        let Some(Part::App(i)) = hot else {
+            return;
+        };
+        let look = d.look();
+        let r = self
+            .places
+            .borrow()
+            .as_ref()
+            .and_then(|p| p.apps.get(i).copied());
+        if let (Some(e), Some(r), true) = (look.entries.get(i), r, look.settings.show_app_names) {
+            let text = match e.windows.len() {
+                0 | 1 => e.name.clone(),
+                n => format!("{} ({n})", e.name),
+            };
+            d.tip.show(&text, self.above(&d, r));
+        }
+    }
+
     fn click(&self, d: &Dock, button: Button, part: Part) -> Result<()> {
         let Some(r) = self
             .places
@@ -302,16 +410,21 @@ impl SecondDock {
             Event::Move(x, y) => {
                 let hot = self.under(x, y);
                 if self.hot.replace(hot) != hot {
+                    self.tip(hot);
                     self.redraw()?;
                 }
             }
             Event::Leave => {
                 self.pressed.set(None);
                 if self.hot.take().is_some() {
+                    self.tip(None);
                     self.redraw()?;
                 }
             }
-            Event::Down(_, x, y) => self.pressed.set(self.under(x, y)),
+            Event::Down(_, x, y) => {
+                self.tip(None);
+                self.pressed.set(self.under(x, y));
+            }
             Event::Up(button, x, y) => {
                 let part = self.under(x, y);
                 if self.pressed.take() == part

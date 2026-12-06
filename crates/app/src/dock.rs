@@ -3354,6 +3354,11 @@ impl Dock {
 
     /// Away after a moment without the mouse (with dodge only while a window covers it), back at the edge.
     fn auto_hide(&self) -> Result<()> {
+        let busy = self.busy();
+        let seconds = self.seconds.borrow().clone();
+        for d in seconds {
+            d.auto_hide(busy, AUTO_HIDE_MS)?;
+        }
         let s = &self.look().settings;
         let mut c = POINT::default();
         // SAFETY: a local struct.
