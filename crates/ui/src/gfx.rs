@@ -391,6 +391,29 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// What `draw` draws is made `f` times bigger around (cx, cy).
+    pub fn zoomed(&self, f: f32, cx: f32, cy: f32, draw: impl FnOnce(&Painter)) {
+        if f == 1.0 {
+            return draw(self);
+        }
+        // SAFETY: COM calls on a live object.
+        unsafe {
+            let mut old = Matrix3x2::default();
+            self.ctx.GetTransform(&mut old);
+            let zoom = Matrix3x2 {
+                M11: f,
+                M12: 0.0,
+                M21: 0.0,
+                M22: f,
+                M31: cx - f * cx,
+                M32: cy - f * cy,
+            };
+            self.ctx.SetTransform(&(zoom * old));
+            draw(self);
+            self.ctx.SetTransform(&old);
+        }
+    }
+
     /// What `draw` draws is cut at the edges of `r`.
     pub fn clip(&self, r: Rect, draw: impl FnOnce(&Painter)) {
         // SAFETY: COM calls on a live object; every push is followed by its pop.

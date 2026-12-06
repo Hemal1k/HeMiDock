@@ -30,7 +30,15 @@ pub struct SecondDock {
     /// Auto-hide: away, and how long the mouse has been away from it (ms).
     away_hidden: Cell<bool>,
     mouse_away: Cell<u32>,
+    /// The mouse over the dock (points), and whether the icons grow under it: from an icon until it leaves the dock.
+    mouse: Cell<Option<(f32, f32)>>,
+    magnifying: Cell<bool>,
 }
+
+/// After a while over an app with windows: its previews (as on the main dock).
+const PREVIEW: usize = 1;
+/// The mouse went away from the app: the previews go unless the mouse is in them.
+const HIDE: usize = 2;
 
 impl SecondDock {
     pub fn new(ui: &Rc<Ui>, dock: Weak<Dock>, at: POINT) -> Result<Rc<SecondDock>> {
@@ -48,6 +56,8 @@ impl SecondDock {
             away_full: Cell::default(),
             away_hidden: Cell::default(),
             mouse_away: Cell::default(),
+            mouse: Cell::default(),
+            magnifying: Cell::default(),
         });
         let weak: Weak<dyn Handler> = Rc::downgrade(&me) as Weak<SecondDock>;
         me.window.set_handler(weak);
@@ -283,8 +293,18 @@ impl SecondDock {
                 look.desktop(p, r, &c);
             }
             look.attention(p, places);
+            // the icons grow under the mouse, as on the main dock
+            let along = self
+                .mouse
+                .get()
+                .filter(|_| self.magnifying.get())
+                .map(|(x, y)| if places.vertical { y } else { x });
+            let zoom =
+                |r: &Rect| along.map_or(1.0, |a| look.sizes.magnified(a - places.middle(*r)));
             for (i, r) in places.apps.iter().enumerate() {
-                p.at(r.x, r.y, |p| look.app(p, i, r.w, r.h, &c));
+                p.zoomed(zoom(r), r.x + r.w / 2.0, r.y + r.h / 2.0, |p| {
+                    p.at(r.x, r.y, |p| look.app(p, i, r.w, r.h, &c));
+                });
             }
             look.marks(p, places, &starting, &c);
             if let Some(r) = places.clock {
@@ -338,13 +358,18 @@ impl SecondDock {
         }
     }
 
-    /// The name of the app under the mouse (with the number of its windows), as on the main dock; here also with the
-    /// previews on, which this dock does not show.
+    /// The name of the app under the mouse (with the number of its windows), or after a while its previews, as on the
+    /// main dock.
     fn tip(&self, hot: Option<Part>) {
         let Some(d) = self.dock() else {
             return;
         };
         d.tip.hide();
+        self.window.stop_timer(PREVIEW);
+        let shown = d.preview.shown().is_some();
+        if shown {
+            self.window.timer(HIDE, 250);
+        }
         let Some(Part::App(i)) = hot else {
             return;
         };
@@ -354,6 +379,14 @@ impl SecondDock {
             .borrow()
             .as_ref()
             .and_then(|p| p.apps.get(i).copied());
+        if let Some(e) = look.entries.get(i)
+            && look.settings.show_previews
+            && !e.windows.is_empty()
+        {
+            // from one preview to the next at once
+            self.window.timer(PREVIEW, if shown { 120 } else { 600 });
+            return;
+        }
         if let (Some(e), Some(r), true) = (look.entries.get(i), r, look.settings.show_app_names) {
             let text = match e.windows.len() {
                 0 | 1 => e.name.clone(),
@@ -405,20 +438,64 @@ impl SecondDock {
         }
     }
 
+    /// The previews of an app, at this dock.
+    fn show_preview(&self, d: &Dock, i: usize) -> Result<()> {
+        let r = self
+            .places
+            .borrow()
+            .as_ref()
+            .and_then(|p| p.apps.get(i).copied());
+        let look = d.look();
+        let (Some(r), Some(e)) = (r, look.entries.get(i)) else {
+            return Ok(());
+        };
+        d.tip.hide();
+        self.window.stop_timer(HIDE);
+        d.preview.show(e, look.icons[i].clone(), self.above(d, r))
+    }
+
     fn handle(&self, e: Event) -> Result<()> {
         match e {
             Event::Move(x, y) => {
                 let hot = self.under(x, y);
-                if self.hot.replace(hot) != hot {
+                self.mouse.set(Some((x, y)));
+                let icon = matches!(hot, Some(Part::App(_) | Part::Start | Part::Extra(_)));
+                let was = self.magnifying.replace(icon || self.magnifying.get());
+                let changed = self.hot.replace(hot) != hot;
+                if changed {
                     self.tip(hot);
+                }
+                if changed || was || self.magnifying.get() {
                     self.redraw()?;
                 }
             }
             Event::Leave => {
                 self.pressed.set(None);
+                self.mouse.set(None);
+                self.magnifying.set(false);
                 if self.hot.take().is_some() {
                     self.tip(None);
-                    self.redraw()?;
+                }
+                self.redraw()?;
+            }
+            Event::Timer(PREVIEW) => {
+                self.window.stop_timer(PREVIEW);
+                if let (Some(Part::App(i)), Some(d)) = (self.hot.get(), self.dock()) {
+                    self.show_preview(&d, i)?;
+                }
+            }
+            Event::Timer(HIDE) => {
+                let Some(d) = self.dock() else {
+                    return Ok(());
+                };
+                let look = d.look();
+                let of_icon = match self.hot.get() {
+                    Some(Part::App(i)) => look.entries.get(i).map(|e| e.key().to_string()),
+                    _ => None,
+                };
+                if !d.preview.hovered() && (of_icon.is_none() || of_icon != d.preview.shown()) {
+                    self.window.stop_timer(HIDE);
+                    d.preview.hide();
                 }
             }
             Event::Down(_, x, y) => {
