@@ -178,6 +178,8 @@ const CITY_TIMER: usize = 41;
 impl SettingsWindow {
     pub fn new(ui: &Rc<Ui>) -> Result<Rc<SettingsWindow>> {
         let window = Window::new(ui, TITLE, WindowKind::Normal)?;
+        // as `MicaBackdrop` of the original
+        window.use_mica();
         let me = Rc::new(SettingsWindow {
             me: RefCell::default(),
             window,
@@ -558,7 +560,9 @@ impl SettingsWindow {
         let c = ui.palette();
         let (w, h) = self.window.client_size();
         layer.draw(ui, |p| {
-            p.fill(Rect::new(0.0, 0.0, w, h), 0.0, back(&c));
+            if !self.window.mica() {
+                p.fill(Rect::new(0.0, 0.0, w, h), 0.0, back(&c));
+            }
             self.paint(p, w, h, &c);
         })
     }

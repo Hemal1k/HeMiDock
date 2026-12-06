@@ -230,6 +230,8 @@ pub struct Window {
     cursor: Cell<Cursor>,
     /// The first half of a character outside the basic plane (an emoji).
     half: Cell<Option<u16>>,
+    /// The Mica of Windows is behind the content.
+    mica: Cell<bool>,
 }
 
 /// Shapes of the mouse pointer.
@@ -347,6 +349,7 @@ impl Window {
                 hwnd,
                 ui: ui.clone(),
                 kind,
+                mica: Cell::new(false),
                 scale: Cell::new(GetDpiForWindow(hwnd) as f32 / 96.0),
                 content,
                 back,
@@ -377,7 +380,11 @@ impl Window {
         let _ =
             unsafe { DwmSetWindowAttribute(self.hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, value, 4) };
         let c = self.ui.compositor();
-        // the settings stay solid, as Windows Settings without its Mica
+        // the Mica of Windows shows through
+        if self.mica.get() {
+            let clear = UiColor::default();
+            return self.back.SetBrush(&c.CreateColorBrushWithColor(clear)?);
+        }
         if !self.kind.framed()
             && self.ui.glass()
             && let Ok(glass) = acrylic::brush(c, p.light)
@@ -392,6 +399,44 @@ impl Window {
             B: b,
         };
         self.back.SetBrush(&c.CreateColorBrushWithColor(solid)?)
+    }
+
+    /// The Mica of Windows 11 behind the content of a window with a frame (`MicaBackdrop` of WinUI): the content
+    /// leaves its background out then. False where Windows has none (before Windows 11 22H2).
+    pub fn use_mica(&self) -> bool {
+        if !self.kind.framed() {
+            return false;
+        }
+        let kind = DWMSBT_MAINWINDOW;
+        // SAFETY: a local value with its size.
+        let set = unsafe {
+            DwmSetWindowAttribute(
+                self.hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE,
+                (&raw const kind).cast(),
+                size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
+            )
+        };
+        if set.is_err() {
+            return false;
+        }
+        let whole = windows::Win32::UI::Controls::MARGINS {
+            cxLeftWidth: -1,
+            cxRightWidth: -1,
+            cyTopHeight: -1,
+            cyBottomHeight: -1,
+        };
+        // SAFETY: the own window.
+        if unsafe { DwmExtendFrameIntoClientArea(self.hwnd, &whole) }.is_err() {
+            return false;
+        }
+        self.mica.set(true);
+        self.apply_theme().is_ok()
+    }
+
+    /// The Mica of Windows is behind the content: it draws no background of its own.
+    pub fn mica(&self) -> bool {
+        self.mica.get()
     }
 
     pub fn ui(&self) -> &Rc<Ui> {

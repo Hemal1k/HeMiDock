@@ -32,6 +32,8 @@ pub struct Prompt {
 impl Prompt {
     pub fn new(ui: &Rc<Ui>) -> Result<Rc<Prompt>> {
         let window = Window::new(ui, "HeMiDockRs", WindowKind::Dialog)?;
+        // as `MicaBackdrop` of the original
+        window.use_mica();
         let me = Rc::new(Prompt {
             window,
             layer: RefCell::default(),
@@ -122,11 +124,13 @@ impl Prompt {
     }
 
     fn paint(&self, p: &Painter, w: f32, h: f32, c: &Palette) {
-        p.fill(
-            Rect::new(0.0, 0.0, w, h),
-            0.0,
-            crate::settings::window::back(c),
-        );
+        if !self.window.mica() {
+            p.fill(
+                Rect::new(0.0, 0.0, w, h),
+                0.0,
+                crate::settings::window::back(c),
+            );
+        }
         p.text(
             &self.title.borrow(),
             Rect::new(24.0, 18.0, w - 48.0, 28.0),

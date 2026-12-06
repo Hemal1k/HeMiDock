@@ -332,6 +332,8 @@ pub struct Guide {
 impl Guide {
     pub fn new(ui: &Rc<Ui>) -> Result<Rc<Guide>> {
         let window = Window::new(ui, t("Setup guide"), WindowKind::Normal)?;
+        // as `MicaBackdrop` of the original
+        window.use_mica();
         let guide = Rc::new(Guide {
             me: RefCell::default(),
             window,
@@ -463,11 +465,13 @@ impl Guide {
         let c = ui.palette();
         let (w, h) = self.window.client_size();
         layer.draw(ui, |p| {
-            p.fill(
-                Rect::new(0.0, 0.0, w, h),
-                0.0,
-                crate::settings::window::back(&c),
-            );
+            if !self.window.mica() {
+                p.fill(
+                    Rect::new(0.0, 0.0, w, h),
+                    0.0,
+                    crate::settings::window::back(&c),
+                );
+            }
             self.paint(p, w, h, &c);
         })
     }
