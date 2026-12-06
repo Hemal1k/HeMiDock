@@ -590,6 +590,8 @@ pub struct Dock {
     starting: RefCell<HashMap<String, Instant>>,
     /// The mouse button is down there.
     pressed: Cell<Option<Part>>,
+    /// A tray icon just clicked: no tip over the menu of its app until the mouse moves to another part.
+    tip_quiet: Cell<Option<Part>>,
     drag: Cell<Option<Drag>>,
     /// An update comes soon.
     waiting: Cell<bool>,
@@ -701,6 +703,7 @@ impl Dock {
             pending: RefCell::default(),
             starting: RefCell::default(),
             pressed: Cell::default(),
+            tip_quiet: Cell::default(),
             drag: Cell::default(),
             waiting: Cell::default(),
             layers: RefCell::default(),
@@ -2066,10 +2069,18 @@ impl Dock {
         {
             icon.mouse(MouseEvent::Leave, cursor());
         }
+        // the menu of the app took the mouse away and gave it back: the tip stays hidden
+        let quiet = new.is_some() && self.tip_quiet.get() == new;
+        if new.is_some() && !quiet {
+            self.tip_quiet.set(None);
+        }
         if let Some(Part::Tray(i)) = new
             && let Some((icon, place)) = self.tray_icon(i)
         {
             icon.mouse(MouseEvent::Enter, cursor());
+            if quiet {
+                return;
+            }
             let mut at = self.above(0.0);
             if crate::layout::vertical(&self.look().settings) {
                 at.y = (place.top + place.bottom) / 2;
@@ -2168,6 +2179,7 @@ impl Dock {
         if let Some(Part::Tray(i)) = part {
             if let (Some(t), Some((icon, place))) = (self.tray(), self.tray_icon(i)) {
                 self.tip.hide();
+                self.tip_quiet.set(part);
                 // the app needs the foreground to show (and close) its menu
                 self.window.activate();
                 t.clicks.up(&t.tray, &icon, button, place);

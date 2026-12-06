@@ -27,6 +27,7 @@ const NOTE: f32 = 36.0;
 const ICON: f32 = 28.0;
 
 const NAME: Style = Style::new(Font::Text, 14.0, Align::Start);
+const SUB: Style = Style::new(Font::Text, 12.0, Align::Start);
 const GROUP_STYLE: Style = Style::new(Font::Semibold, 14.0, Align::Start);
 
 fn row_height(r: &Row) -> f32 {
@@ -309,7 +310,17 @@ impl Spotlight {
                                 quick_row::paint(p, widget, area, c);
                             }
                         }
-                        p.text(&item.name, text, NAME, c.text);
+                        match (&item.what, &item.sub) {
+                            // a control says what Enter does, or that it is not on this PC
+                            (What::Control(..), Some(sub)) => {
+                                let mid = r.y + r.h / 2.0;
+                                let name = Rect::new(text.x, mid - 19.0, text.w, 19.0);
+                                p.text(&item.name, name, NAME, c.text);
+                                let line = Rect::new(text.x, mid + 1.0, text.w, 16.0);
+                                p.text(sub, line, SUB, c.text2);
+                            }
+                            _ => p.text(&item.name, text, NAME, c.text),
+                        }
                     }
                 }
             }
