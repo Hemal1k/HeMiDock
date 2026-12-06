@@ -41,6 +41,12 @@ use windows::core::Result;
 /// When the notifications were looked at last, as the original keeps it: .NET ticks (100 ns since the year 1).
 mod drops;
 mod second;
+mod tray_drag;
+
+/// Ctrl is held now.
+pub fn ctrl_down() -> bool {
+    tray_drag::ctrl()
+}
 pub(crate) mod top_bar;
 
 /// The weather: for which city it was read, where that is, what it was, when; a reading on its way; a new city waiting
@@ -521,7 +527,7 @@ pub struct TrayParts {
     overflow: Rc<Overflow>,
     clicks: Clicks,
     /// Identifiers of the icons outside the arrow.
-    pins: Vec<String>,
+    pins: RefCell<Vec<String>>,
 }
 
 pub struct Dock {
@@ -596,6 +602,8 @@ pub struct Dock {
     /// A tray icon just clicked: no tip over the menu of its app until the mouse moves to another part.
     tip_quiet: Cell<Option<Part>>,
     drag: Cell<Option<Drag>>,
+    /// An icon of the notification area pressed or dragged.
+    tray_drag: Cell<Option<tray_drag::TrayDrag>>,
     /// Icons of web pins that came from their sites: the shortcut and its picture.
     web_icons: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
     /// The running apps that are not pinned, in the order they were dragged to (their programs, for this run).
@@ -719,6 +727,7 @@ impl Dock {
             pressed: Cell::default(),
             tip_quiet: Cell::default(),
             drag: Cell::default(),
+            tray_drag: Cell::default(),
             web_icons: Default::default(),
             running_order: RefCell::default(),
             cycle: Cell::default(),
@@ -916,8 +925,17 @@ impl Dock {
             overflow: Overflow::new(self.window.ui(), tray.clone())?,
             tray,
             clicks: Clicks::default(),
-            pins,
+            pins: RefCell::new(pins),
         }));
+        // an icon of the window of the hidden icons dragged out, or Ctrl + clicked
+        let me = self.me.get().cloned().unwrap_or_default();
+        if let Some(t) = self.tray() {
+            t.overflow.set_on_out(move |icon, at| {
+                if let Some(Err(e)) = me.upgrade().map(|d| d.hidden_icon_out(&icon, at)) {
+                    crate::diag::error("tray", &e.to_string());
+                }
+            });
+        }
         self.update_tray()
     }
 
@@ -933,7 +951,7 @@ impl Dock {
         if let Some(t) = self.tray() {
             let look = self.look();
             let px = (look.sizes.tray_icon * scale).round() as u32;
-            let new = Items::new(&t.tray, &look.settings, &t.pins, px, &self.items());
+            let new = Items::new(&t.tray, &look.settings, &t.pins.borrow(), px, &self.items());
             *self.items.borrow_mut() = Rc::new(new);
         }
     }
@@ -1636,7 +1654,7 @@ impl Dock {
         let places = look.places(
             ui.gfx(),
             items.pinned.len(),
-            !items.hidden.is_empty(),
+            self.arrow_shown(!items.hidden.is_empty()),
             &self.signs.borrow(),
             self.texts_width(),
             self.desks_shown(),
@@ -2227,6 +2245,13 @@ impl Dock {
             return Ok(());
         }
         if let Some(Part::Tray(i)) = part {
+            // Ctrl + click: under the arrow
+            if button == Button::Left && tray_drag::ctrl() {
+                if let Some((icon, _)) = self.tray_icon(i) {
+                    self.keep_tray_icon(&icon, None, false)?;
+                }
+                return Ok(());
+            }
             if let (Some(t), Some((icon, place))) = (self.tray(), self.tray_icon(i)) {
                 self.tip.hide();
                 self.tip_quiet.set(part);
@@ -3586,13 +3611,17 @@ impl Dock {
     fn handle(&self, e: Event) -> Result<()> {
         match e {
             Event::Move(x, y) => {
+                let over_arrow = self.under(x, y) == Some(Part::Arrow);
+                if self.tray_drag_to(self.along(x, y), over_arrow)? {
+                    return Ok(());
+                }
                 if self.drag_to(self.along(x, y))? && self.drag.get().is_some_and(|d| d.moving) {
                     return Ok(());
                 }
                 self.point(Some((x, y)))
             }
             // the mouse is held by the dock
-            Event::Leave if self.drag.get().is_some() => Ok(()),
+            Event::Leave if self.drag.get().is_some() || self.tray_drag.get().is_some() => Ok(()),
             Event::Leave => {
                 self.pressed.set(None);
                 self.point(None)
@@ -3607,6 +3636,17 @@ impl Dock {
                         e.kind == Kind::App && !e.windows.is_empty() && e.program.is_some();
                     (e.pin.is_some() || running).then_some(e.pin)
                 };
+                // an icon of the area: dragged, or clicked when let go in place
+                if let (Button::Left, Some(Part::Tray(i))) = (b, self.under(x, y))
+                    && !tray_drag::ctrl()
+                {
+                    self.tray_drag.set(Some(tray_drag::TrayDrag {
+                        icon: i,
+                        from: self.along(x, y),
+                        moving: false,
+                    }));
+                    self.window.capture();
+                }
                 if let (Button::Left, Some(Part::App(i))) = (b, self.under(x, y))
                     && let Some(pin) = movable(i)
                 {
@@ -3633,6 +3673,11 @@ impl Dock {
                 {
                     t.clicks.down(&icon, b);
                 }
+                Ok(())
+            }
+            Event::Up(Button::Left, x, y)
+                if self.tray_drop(self.along(x, y), self.under(x, y) == Some(Part::Arrow))? =>
+            {
                 Ok(())
             }
             Event::Up(Button::Left, x, y)
@@ -3744,7 +3789,10 @@ impl Dock {
                 }
                 // another width of the clock moves everything
                 let items = self.items();
-                let (tray, arrow) = (items.pinned.len(), !items.hidden.is_empty());
+                let (tray, arrow) = (
+                    items.pinned.len(),
+                    self.arrow_shown(!items.hidden.is_empty()),
+                );
                 let gfx = self.window.ui().gfx();
                 let (screen, scale) = monitor_bounds(self.monitor());
                 let places = self.look().places(

@@ -148,7 +148,13 @@ pub struct Overflow {
     hot: Cell<Option<usize>>,
     /// The menu of an app is open: the window stays until it goes.
     hold_until: Cell<Option<Instant>>,
+    /// A left press on an icon: which, where, and whether it is dragged already.
+    press: Cell<Option<(usize, f32, f32, bool)>>,
+    /// An icon dragged out of the window (the point of the screen it was let go at), or Ctrl + clicked (none).
+    on_out: RefCell<Option<OnOut>>,
 }
+
+type OnOut = Box<dyn Fn(TrayIcon, Option<POINT>)>;
 
 const PAD: f32 = 6.0;
 const HOLD: usize = 1;
@@ -171,10 +177,23 @@ impl Overflow {
             size: Cell::default(),
             hot: Cell::default(),
             hold_until: Cell::default(),
+            press: Cell::default(),
+            on_out: RefCell::default(),
         });
         let weak: Weak<Overflow> = Rc::downgrade(&o);
         o.window.set_handler(weak);
         Ok(o)
+    }
+
+    pub fn set_on_out(&self, out: impl Fn(TrayIcon, Option<POINT>) + 'static) {
+        *self.on_out.borrow_mut() = Some(Box::new(out));
+    }
+
+    fn out(&self, icon: TrayIcon, at: Option<POINT>) {
+        self.close();
+        if let Some(out) = &*self.on_out.borrow() {
+            out(icon, at);
+        }
     }
 
     fn place(&self, i: usize, count: usize) -> Rect {
@@ -297,14 +316,48 @@ impl Overflow {
 impl Handler for Overflow {
     fn event(&self, e: Event) {
         match e {
-            Event::Move(x, y) => self.point(self.under(x, y)),
+            Event::Move(x, y) => {
+                if let Some((i, fx, fy, moving)) = self.press.get() {
+                    if !moving && (x - fx).abs() + (y - fy).abs() >= 6.0 {
+                        self.press.set(Some((i, fx, fy, true)));
+                        self.tip.hide();
+                    }
+                    return;
+                }
+                self.point(self.under(x, y));
+            }
             Event::Leave => self.point(None),
             Event::Down(b, x, y) => {
+                // a left press may become a drag out of the window
+                if b == Button::Left
+                    && !crate::dock::ctrl_down()
+                    && let Some(i) = self.under(x, y)
+                {
+                    self.press.set(Some((i, x, y, false)));
+                    self.window.capture();
+                }
                 if let Some(icon) = self.under(x, y).and_then(|i| self.icon(i)) {
                     self.clicks.down(&icon, b);
                 }
             }
+            Event::Up(Button::Left, _, _)
+                if self.press.get().is_some_and(|(_, _, _, moving)| moving) =>
+            {
+                let pressed = self.press.take();
+                self.window.release_capture();
+                if let Some(icon) = pressed.and_then(|(i, ..)| self.icon(i)) {
+                    self.out(icon, Some(cursor()));
+                }
+            }
+            Event::Up(Button::Left, x, y) if crate::dock::ctrl_down() => {
+                if let Some(icon) = self.under(x, y).and_then(|i| self.icon(i)) {
+                    self.out(icon, None);
+                }
+            }
             Event::Up(b, x, y) => {
+                if b == Button::Left && self.press.take().is_some() {
+                    self.window.release_capture();
+                }
                 let Some((i, icon)) = self.under(x, y).and_then(|i| Some((i, self.icon(i)?)))
                 else {
                     return;
