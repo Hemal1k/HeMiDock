@@ -31,3 +31,34 @@ pub fn empty(owner: HWND) {
         eprintln!("empty the recycle bin: {e}");
     }
 }
+
+/// Files and folders into the Recycle Bin (`RecycleBin.Delete`): without a question, Windows shows only errors.
+pub fn delete(paths: &[String]) {
+    use windows::Win32::UI::Shell::{
+        FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, SHFILEOPSTRUCTW, SHFileOperationW,
+    };
+    let existing: Vec<&String> = paths
+        .iter()
+        .filter(|p| std::path::Path::new(p.as_str()).exists())
+        .collect();
+    if existing.is_empty() {
+        return;
+    }
+    // the names one after another, each ended by a zero, the list by another
+    let mut from: Vec<u16> = existing
+        .iter()
+        .flat_map(|p| p.encode_utf16().chain([0]))
+        .collect();
+    from.push(0);
+    let mut op = SHFILEOPSTRUCTW {
+        wFunc: FO_DELETE,
+        pFrom: PCWSTR(from.as_ptr()),
+        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT).0 as u16,
+        ..Default::default()
+    };
+    // SAFETY: the list lives during the call.
+    let result = unsafe { SHFileOperationW(&mut op) };
+    if result != 0 {
+        eprintln!("recycle bin: {result}");
+    }
+}

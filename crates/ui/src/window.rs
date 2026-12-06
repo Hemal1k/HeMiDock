@@ -13,7 +13,6 @@ use windows::UI::Composition::{
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::WinRT::Composition::{ICompositorDesktopInterop, ICompositorInterop};
 use windows::Win32::System::WinRT::{
@@ -51,7 +50,8 @@ impl Ui {
         // SAFETY: plain calls of Windows; the queue lives as long as the compositor.
         unsafe {
             let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+            // OLE (single-threaded COM and more): things dropped from other programs
+            windows::Win32::System::Ole::OleInitialize(None)?;
             let queue = CreateDispatcherQueueController(DispatcherQueueOptions {
                 dwSize: size_of::<DispatcherQueueOptions>() as u32,
                 threadType: DQTYPE_THREAD_CURRENT,

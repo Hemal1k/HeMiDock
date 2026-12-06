@@ -15,6 +15,17 @@ pub fn get_text(address: &str) -> Result<String> {
     Ok(client.GetStringAsync(&uri)?.join()?.to_string())
 }
 
+/// The bytes at an address (a picture); waits for them: not on the thread of the windows.
+pub fn get_bytes(address: &str) -> Result<Vec<u8>> {
+    let uri = Uri::CreateUri(&HSTRING::from(address))?;
+    let client = HttpClient::new()?;
+    let buffer = client.GetBufferAsync(&uri)?.join()?;
+    let reader = windows::Storage::Streams::DataReader::FromBuffer(&buffer)?;
+    let mut bytes = vec![0u8; buffer.Length()? as usize];
+    reader.ReadBytes(&mut bytes)?;
+    Ok(bytes)
+}
+
 /// The place of a city (latitude, longitude) by the geocoding of Open-Meteo, as the weather of HeMiDock looks it up.
 pub fn find_place(name: &str, czech: bool) -> Option<(f64, f64)> {
     let name = name.trim();

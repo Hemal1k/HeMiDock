@@ -39,6 +39,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::Result;
 
 /// When the notifications were looked at last, as the original keeps it: .NET ticks (100 ns since the year 1).
+mod drops;
 mod second;
 pub(crate) mod top_bar;
 
@@ -594,6 +595,8 @@ pub struct Dock {
     /// A tray icon just clicked: no tip over the menu of its app until the mouse moves to another part.
     tip_quiet: Cell<Option<Part>>,
     drag: Cell<Option<Drag>>,
+    /// Icons of web pins that came from their sites: the shortcut and its picture.
+    web_icons: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
     /// An update comes soon.
     waiting: Cell<bool>,
     look: RefCell<Rc<Look>>,
@@ -707,6 +710,7 @@ impl Dock {
             pressed: Cell::default(),
             tip_quiet: Cell::default(),
             drag: Cell::default(),
+            web_icons: Default::default(),
             waiting: Cell::default(),
             layers: RefCell::default(),
             hot: Cell::default(),
@@ -871,6 +875,11 @@ impl Dock {
             }
         });
         dock.window.set_handler(weak);
+        // files and links dropped from other programs
+        let drops: Weak<dyn DropHandler> = Rc::downgrade(&dock) as Weak<Dock>;
+        if let Err(e) = dock.window.accept_drops(drops) {
+            crate::diag::error("drop", &e.to_string());
+        }
         dock.apply_look();
         dock.apply_zones();
         dock.theme.apply(&dock.look().settings);
@@ -3311,7 +3320,7 @@ impl Dock {
     }
 
     /// True when a drag ended here: no click then.
-    fn drop(&self, x: f32) -> Result<bool> {
+    fn drop(&self, x: f32, on_bin: bool) -> Result<bool> {
         let Some(d) = self.drag.take() else {
             return Ok(false);
         };
@@ -3335,6 +3344,17 @@ impl Dock {
             // the order is stored for all docks
             let order = crate::layout::moved(&self.look().settings.dock_order, part, before);
             self.change_settings(|s| s.dock_order = order)?;
+            self.build()?;
+            return Ok(true);
+        }
+        // onto the Recycle Bin: unpinned
+        if on_bin {
+            let known = self.pins.borrow().get(d.pin).cloned();
+            self.change_pins(|pins| {
+                if pins.get(d.pin) == known.as_ref() {
+                    pins.remove(d.pin);
+                }
+            })?;
             self.build()?;
             return Ok(true);
         }
@@ -3509,7 +3529,14 @@ impl Dock {
                 }
                 Ok(())
             }
-            Event::Up(Button::Left, x, y) if self.drop(self.along(x, y))? => Ok(()),
+            Event::Up(Button::Left, x, y)
+                if self.drop(
+                    self.along(x, y),
+                    self.under(x, y) == Some(Part::Extra(Extra::Bin)),
+                )? =>
+            {
+                Ok(())
+            }
             Event::Up(b, x, y) => self.release(b, x, y),
             Event::Timer(PREVIEW) => {
                 self.window.stop_timer(PREVIEW);
@@ -3557,6 +3584,7 @@ impl Dock {
                 // the foreground changed, or a window moved
                 self.check_full_screen()?;
                 self.take_weather()?;
+                self.take_web_icons()?;
                 self.update_desks()?;
                 self.update_mail()?;
                 self.update_language()
