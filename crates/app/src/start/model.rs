@@ -171,6 +171,8 @@ pub struct Model {
     pub rates: Option<logic::convert::Rates>,
     /// Texts copied since the dock started, the newest first (`SearchClipboard`).
     pub clipboard: Vec<String>,
+    /// Files and folders of the index for the search text they were found for (they come later, from a thread).
+    pub files: (String, Vec<shell::file_search::Found>),
 }
 
 /// What the search looks for: `SearchApps`, `SearchWindowsSettings`, `SearchConversions`, `SearchClipboard`.
@@ -180,6 +182,7 @@ pub struct Finding {
     pub settings: bool,
     pub conversions: bool,
     pub clipboard: bool,
+    pub files: bool,
 }
 
 impl Default for Finding {
@@ -189,6 +192,7 @@ impl Default for Finding {
             settings: true,
             conversions: true,
             clipboard: false,
+            files: true,
         }
     }
 }
@@ -200,6 +204,7 @@ impl Finding {
             settings: s.search_windows_settings,
             conversions: s.search_conversions,
             clipboard: s.search_clipboard,
+            files: s.search_files,
         }
     }
 }
@@ -628,6 +633,25 @@ impl Model {
                 rows.push(item(t(d.name).into(), d.target.into(), what, None));
             }
         }
+        // files and folders of the index, once they came for this text
+        let (asked, files) = &self.files;
+        if self.find.files && asked == typed {
+            for folders in [true, false] {
+                let some: Vec<_> = files.iter().filter(|f| f.folder == folders).collect();
+                if some.is_empty() {
+                    continue;
+                }
+                rows.push(Row::Heading(
+                    t(if folders { "Folders" } else { "Files" }).into(),
+                ));
+                for f in some {
+                    let at = std::path::Path::new(&f.shown).parent();
+                    let sub =
+                        at.map_or_else(|| f.path.clone(), |p| p.to_string_lossy().into_owned());
+                    rows.push(item(f.name.clone(), f.path.clone(), What::App, Some(sub)));
+                }
+            }
+        }
         if rows.is_empty() {
             rows.push(Row::Note(logic::text::t("No results").into()));
         }
@@ -706,6 +730,7 @@ mod tests {
                 settings: false,
                 conversions: false,
                 clipboard: false,
+                files: false,
             },
             ..Model::default()
         };

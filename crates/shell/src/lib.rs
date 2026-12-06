@@ -4,6 +4,7 @@ mod app_rules;
 mod appbar;
 pub mod catalog;
 pub mod desktop;
+pub mod file_search;
 pub mod fullscreen;
 pub mod game_mode;
 pub mod keys;

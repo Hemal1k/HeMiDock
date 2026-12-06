@@ -85,7 +85,20 @@ impl Spotlight {
             hot: Cell::default(),
         });
         let weak: Weak<Spotlight> = Rc::downgrade(&spotlight);
-        spotlight.window.set_handler(weak);
+        spotlight.window.set_handler(weak.clone());
+        // the files of the index come later: the results again, the chosen one kept
+        spotlight.start.set_on_files(move || {
+            if let Some(s) = weak.upgrade()
+                && s.window.visible()
+            {
+                let chosen = s.selected.get();
+                s.search();
+                s.selected.set(chosen);
+                if let Err(e) = s.replace() {
+                    eprintln!("quick search: {e}");
+                }
+            }
+        });
         Ok(spotlight)
     }
 

@@ -470,7 +470,13 @@ pub struct Start {
     rates_came: Arc<Mutex<Option<logic::convert::Rates>>>,
     /// The number of the clipboard last seen (the history starts when it is switched on).
     clipboard_seen: Cell<Option<u32>>,
+    /// The text whose files were asked for last, what the thread brings, who else shows the results.
+    files_asked: RefCell<String>,
+    files_came: FilesCame,
+    on_files: RefCell<Option<Box<dyn Fn()>>>,
 }
+
+type FilesCame = Arc<Mutex<Option<(String, Vec<shell::file_search::Found>)>>>;
 
 /// The daily exchange rates of the European Central Bank, kept for the conversions.
 const RATES_FILE: &str = "exchange-rates.xml";
@@ -548,6 +554,9 @@ impl Start {
             rates_old: Cell::new(rates_old),
             rates_came: Arc::default(),
             clipboard_seen: Cell::default(),
+            files_asked: RefCell::default(),
+            files_came: Arc::default(),
+            on_files: RefCell::default(),
         });
         *start.me.borrow_mut() = Rc::downgrade(&start);
         let weak: Weak<Start> = Rc::downgrade(&start);
@@ -746,9 +755,57 @@ impl Start {
         })
     }
 
+    /// The quick search shows the results too: told when the files came.
+    pub fn set_on_files(&self, f: impl Fn() + 'static) {
+        *self.on_files.borrow_mut() = Some(Box::new(f));
+    }
+
+    /// Files and folders of the index for the text, from a thread (once for each text).
+    fn ask_files(&self, query: &str) {
+        let query = query.trim();
+        if !self.model.borrow().find.files
+            || query.chars().count() < 2
+            || *self.files_asked.borrow() == query
+        {
+            return;
+        }
+        *self.files_asked.borrow_mut() = query.to_string();
+        let (into, waker, text) = (
+            self.files_came.clone(),
+            self.window.waker(),
+            query.to_string(),
+        );
+        std::thread::spawn(move || {
+            let found = shell::file_search::find(&text, 8);
+            *into.lock().unwrap_or_else(PoisonError::into_inner) = Some((text, found));
+            waker.wake();
+        });
+    }
+
+    /// The files came: kept when they are for the text asked last.
+    fn take_files(&self) -> bool {
+        let came = self
+            .files_came
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let Some((text, found)) = came else {
+            return false;
+        };
+        if *self.files_asked.borrow() != text {
+            return false;
+        }
+        self.model.borrow_mut().files = (text, found);
+        if let Some(f) = &*self.on_files.borrow() {
+            f();
+        }
+        true
+    }
+
     /// The results of the search of Start, for the quick search.
     pub fn search(&self, query: &str) -> Vec<Row> {
         self.take_loaded();
+        self.ask_files(query);
         self.model.borrow().rows(query)
     }
 
@@ -1528,6 +1585,8 @@ impl Start {
     fn typed(&self) {
         self.letters.set(false);
         self.scroll.set(0.0);
+        let text = self.field.borrow().text().to_string();
+        self.ask_files(&text);
         let searching = !self.field.borrow().text().trim().is_empty();
         self.selected
             .set(if searching { self.first_item() } else { None });
@@ -1586,6 +1645,7 @@ impl Handler for Start {
         match e {
             Event::Wake => {
                 self.take_loaded();
+                self.take_files();
                 if !self.window.visible() {
                     return;
                 }
