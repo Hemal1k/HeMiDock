@@ -627,6 +627,8 @@ pub struct Calendar {
     back: RefCell<Option<Layer>>,
     at: Cell<POINT>,
     hot: Cell<Option<Spot>>,
+    /// "Open in Outlook" over an event of Outlook.
+    tip: Rc<ui::Tooltip>,
     names: RefCell<Vec<String>>,
     notes: RefCell<Vec<Note>>,
     /// Windows allows reading them.
@@ -677,6 +679,7 @@ impl Calendar {
             back: RefCell::default(),
             at: Cell::default(),
             hot: Cell::default(),
+            tip: ui::Tooltip::new(ui)?,
             names: RefCell::default(),
             notes: RefCell::default(),
             allowed: Cell::default(),
@@ -741,6 +744,30 @@ impl Calendar {
 
     pub fn shown(&self) -> bool {
         self.window.visible()
+    }
+
+    /// The tip of an event of Outlook (the button of the original has it), above the mouse.
+    fn tip_for(&self, spot: Option<Spot>) {
+        let outlook = match spot {
+            Some(Spot::Event(n)) => self
+                .day_events()
+                .ok()
+                .and_then(|l| l.get(n).cloned())
+                .as_ref()
+                .and_then(outlook_id)
+                .is_some(),
+            _ => false,
+        };
+        if !outlook {
+            self.tip.hide();
+            return;
+        }
+        let mut at = POINT::default();
+        // SAFETY: a plain call into a local.
+        if unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut at) }.is_ok() {
+            at.y -= 12;
+            self.tip.show(t("Open in Outlook"), at);
+        }
     }
 
     /// Asks Windows on a thread of its own; the window learns it by its waker.
@@ -1497,6 +1524,7 @@ impl Calendar {
             }
             Spot::Dismiss(id) => return self.dismiss(&[id]),
             Spot::Event(n) => {
+                self.tip.hide();
                 let event = self.day_events().ok().and_then(|l| l.get(n).cloned());
                 if let Some((id, store)) = event.as_ref().and_then(outlook_id) {
                     self.window.hide();
@@ -1569,6 +1597,7 @@ impl Handler for Calendar {
     fn event(&self, e: Event) {
         let result = match e {
             Event::Key(VK_ESCAPE, _) | Event::Close | Event::Active(false) => {
+                self.tip.hide();
                 self.window.hide();
                 Ok(())
             }
@@ -1595,10 +1624,12 @@ impl Handler for Calendar {
                 if self.hot.replace(spot) == spot {
                     return;
                 }
+                self.tip_for(spot);
                 self.redraw()
             }
             Event::Leave => {
                 self.hot.set(None);
+                self.tip.hide();
                 self.redraw()
             }
             Event::Up(Button::Left, x, y) => match self.under(x, y) {
