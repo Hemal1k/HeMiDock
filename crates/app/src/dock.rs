@@ -2765,7 +2765,7 @@ impl Dock {
             .places
             .parts
             .iter()
-            .find(|(id, r)| *id != "apps" && x >= r.x && x < r.x + r.w);
+            .find(|(id, r)| *id != "apps" && r.contains(x, y));
         found.map(|(id, _)| *id)
     }
 
