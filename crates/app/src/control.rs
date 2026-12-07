@@ -1448,6 +1448,12 @@ impl Control {
         let side = self.side.get();
         // taller than the monitor: it scrolls
         let room = (side.room(at, work, gap) as f32 / scale).max(120.0);
+        // a page keeps the size of the main view, only its content changes (the user, 2026-12-07: the window jumped):
+        // a longer page scrolls
+        let room = match floor() {
+            f if f > 0.0 => room.min(f),
+            _ => room,
+        };
         let height = self.height().min(room);
         self.visible.set(height);
         let most = (self.height() - height).max(0.0);
@@ -1456,7 +1462,17 @@ impl Control {
             (WIDTH * scale).round() as i32,
             (height * scale).round() as i32,
         );
-        self.window.place(side.rect(at, w, h, work, gap));
+        let rect = side.rect(at, w, h, work, gap);
+        // the same place and size (another page, a network unfolded): only the content is drawn again, the window and
+        // its surface stay (made anew they blinked)
+        let same = self.back.borrow().is_some()
+            && self.window.visible()
+            && self.window.bounds() == rect
+            && self.window.scale() == scale;
+        if same {
+            return self.redraw();
+        }
+        self.window.place(rect);
         let ui = self.window.ui();
         self.window.clear()?;
         let back = Layer::new(ui, WIDTH, height, self.window.scale())?;
@@ -2674,6 +2690,13 @@ impl Control {
             return Some(Spot::BatterySaver);
         }
         inside(&f.settings).then_some(Spot::Settings)
+    }
+
+    /// Closed from outside: a press on the dock (the dock never takes the keyboard, so the window does not lose it).
+    pub fn close_now(&self) {
+        if self.window.visible() {
+            self.close();
+        }
     }
 
     fn close(&self) {

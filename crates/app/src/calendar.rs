@@ -656,6 +656,8 @@ pub struct Calendar {
     on_change: RefCell<Option<SettingsChange>>,
     /// The height of the window as placed.
     placed: Cell<f32>,
+    /// The size of the surface drawn on (width, height, scale): taller than the window, kept while it is enough.
+    surface: Cell<(f32, f32, f32)>,
 }
 
 impl Calendar {
@@ -703,6 +705,7 @@ impl Calendar {
             sizing: Cell::default(),
             on_change: RefCell::default(),
             placed: Cell::default(),
+            surface: Cell::default(),
         });
         *calendar.me.borrow_mut() = Rc::downgrade(&calendar);
         let weak: Weak<Calendar> = Rc::downgrade(&calendar);
@@ -747,6 +750,14 @@ impl Calendar {
 
     pub fn set_on_change(&self, change: impl Fn(&dyn Fn(&mut Settings)) + 'static) {
         *self.on_change.borrow_mut() = Some(Box::new(change));
+    }
+
+    /// Closed from outside: a press on the dock (the dock never takes the keyboard, so the window does not lose it).
+    pub fn close_now(&self) {
+        if self.window.visible() {
+            self.tip.hide();
+            self.window.hide();
+        }
     }
 
     pub fn shown(&self) -> bool {
@@ -1234,13 +1245,27 @@ impl Calendar {
             (f.height * scale).round() as i32,
         );
         let gap = (10.0 * scale) as i32;
-        self.window.place(self.side.get().rect(at, w, h, work, gap));
-        let ui = self.window.ui();
-        self.window.clear()?;
-        let back = Layer::new(ui, f.width, f.height, self.window.scale())?;
-        self.window.add(&back.visual()?)?;
-        *self.back.borrow_mut() = Some(back);
-        self.redraw()
+        let rect = self.side.get().rect(at, w, h, work, gap);
+        // the surface is as tall as the monitor: another height (a month of six weeks, more events) only changes the
+        // size of the window, drawn first; a new surface each time left the window empty for a moment (it blinked)
+        let (lw, lh, ls) = self.surface.get();
+        if self.back.borrow().is_none() || lw != f.width || lh < f.height || ls != scale {
+            let tall = ((work.bottom - work.top) as f32 / scale).max(f.height);
+            let ui = self.window.ui();
+            let back = Layer::new(ui, f.width, tall, scale)?;
+            *self.back.borrow_mut() = Some(back);
+            self.redraw()?;
+            self.window.clear()?;
+            if let Some(back) = &*self.back.borrow() {
+                self.window.add(&back.visual()?)?;
+            }
+            self.surface.set((f.width, tall, scale));
+            self.window.place(rect);
+            return Ok(());
+        }
+        self.redraw()?;
+        self.window.place(rect);
+        Ok(())
     }
 
     fn redraw(&self) -> Result<()> {

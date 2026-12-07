@@ -71,11 +71,22 @@ pub fn bounce(v: &Visual, at: Vector2, height: f32, speed: f32) -> Result<()> {
 
 /// From now on the scale of the visual changes gradually.
 pub fn soften_scale(v: &Visual, length: f32) -> Result<()> {
+    soften_scale_with(v, length, false)
+}
+
+/// The same, `linear`: evenly (it only smooths the steps of the mouse while the icons follow it), else with the soft
+/// stop of Windows (the wave of the magnification begins or ends).
+pub fn soften_scale_with(v: &Visual, length: f32, linear: bool) -> Result<()> {
     let c = v.Compositor()?;
     let a = c.CreateVector3KeyFrameAnimation()?;
     a.SetTarget(h!("Scale"))?;
-    a.InsertExpressionKeyFrameWithEasingFunction(1.0, h!("this.FinalValue"), &ease(&c)?)?;
-    a.SetDuration(ms(length))?;
+    let easing: CompositionEasingFunction = if linear {
+        c.CreateLinearEasingFunction()?.cast()?
+    } else {
+        ease(&c)?
+    };
+    a.InsertExpressionKeyFrameWithEasingFunction(1.0, h!("this.FinalValue"), &easing)?;
+    a.SetDuration(ms(length.max(1.0)))?;
     let all = c.CreateImplicitAnimationCollection()?;
     all.Insert(h!("Scale"), &a.cast::<ICompositionAnimationBase>()?)?;
     v.SetImplicitAnimations(&all)

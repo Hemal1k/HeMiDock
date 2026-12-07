@@ -1775,6 +1775,13 @@ impl Start {
         self.window.hide();
     }
 
+    /// Closed from outside: a press on the dock (the dock never takes the keyboard, so the window does not lose it).
+    pub fn close_now(&self) {
+        if self.window.visible() {
+            self.close();
+        }
+    }
+
     fn menu_hide(&self) {
         self.menu.hide();
     }

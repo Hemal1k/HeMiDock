@@ -263,6 +263,13 @@ impl Overflow {
         let _ = self.redraw();
     }
 
+    /// Closed from outside: a press on the dock (the dock never takes the keyboard, so the window does not lose it).
+    pub fn close_now(&self) {
+        if self.window.visible() {
+            self.close();
+        }
+    }
+
     fn close(&self) {
         self.tip.hide();
         self.hold_until.set(None);

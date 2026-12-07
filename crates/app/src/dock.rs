@@ -607,6 +607,15 @@ const DRAG_START: f32 = 6.0;
 type Tool = (&'static str, char, Box<dyn Fn()>);
 
 /// The drawn parts of the window.
+/// The window going to a new place: from where, to where, since when, and whether it took over a running animation.
+#[derive(Clone, Copy)]
+struct Moving {
+    from: RECT,
+    to: RECT,
+    since: Instant,
+    retarget: bool,
+}
+
 struct Layers {
     places: Places,
     highlight: Layer,
@@ -677,6 +686,8 @@ pub struct Dock {
     taskbar: RefCell<Option<Rc<HiddenTaskbar>>>,
     window: Rc<Window>,
     menu: Rc<Menu>,
+    /// A press on the language or the drives closed their open menu: the click does not open it again.
+    menu_closed: Cell<bool>,
     start: Rc<Start>,
     spotlight: Rc<Spotlight>,
     settings_window: Rc<crate::settings::window::SettingsWindow>,
@@ -747,6 +758,11 @@ pub struct Dock {
     fade: Fade<Part>,
     /// The wave of bigger icons follows the mouse.
     magnifying: Cell<bool>,
+    /// The place the window has now (also in the middle of an animation) and the animation of its place.
+    shown_rect: Cell<Option<RECT>>,
+    moving: Cell<Option<Moving>>,
+    /// Since when the icons grow or shrink softly (the wave began or ended), none while they follow the mouse.
+    zoom_soft: Cell<Option<Instant>>,
     monitor: Option<POINT>,
     full_screen: RefCell<FullScreen>,
     /// An app is full screen: the dock is away.
@@ -758,7 +774,13 @@ pub struct Dock {
     mouse_away: Cell<u32>,
 }
 
+/// The wave of the magnification begins and ends in this many ms (× the speed of the animations).
+const ZOOM_SOFT: f32 = 160.0;
+/// While the icons follow the mouse each step is smoothed over this many ms.
+const ZOOM_FOLLOW: f32 = 45.0;
 const TICK: usize = 1;
+/// A frame of the animation of the place of the window.
+const MOVE: usize = 10;
 /// Draws the small parts again while their highlight under the mouse changes.
 const FADE_TIMER: usize = 9;
 /// The windows of a workspace being opened are looked for.
@@ -836,6 +858,7 @@ impl Dock {
             taskbar: RefCell::new(taskbar.map(Rc::new)),
             window,
             menu: Menu::new(ui)?,
+            menu_closed: Cell::default(),
             spotlight: Spotlight::new(ui, start.clone())?,
             theme: crate::theme_schedule::ThemeSchedule::start(),
             settings_window: crate::settings::window::SettingsWindow::new(ui)?,
@@ -878,6 +901,9 @@ impl Dock {
             hot: Cell::default(),
             fade: Fade::default(),
             magnifying: Cell::default(),
+            shown_rect: Cell::default(),
+            moving: Cell::default(),
+            zoom_soft: Cell::default(),
             monitor,
             full_screen: RefCell::default(),
             away_full: Cell::default(),
@@ -2009,12 +2035,15 @@ impl Dock {
             ),
             (false, true) => (area.left + (area.right - area.left - w) / 2, area.top + gap),
         };
-        self.window.place(RECT {
-            left,
-            top: y,
-            right: left + w,
-            bottom: y + h,
-        });
+        self.move_to(
+            RECT {
+                left,
+                top: y,
+                right: left + w,
+                bottom: y + h,
+            },
+            side,
+        )?;
         self.window.clear()?;
         let slot = Rect::new(0.0, 0.0, look.sizes.slot, look.sizes.slot);
         let add = |r: Rect| -> Result<Layer> {
@@ -2060,7 +2089,7 @@ impl Dock {
         let marks = add(whole)?;
         if ui.speed() > 0.0 {
             for l in apps.iter().chain(&start) {
-                motion::soften_scale(&l.visual()?, 100.0 * ui.speed())?;
+                motion::soften_scale(&l.visual()?, ZOOM_SOFT * ui.speed())?;
             }
         }
         // where a moved pin or part goes: across the dock
@@ -2433,6 +2462,31 @@ impl Dock {
         self.draw_clock()
     }
 
+    /// How the icons grow and shrink: the wave begins and ends softly (`ZOOM_SOFT` ms), and while it follows the mouse
+    /// each step is only smoothed (`ZOOM_FOLLOW` ms, evenly). With one length for both the icons either lagged behind
+    /// the mouse or popped up at once (the user, 2026-12-07: "not smooth, maybe too fast").
+    fn soften_zoom(&self, l: &Layers, changed: bool) -> Result<()> {
+        let speed = self.window.ui().speed();
+        if speed <= 0.0 {
+            return Ok(());
+        }
+        let soft = self.zoom_soft.get();
+        let follow = if changed {
+            self.zoom_soft.set(Some(Instant::now()));
+            false
+        } else if soft.is_some_and(|at| at.elapsed().as_secs_f32() * 1000.0 > ZOOM_SOFT * speed) {
+            self.zoom_soft.set(None);
+            true
+        } else {
+            return Ok(());
+        };
+        let length = if follow { ZOOM_FOLLOW } else { ZOOM_SOFT } * speed;
+        for layer in l.apps.iter().chain(&l.start) {
+            motion::soften_scale_with(&layer.visual()?, length, follow)?;
+        }
+        Ok(())
+    }
+
     /// The highlight and the magnification for the mouse at `at`.
     fn point(&self, at: Option<(f32, f32)>) -> Result<()> {
         let hot = at.and_then(|(x, y)| self.under(x, y));
@@ -2454,7 +2508,8 @@ impl Dock {
         });
         // the magnification starts over an icon and stays until the mouse leaves the dock
         let wave = at.is_some() && (icon.is_some() || self.magnifying.get());
-        self.magnifying.set(wave);
+        let was = self.magnifying.replace(wave);
+        self.soften_zoom(&l, wave != was)?;
         let x = at.filter(|_| wave).map(|(x, y)| self.along(x, y));
         let zoom = |r: &Rect| x.map_or(1.0, |x| look.sizes.magnified(x - l.places.middle(*r)));
         for (r, app) in l.places.apps.iter().zip(&l.apps) {
@@ -2735,6 +2790,7 @@ impl Dock {
             Part::Status => self
                 .control
                 .toggle(self.above(self.mid(r)), &self.look().settings),
+            Part::Lang | Part::Usb if self.menu_closed.take() => Ok(()),
             Part::Lang => self
                 .menu
                 .open(self.language_menu(), self.above(self.mid(r))),
@@ -3748,6 +3804,122 @@ impl Dock {
         items
     }
 
+    /// The window to its new place (`MoveTo` of the original): only its length changing (an app opened or closed) goes
+    /// smoothly, 300 ms with a soft start and stop (220 ms and only a soft stop for a new goal in the middle); the
+    /// content is drawn for the new place at once and kept where it will be on the screen, so the icons do not jump
+    /// while the glass grows or shrinks around them. The first placement, another edge or thickness and animations off
+    /// go at once.
+    fn move_to(&self, to: RECT, side: bool) -> Result<()> {
+        let now = self
+            .shown_rect
+            .get()
+            .unwrap_or_else(|| self.window.bounds());
+        let length_only = if side {
+            now.left == to.left && now.right - now.left == to.right - to.left
+        } else {
+            now.top == to.top && now.bottom - now.top == to.bottom - to.top
+        };
+        let speed = self.window.ui().speed();
+        let animate = self.shown_rect.get().is_some()
+            && self.window.visible()
+            && length_only
+            && speed > 0.0
+            && self.sizing.get().is_none()
+            && now != to;
+        if !animate {
+            self.moving.set(None);
+            self.window.stop_timer(MOVE);
+            self.shown_rect.set(Some(to));
+            self.window.place(to);
+            return self.keep_content(to, to);
+        }
+        // the same goal: the running animation goes on (starting it again with each change made it jerk)
+        if let Some(m) = self.moving.get()
+            && m.to == to
+        {
+            return self.keep_content(now, to);
+        }
+        let retarget = self.moving.get().is_some();
+        self.moving.set(Some(Moving {
+            from: now,
+            to,
+            since: Instant::now(),
+            retarget,
+        }));
+        self.window.timer(MOVE, ui::fade::FRAME_MS);
+        self.keep_content(now, to)
+    }
+
+    /// The content in the window at `shown`, where it is on the screen at the goal `to`.
+    fn keep_content(&self, shown: RECT, to: RECT) -> Result<()> {
+        let offset = windows_numerics::Vector3 {
+            X: (to.left - shown.left) as f32,
+            Y: (to.top - shown.top) as f32,
+            Z: 0.0,
+        };
+        self.window.content().SetOffset(offset)
+    }
+
+    /// A frame of the animation of the place.
+    fn move_step(&self) -> Result<()> {
+        let Some(m) = self.moving.get() else {
+            self.window.stop_timer(MOVE);
+            return Ok(());
+        };
+        let length = if m.retarget { 220.0 } else { 300.0 } * self.window.ui().speed();
+        let t = (m.since.elapsed().as_secs_f32() * 1000.0 / length.max(1.0)).min(1.0);
+        // a soft start and stop; a change already under way only slows down at the end
+        let k = if m.retarget {
+            1.0 - (1.0 - t).powi(3)
+        } else if t < 0.5 {
+            4.0 * t * t * t
+        } else {
+            1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+        };
+        let lerp = |a: i32, b: i32| a + ((b - a) as f32 * k).round() as i32;
+        let r = RECT {
+            left: lerp(m.from.left, m.to.left),
+            top: lerp(m.from.top, m.to.top),
+            right: lerp(m.from.right, m.to.right),
+            bottom: lerp(m.from.bottom, m.to.bottom),
+        };
+        if self.shown_rect.get() != Some(r) {
+            self.shown_rect.set(Some(r));
+            self.window.place(r);
+            self.keep_content(r, m.to)?;
+        }
+        if t >= 1.0 {
+            self.moving.set(None);
+            self.window.stop_timer(MOVE);
+        }
+        Ok(())
+    }
+
+    /// A press on the dock closes the open pop-ups, as the windows of WinUI closed when the original dock took the focus;
+    /// the one the pressed part opens stays: its click closes it (a toggle).
+    fn dismiss_popups(&self, part: Option<Part>) {
+        if part != Some(Part::Status) {
+            self.control.close_now();
+        }
+        if part != Some(Part::Clock) {
+            self.calendar.close_now();
+        }
+        if !matches!(part, Some(Part::Start | Part::Extra(Extra::Search))) {
+            self.start.close_now();
+        }
+        if part != Some(Part::Arrow)
+            && let Some(t) = self.tray()
+        {
+            t.overflow.close_now();
+        }
+        if self.menu.shown() {
+            self.menu.hide();
+            // the language or the drives: their menu was open, the click only closes it
+            self.menu_closed
+                .set(matches!(part, Some(Part::Lang | Part::Usb)));
+        }
+    }
+
     /// The right button on a part: `x` along the dock, `at` the point in the dock.
     #[allow(clippy::too_many_lines)]
     fn open_menu(&self, part: Option<Part>, x: f32, at: (f32, f32)) -> Result<()> {
@@ -4092,6 +4264,7 @@ impl Dock {
             }
             Event::Down(b, x, y) => {
                 self.pressed.set(self.under(x, y));
+                self.dismiss_popups(self.under(x, y));
                 // edit mode: a grip, or an empty place to drag the dock to another edge
                 if b == Button::Left && self.press_edit(x, y) {
                     return Ok(());
@@ -4191,6 +4364,7 @@ impl Dock {
                 Ok(())
             }
             Event::Timer(AUTO_HIDE) => self.auto_hide(),
+            Event::Timer(MOVE) => self.move_step(),
             Event::Timer(FADE_TIMER) => self.fade_step(),
             Event::Timer(WORKSPACE) => self.place_pending(),
             Event::Request(what) => self.open_part(what),
