@@ -477,6 +477,7 @@ mod tests {
             update_restart: true,
             shield: Some(1),
             app_updates: vec!["HeMiPix 1.1.0".into()],
+            quiet: true,
             ..Default::default()
         };
         let shown = Settings {
@@ -491,6 +492,7 @@ mod tests {
             for scale in [1.0, 1.5] {
                 let look = Look::new(settings.clone(), entries.clone(), scale, None);
                 look.set_badge(Some(3));
+                look.set_moon(true);
                 let places = look.places(gfx, 0, false, &signs, [0.0; 6], 0, 0.0);
                 let (w, h) = places.size();
                 let hot = Some(Part::App(0));

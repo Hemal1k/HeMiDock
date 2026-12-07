@@ -123,6 +123,8 @@ pub struct Look {
     time: RefCell<(String, String)>,
     /// The number of new notifications beside the clock, when shown.
     badge: Cell<Option<usize>>,
+    /// Do not disturb is on: the moon left of the time and date (`moon_at_clock`), as in HeMiDock.
+    moon: Cell<bool>,
 }
 
 const BADGE: Style = Style::new(Font::Semibold, 11.5, Align::Middle);
@@ -214,6 +216,7 @@ impl Look {
             sizes,
             time: RefCell::default(),
             badge: Cell::default(),
+            moon: Cell::new(old.is_some_and(|o| o.moon.get())),
         };
         look.tick();
         look
@@ -263,7 +266,7 @@ impl Look {
         } else {
             ta.max(tb)
         };
-        let clock = lines + 16.0 + self.badge_width(gfx);
+        let clock = lines + 16.0 + self.moon_width() + self.badge_width(gfx);
         let slot = self.sizes.slot;
         let width = |e: &Entry| match e.kind {
             Kind::App => slot,
@@ -435,6 +438,25 @@ impl Look {
     }
 
     /// True when it changed.
+    /// Do not disturb at the clock (only while this dock shows it); true when it changed.
+    pub fn set_moon(&self, quiet: bool) -> bool {
+        let on = quiet && self.settings.show_status_signs && moon_at_clock(&self.settings);
+        self.moon.replace(on) != on
+    }
+
+    /// The room of the moon left of the clock: as big as the status icons (at least 12) and 10 before the time.
+    fn moon_width(&self) -> f32 {
+        if self.moon.get() {
+            self.moon_size() + 10.0
+        } else {
+            0.0
+        }
+    }
+
+    fn moon_size(&self) -> f32 {
+        (self.settings.status_icon_size as f32).max(12.0)
+    }
+
     pub fn set_badge(&self, badge: Option<usize>) -> bool {
         self.badge.replace(badge) != badge
     }
@@ -442,6 +464,16 @@ impl Look {
     fn clock(&self, p: &Painter, r: Rect, c: &Palette) {
         let badge = self.badge_width(p.gfx);
         let r = Rect::new(r.x, r.y, r.w - badge, r.h);
+        let moon = self.moon_width();
+        let r = if moon > 0.0 {
+            // the moon left of the time and date, the clock after it (8 = half of the padding of the clock)
+            let size = self.moon_size();
+            let m = Rect::new(r.x + 8.0, r.y + (r.h - size) / 2.0, size, size);
+            p.moon(m, c.text);
+            Rect::new(r.x + moon, r.y, r.w - moon, r.h)
+        } else {
+            r
+        };
         if let Some(n) = self.badge.get().filter(|&n| n > 0) {
             // a soft tint of the accent colour with the number in it
             let b = Rect::new(r.x + r.w, r.y + (r.h - 18.0) / 2.0, badge - 8.0 - 8.0, 18.0);
@@ -1645,8 +1677,12 @@ impl Dock {
                 self.build()?;
             }
         }
+        let moved = self.look().set_moon(now.quiet);
         let new = Signs::new(&self.look().settings, &now);
         let old = self.signs.replace(new);
+        if moved {
+            return self.build();
+        }
         let (gfx, new) = (self.window.ui().gfx(), self.signs.borrow().clone());
         if new == old {
             Ok(())
@@ -4278,6 +4314,12 @@ fn apply_keys(s: &Settings) {
 /// What `--open` can open; a second start sends its number.
 /// The room between the time and the date of a clock on one line.
 const ONE_LINE_GAP: f32 = 8.0;
+
+/// Do not disturb as the moon at the clock instead of among the status icons (HeMiDock `StatusParts.ShowDnd`): while
+/// the dock shows its clock, along the bottom or the top (at a side edge it stays among the icons).
+pub fn moon_at_clock(s: &Settings) -> bool {
+    s.show_clock && !crate::layout::vertical(s)
+}
 
 pub const OPEN: [&str; 5] = ["start", "search", "control", "calendar", "settings"];
 

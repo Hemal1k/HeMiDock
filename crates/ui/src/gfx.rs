@@ -542,6 +542,59 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// The moon of Do not disturb as HeMiDock draws it at the clock: an outlined crescent on 16 × 16 ("M9.3,1.6
+    /// A6.5,6.5 0 1 0 14.6,10.9 A5.3,5.3 0 0 1 9.3,1.6 Z", stroke 1.3), scaled into the square `r`.
+    pub fn moon(&self, r: Rect, c: Color) {
+        let Some(b) = self.brush(c) else { return };
+        let k = r.w.min(r.h) / 16.0;
+        let (x, y) = (r.x + (r.w - 16.0 * k) / 2.0, r.y + (r.h - 16.0 * k) / 2.0);
+        let at = |px: f32, py: f32| Vector2 {
+            X: x + px * k,
+            Y: y + py * k,
+        };
+        let props = D2D1_STROKE_STYLE_PROPERTIES {
+            lineJoin: D2D1_LINE_JOIN_ROUND,
+            ..Default::default()
+        };
+        // SAFETY: COM calls on live objects; the sink is closed before the geometry is drawn.
+        unsafe {
+            let Ok(factory) = self.ctx.GetFactory() else {
+                return;
+            };
+            let Ok(path) = factory.CreatePathGeometry() else {
+                return;
+            };
+            let Ok(sink) = path.Open() else { return };
+            sink.BeginFigure(at(9.3, 1.6), D2D1_FIGURE_BEGIN_HOLLOW);
+            sink.AddArc(&D2D1_ARC_SEGMENT {
+                point: at(14.6, 10.9),
+                size: D2D_SIZE_F {
+                    width: 6.5 * k,
+                    height: 6.5 * k,
+                },
+                rotationAngle: 0.0,
+                sweepDirection: D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
+                arcSize: D2D1_ARC_SIZE_LARGE,
+            });
+            sink.AddArc(&D2D1_ARC_SEGMENT {
+                point: at(9.3, 1.6),
+                size: D2D_SIZE_F {
+                    width: 5.3 * k,
+                    height: 5.3 * k,
+                },
+                rotationAngle: 0.0,
+                sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                arcSize: D2D1_ARC_SIZE_SMALL,
+            });
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            if sink.Close().is_err() {
+                return;
+            }
+            let style = factory.CreateStrokeStyle(&props, None).ok();
+            self.ctx.DrawGeometry(&path, &b, 1.3 * k, style.as_ref());
+        }
+    }
+
     /// Lines through the points with round ends and joins (a `Polyline` with round caps).
     pub fn polyline(&self, points: &[(f32, f32)], width: f32, c: Color) {
         let Some(b) = self.brush(c) else { return };

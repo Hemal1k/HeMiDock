@@ -89,7 +89,8 @@ impl Signs {
         if s.show_location_use && !now.locating.is_empty() {
             add('\u{E81D}', 1.0, Tone::Caution);
         }
-        if s.show_status_signs && now.quiet {
+        // with the clock of the dock shown the moon is at the clock (`dock::moon_at_clock`)
+        if s.show_status_signs && now.quiet && !crate::dock::moon_at_clock(s) {
             add('\u{E708}', 1.0, Tone::Normal);
         }
         if s.show_status_signs && now.vpn.is_some() {
@@ -635,7 +636,13 @@ mod tests {
             quiet: true,
             ..Default::default()
         };
-        let signs = Signs::new(&s, &now);
+        // the moon is at the clock while the dock shows it; without the clock it is among the icons
+        assert_eq!(Signs::new(&s, &now).all.len(), 3);
+        let no_clock = Settings {
+            show_clock: false,
+            ..Settings::default()
+        };
+        let signs = Signs::new(&no_clock, &now);
         assert_eq!(signs.all.len(), 4);
         assert!(signs.width(&gfx) > 80.0);
         assert_eq!(Signs::default().width(&gfx), 0.0);
