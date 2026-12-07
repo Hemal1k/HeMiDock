@@ -194,7 +194,7 @@ impl Look {
             let read = || {
                 let own = e.own_icon.as_ref();
                 let own = own.and_then(|f| crate::own_picture::load(f, px));
-                own.or_else(|| shell_icon(&e.icon, px).ok()).map(Rc::new)
+                own.or_else(|| entry_icon(e, px)).map(Rc::new)
             };
             match known.filter(|k| k.w == px) {
                 _ if e.kind != Kind::App => None,
@@ -316,7 +316,7 @@ impl Look {
                     .or_insert_with(|| {
                         let own = e.own_icon.as_ref();
                         let own = own.and_then(|f| crate::own_picture::load(f, px));
-                        own.or_else(|| shell_icon(&e.icon, px).ok()).map(Rc::new)
+                        own.or_else(|| entry_icon(e, px)).map(Rc::new)
                     })
                     .clone()
             })
@@ -4615,6 +4615,18 @@ fn status_monitor(s: &Settings) -> Option<POINT> {
 }
 
 /// The menu of the clock on the right button, as the clock of the taskbar of Windows has it (`Clock_RightTapped`).
+/// The icon of a dock entry; without one of its own (an app Windows gives none for) the icon of the program it runs, as
+/// the original.
+fn entry_icon(e: &Entry, px: u32) -> Option<ui::Pixels> {
+    shell_icon(&e.icon, px).ok().or_else(|| {
+        let program = e
+            .program
+            .as_deref()
+            .filter(|p| !p.eq_ignore_ascii_case(&e.icon))?;
+        shell_icon(program, px).ok()
+    })
+}
+
 pub(crate) fn clock_menu() -> Vec<MenuItem> {
     let open = |what: &'static str| move || programs::open(what, "", false);
     vec![
