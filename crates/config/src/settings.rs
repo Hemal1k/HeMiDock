@@ -75,6 +75,8 @@ impl Field for String {
     }
 }
 
+// The defaults follow the layout of the user (2026-12-07): sizes, look, Start, calendar and top bar from the real
+// settings; what depends on the PC (battery, hardware, light mode, shortcuts, zones) keeps the default of the original.
 macro_rules! settings {
     ($($(#[$doc:meta])* $name:ident $key:ident: $kind:ty = $default:literal $(in $low:literal ..= $high:literal)? ,)*) => {
         #[derive(Clone, Debug, PartialEq)]
@@ -135,7 +137,7 @@ settings! {
     /// Thin lines between the Start buttons, the apps and the tray (the gaps stay either way).
     show_separators ShowSeparators: bool = false,
     /// What shows the icon under the mouse: 0 = magnification, 1 = highlight (a background behind it), 2 = both.
-    hover_effect HoverEffect: i32 = 1 in 0..=2,
+    hover_effect HoverEffect: i32 = 2 in 0..=2,
     /// Windows settings and tools in the results.
     search_windows_settings SearchWindowsSettings: bool = true,
     /// Settings of HeMiDock itself in the results.
@@ -149,7 +151,7 @@ settings! {
     /// Numbers of the weeks in the calendar.
     calendar_week_numbers CalendarWeekNumbers: bool = false,
     /// Width of the calendar and notifications (px), changed with the mouse in edit mode.
-    calendar_width CalendarWidth: f64 = 420.0 in 340.0..=760.0,
+    calendar_width CalendarWidth: f64 = 340.0 in 340.0..=760.0,
     /// Height of the notifications card (px; 0 = by its content), changed with the mouse in edit mode.
     calendar_notif_height CalendarNotifHeight: f64 = 0.0,
     /// First day of the week in the calendar: 0 = by the region of Windows, 1 = Monday, 2 = Sunday.
@@ -200,14 +202,14 @@ settings! {
     /// Own picture of the Start button (a copy in the settings folder, or an .exe / shortcut whose icon is used).
     start_button_image StartButtonImage: String = "",
     /// Size of app icons (px).
-    icon_size IconSize: f64 = 30.0 in 24.0..=96.0,
+    icon_size IconSize: f64 = 34.0 in 24.0..=96.0,
     /// Gap between icons (px).
-    icon_spacing IconSpacing: f64 = 18.0 in 0.0..=40.0,
+    icon_spacing IconSpacing: f64 = 13.0 in 0.0..=40.0,
     /// Size of the icons in the dock (% of IconSize, which sets the size of the dock itself).
-    icon_scale IconScale: f64 = 90.0 in 50.0..=150.0,
+    icon_scale IconScale: f64 = 100.0 in 50.0..=150.0,
     /// Colour of the parts of the app: 0 = the accent colour of Windows, 1 = AccentColor.
     accent_mode AccentMode: i32 = 0 in 0..=1,
-    accent_color AccentColor: String = "#0078D4",
+    accent_color AccentColor: String = "#5B5FC7",
     /// The Downloads button among Search, Task view and Recycle Bin.
     show_downloads ShowDownloads: bool = false,
     /// With the top bar on: Search, Task view, Recycle Bin and Downloads are on it (otherwise in the dock).
@@ -215,11 +217,11 @@ settings! {
     /// Quick buttons of the control center moved to the top bar (ids separated by |).
     top_bar_widgets TopBarWidgets: String = "",
     /// Width of the side column of the two-column Start (edit mode: with the mouse).
-    classic_side_width ClassicSideWidth: i32 = 208 in 160..=320,
+    classic_side_width ClassicSideWidth: i32 = 191 in 160..=320,
     /// The key held while dragging a window into a zone: 0 = Shift, 1 = Ctrl, 2 = Alt.
     zone_key ZoneKey: i32 = 0 in 0..=2,
     /// A click on the system menu of the top bar opens Start (right click: its menu).
-    top_bar_system_start TopBarSystemStart: bool = true,
+    top_bar_system_start TopBarSystemStart: bool = false,
     /// Own zone layouts, one per line: "name TAB zones", the zones x,y,width,height in percent separated by ;. Earlier versions had one own layout without a name (only the zones).
     zone_custom ZoneCustom: String = "",
     /// Address or file of an internet calendar (.ics).
@@ -229,11 +231,11 @@ settings! {
     /// Programs whose tray icons are not shown at all (paths separated by |; Settings → Status icons).
     tray_hidden TrayHidden: String = "",
     /// 0 two columns, 1 three columns, 2 four quarters, 3 large left and two right, 5 large right and two left; 10 + n the own layout n (4 = the one own layout of earlier versions, the same as 10).
-    zone_layout ZoneLayout: i32 = 0 in 0..=1009,
+    zone_layout ZoneLayout: i32 = 3 in 0..=1009,
     /// The same for the icons that are not apps: Start, Search, Task view and Recycle Bin.
-    sys_icon_scale SysIconScale: f64 = 90.0 in 50.0..=150.0,
+    sys_icon_scale SysIconScale: f64 = 100.0 in 50.0..=150.0,
     /// Magnification of the icon under the cursor (1 = none).
-    magnification Magnification: f64 = 1.10 in 1.0..=2.0,
+    magnification Magnification: f64 = 1.15 in 1.0..=2.0,
     /// Magnified icons stay inside the dock (they grow only into the room smaller icons leave, nothing is pushed aside).
     magnify_inside MagnifyInside: bool = false,
     /// Corner radius of the dock (px).
@@ -241,7 +243,7 @@ settings! {
     /// Opacity of the dock tint (%).
     background_opacity BackgroundOpacity: f64 = 30.0 in 10.0..=100.0,
     /// Distance of the dock from the bottom screen edge (px).
-    bottom_margin BottomMargin: f64 = 5.0 in 0.0..=60.0,
+    bottom_margin BottomMargin: f64 = 2.0 in 0.0..=60.0,
     show_start_button ShowStartButton: bool = true,
     /// Search and Task view buttons next to Start.
     show_search_buttons ShowSearchButtons: bool = false,
@@ -251,7 +253,7 @@ settings! {
     /// Icon bounces while an app starts and when a window asks for attention.
     launch_animation LaunchAnimation: bool = true,
     /// Speed of all animations (magnification, reordering, pop-ups): 0 = slow, 1 = normal, 2 = fast, 3 = off.
-    animation_speed AnimationSpeed: i32 = 2 in 0..=3,
+    animation_speed AnimationSpeed: i32 = 1 in 0..=3,
     show_desktop_button ShowDesktopButton: bool = true,
     /// The dock slides away and does not reserve screen space.
     auto_hide AutoHide: bool = false,
@@ -278,11 +280,11 @@ settings! {
     /// Top bar (like macOS / GNOME, off by default): the notification area, status icons, keyboard language, clock and virtual desktops move from the dock to a bar along the top edge – the dock keeps Start and the apps.
     top_bar TopBar: bool = false,
     /// Clock in the top bar: 0 = left, 1 = in the middle (GNOME), 2 = right (macOS).
-    top_bar_clock_pos TopBarClockPos: i32 = 2 in 0..=2,
+    top_bar_clock_pos TopBarClockPos: i32 = 1 in 0..=2,
     /// Parts of the top bar moved in edit mode: "left ids;middle ids;right ids" (ids separated by |; empty = default).
     top_bar_order TopBarOrder: String = "",
     /// Name of the active app on the left of the top bar (a click: its windows and actions).
-    top_bar_app_name TopBarAppName: bool = true,
+    top_bar_app_name TopBarAppName: bool = false,
     /// Height of the top bar (px).
     top_bar_height TopBarHeight: f64 = 32.0 in 24.0..=44.0,
     /// System menu on the very left of the top bar (settings, Task Manager, lock, sleep, restart, shut down).
@@ -320,13 +322,13 @@ settings! {
     /// Order of the parts of the dock, moved with the mouse in edit mode (ids of MainWindow; empty = default).
     dock_order DockOrder: String = "",
     /// Order of the side column of the two-column Start menu ("a|b;c|d" – groups by ';'; empty = default).
-    classic_places_order ClassicPlacesOrder: String = "",
+    classic_places_order ClassicPlacesOrder: String = "Documents|Pictures|Music|Videos|Downloads|User folder|This PC|Network|Recycle Bin;Settings|Control Panel|Devices and printers|Task Manager|Run",
     /// Orange microphone icon while an app uses it (the name stays from when it was also the camera).
     show_privacy ShowPrivacy: bool = true,
     /// Orange camera icon while an app uses it (on as the microphone one of earlier versions).
     show_camera_use ShowCameraUse: bool = true,
-    /// Orange location pin while an app uses the location (new: off by default).
-    show_location_use ShowLocationUse: bool = false,
+    /// Orange location pin while an app uses the location (on by default since 2.0.0).
+    show_location_use ShowLocationUse: bool = true,
     /// New versions looked for on GitHub after the start and then regularly (on: the update is what the user asked for).
     check_updates CheckUpdates: bool = true,
     /// How often the automatic check looks: 0 every hour, 1 every 3 hours, 2 every 6 hours (default), 3 every 12 hours, 4 once a day.
@@ -335,8 +337,8 @@ settings! {
     install_updates InstallUpdates: bool = false,
     /// A version the user chose to skip ("1.6.0"): not offered by the automatic check.
     skipped_update SkippedUpdate: String = "",
-    /// The shield of Windows Security among the status icons instead of its icon in the notification area (new: off by default).
-    show_security ShowSecurity: bool = false,
+    /// The shield of Windows Security among the status icons instead of its icon in the notification area (on by default since 2.0.0).
+    show_security ShowSecurity: bool = true,
     /// Recycle Bin at the end of the apps (empty / full, drop files on it to delete them).
     show_recycle_bin ShowRecycleBin: bool = false,
     /// Win+1 … Win+9, Win+0 start / switch to the apps of the dock in their order (like the Windows taskbar).
@@ -356,7 +358,7 @@ settings! {
     /// How long the dock waits before it hides itself (s, auto-hide).
     auto_hide_delay AutoHideDelay: f64 = 0.8 in 0.2..=3.0,
     show_tray_area ShowTrayArea: bool = true,
-    tray_icon_size TrayIconSize: f64 = 16.0 in 12.0..=32.0,
+    tray_icon_size TrayIconSize: f64 = 14.0 in 12.0..=32.0,
     show_wifi ShowWifi: bool = true,
     show_volume ShowVolume: bool = true,
     /// Exact volume (0–100) next to the volume icon.
@@ -378,19 +380,19 @@ settings! {
     os_theme_dark_at OsThemeDarkAt: String = "19:00",
     /// A notification of Outlook goes from the notification center once its message is read (off by default).
     remove_read_mail RemoveReadMail: bool = false,
-    status_icon_size StatusIconSize: f64 = 15.0 in 12.0..=28.0,
+    status_icon_size StatusIconSize: f64 = 14.0 in 12.0..=28.0,
     show_clock ShowClock: bool = true,
     show_date ShowDate: bool = true,
     /// 0 = follow Windows, 1 = 24-hour, 2 = 12-hour.
     clock_mode ClockMode: i32 = 0 in 0..=2,
     show_seconds ShowSeconds: bool = false,
     /// 0 = weekday + date without year, 1 = long date, 2 = short date, 3 = custom format.
-    date_mode DateMode: i32 = 2 in 0..=3,
+    date_mode DateMode: i32 = 0 in 0..=3,
     custom_date_format CustomDateFormat: String = "d MMM yyyy",
     clock_font_size ClockFontSize: f64 = 13.0 in 10.0..=28.0,
     date_font_size DateFontSize: f64 = 11.5 in 8.0..=20.0,
     /// Items hidden in the Start button right-click menu (ids from PowerMenu, separated by |).
-    power_menu_hidden PowerMenuHidden: String = "",
+    power_menu_hidden PowerMenuHidden: String = "Desktop",
     /// Order of the Start button menu, set in its settings ("a|b;c|d" – groups by ';'; empty = default).
     power_menu_order PowerMenuOrder: String = "",
     /// Order of the power items (Start and "Shut down or sign out"), same form; empty = default.
@@ -416,7 +418,7 @@ settings! {
     replace_start_menu ReplaceStartMenu: bool = true,
     start_show_recent StartShowRecent: bool = false,
     /// All apps in the Start menu as a grid of icons (like the pinned ones) instead of a list.
-    start_apps_grid StartAppsGrid: bool = false,
+    start_apps_grid StartAppsGrid: bool = true,
 }
 
 impl Settings {
@@ -611,7 +613,7 @@ mod tests {
             130.0
         );
         let wrong = read(r#"{"IconSize": "big", "ShowClock": null, "Unknown": 1}"#);
-        assert_eq!(wrong.icon_size, 30.0);
+        assert_eq!(wrong.icon_size, Settings::default().icon_size);
         assert!(wrong.show_clock);
     }
 

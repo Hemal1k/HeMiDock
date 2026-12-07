@@ -1321,7 +1321,11 @@ mod tests {
 
     #[test]
     fn lists_of_the_sub_pages() {
-        let mut s = Settings::default();
+        let mut s = Settings {
+            power_menu_hidden: String::new(),
+            start_power_hidden: "Hibernate".into(),
+            ..Settings::default()
+        };
         assert_eq!(list_id(&s, List::Power, 1, 0), Some("Sleep"));
         move_in_list(&mut s, List::Power, "Shut down", -1);
         assert_eq!(list_id(&s, List::Power, 1, 1), Some("Shut down"));

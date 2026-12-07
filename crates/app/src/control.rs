@@ -3235,6 +3235,7 @@ mod tests {
     fn editing_hides_shows_and_moves() {
         let mut s = Settings {
             quick_hidden: "*".into(),
+            quick_tiles: String::new(),
             ..Settings::default()
         };
         set_shown(&mut s, "vpn", true, false, false);
@@ -3262,7 +3263,12 @@ mod tests {
 
     #[test]
     fn a_new_installation_shows_four_buttons() {
-        let s = Settings::default();
+        // the defaults are the user's layout (2026-12-07): a PC with no choice yet
+        let s = Settings {
+            quick_hidden: "*".into(),
+            quick_tiles: String::new(),
+            ..Settings::default()
+        };
         let mut now = Status {
             bluetooth_radio: Some(true),
             ..Status::default()
@@ -3293,7 +3299,11 @@ mod tests {
 
     #[test]
     fn the_frame_grows_with_its_parts() {
-        let s = Settings::default();
+        let s = Settings {
+            quick_hidden: "*".into(),
+            quick_tiles: String::new(),
+            ..Settings::default()
+        };
         let mut st = State::default();
         let small = frame(&s, &st);
         st.status.sound = Some(system::sound::Level {
