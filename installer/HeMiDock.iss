@@ -151,7 +151,7 @@ begin
     Result := ExpandConstant('{userappdata}\HeMi\HeMiDock');
 end;
 
-{ an installation in the old folder {autopf}\HeMiDock (before 2026-11) moves into the new one }
+// an installation in the old folder {autopf}\HeMiDock (before 2026-11) moves into the new one
 function FindOldFolder: String;
 begin
   if RegQueryStringValue(HKA, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\HeMiDock_is1', 'InstallLocation', Result) then
