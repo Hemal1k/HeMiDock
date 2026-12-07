@@ -13,7 +13,7 @@ use windows::Win32::Foundation::{POINT, RECT};
 use windows::core::Result;
 
 const W: f32 = 860.0;
-/// Draws again while the knob of a switch slides.
+/// Draws again while a highlight or the knob of a switch moves.
 const KNOB_TIMER: usize = 1;
 const H: f32 = 680.0;
 const EDGE: f32 = 28.0;
@@ -333,6 +333,8 @@ pub struct Guide {
     preset: Cell<Option<usize>>,
     scroll: Cell<f32>,
     hot: Cell<Option<Spot>>,
+    /// The highlight under the mouse comes and goes gradually (WinUI: 83 ms).
+    fade: Fade<Spot>,
     /// The slider dragged now: its row.
     dragged: Cell<Option<usize>>,
     on_change: RefCell<Option<Change>>,
@@ -357,6 +359,7 @@ impl Guide {
             preset: Cell::default(),
             scroll: Cell::default(),
             hot: Cell::default(),
+            fade: Fade::default(),
             dragged: Cell::default(),
             on_change: RefCell::default(),
         });
@@ -476,6 +479,8 @@ impl Guide {
         let ui = self.window.ui();
         let c = ui.palette();
         let (w, h) = self.window.client_size();
+        self.fade.set_speed(ui.speed());
+        self.fade.follow(self.hot.get());
         layer.draw(ui, |p| {
             if !self.window.mica() {
                 p.fill(
@@ -486,8 +491,8 @@ impl Guide {
             }
             self.paint(p, w, h, &c);
         })?;
-        // the knob of a switch still sliding: drawn again in a moment
-        if ui::fade::knobs_running() {
+        // a highlight or the knob of a switch still moving: drawn again in a moment
+        if self.fade.running() || ui::fade::knobs_running() {
             self.window.timer(KNOB_TIMER, ui::fade::FRAME_MS);
         } else {
             self.window.stop_timer(KNOB_TIMER);
@@ -646,24 +651,22 @@ impl Guide {
         p.fill(Rect::new(0.0, h - BAR, w, 1.0), 0.0, c.divider);
         let steps = logic::text::t1("Step {0} of {1}", step + 1).replace("{1}", "4");
         p.text(&steps, Rect::new(24.0, h - BAR, 200.0, BAR), STEPS, c.text2);
-        let hot = self.hot.get();
+        let hot = self.fade.hover();
         for (spot, r, text) in self.buttons(p.gfx, w, h) {
             let accent = spot == Spot::Next;
             let enabled = !accent || self.next_enabled();
             if accent {
                 let fill = if enabled { c.accent } else { c.control };
                 p.fill(r, 6.0, fill);
-                if enabled && hot == Some(spot) {
-                    p.fill(r, 6.0, Color(0x1AFF_FFFF));
+                if enabled {
+                    hot.fill(p, spot, r, 6.0, Color(0x1AFF_FFFF));
                 }
                 let ink = if enabled { on_accent(c) } else { c.text3 };
                 p.text(t(text), r, BUTTON, ink);
             } else {
                 p.fill(r, 6.0, c.control);
                 p.outline(r, 6.0, c.control_stroke);
-                if hot == Some(spot) {
-                    p.fill(r, 6.0, c.hover);
-                }
+                hot.fill(p, spot, r, 6.0, c.hover);
                 p.text(t(text), r, BUTTON, c.text);
             }
         }
@@ -675,7 +678,7 @@ impl Guide {
     }
 
     fn paint_piece(&self, p: &Painter, r: Rect, piece: Piece, c: &Palette) {
-        let hot = self.hot.get();
+        let hot = self.fade.hover();
         match piece {
             Piece::Intro => {
                 // the icon of the app, 64 × 64 as in the original
@@ -726,8 +729,8 @@ impl Guide {
                 Self::card(p, r, 8.0, c);
                 if self.preset.get() == Some(n) {
                     p.outline_width(r, 8.0, 2.0, c.accent);
-                } else if hot == Some(Spot::Look(n)) {
-                    p.fill(r, 8.0, c.hover);
+                } else {
+                    hot.fill(p, Spot::Look(n), r, 8.0, c.hover);
                 }
                 let pic = Rect::new(r.x + 10.0, r.y + 10.0, 190.0, 104.0);
                 picture(p, pic, bar, full, start, set.is_none(), c);
@@ -774,15 +777,13 @@ impl Guide {
                         c.text,
                     ),
                 }
-                let lit = hot == Some(Spot::Opt(n));
+                let lit = hot.is(Spot::Opt(n));
                 match &o.control {
                     Control::Toggle(key) => paint_switch(p, control, self.value(key) > 0.5, lit, c),
                     Control::Choice(key, list) => {
                         p.fill(control, 4.0, c.control);
                         p.outline(control, 4.0, c.control_stroke);
-                        if lit {
-                            p.fill(control, 4.0, c.hover);
-                        }
+                        hot.fill(p, Spot::Opt(n), control, 4.0, c.hover);
                         let chosen = self.value(key) as usize;
                         let text = list.get(chosen).map_or("", String::as_str);
                         let at =

@@ -36,9 +36,7 @@ impl Dock {
         let (ui, r) = (self.window.ui(), Rect::new(0.0, 0.0, r.w, r.h));
         let colors = ui.palette();
         layer.draw(ui, |p| {
-            if self.hot.get() == Some(Part::Usb) {
-                p.fill(r, 4.0, colors.hover);
-            }
+            self.fade.hover().fill(p, Part::Usb, r, 4.0, colors.hover);
             p.glyph(GLYPH, r, 15.0, colors.text);
         })
     }

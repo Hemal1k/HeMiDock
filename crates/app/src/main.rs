@@ -587,7 +587,15 @@ mod tests {
             let icon = ui::shell_icon(&one.icon, 72).ok();
             let draw = |p: &ui::Painter| {
                 let hot = Some((1, true));
-                preview::paint(p, &cards, &many, icon.as_ref(), hot, &colors)
+                preview::paint(
+                    p,
+                    &cards,
+                    &many,
+                    icon.as_ref(),
+                    hot,
+                    ui::Hover::at(hot.map(|h| h.0)),
+                    &colors,
+                )
             };
             let (w, h) = (cards.width, cards.height);
             let picture = gfx.off_screen(w, h, 1.5, back, draw)?;

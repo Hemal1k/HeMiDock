@@ -743,6 +743,8 @@ pub struct Dock {
     look: RefCell<Rc<Look>>,
     layers: RefCell<Option<Rc<Layers>>>,
     hot: Cell<Option<Part>>,
+    /// The highlight under the mouse on the small parts (notification area, status, clock …) comes and goes gradually.
+    fade: Fade<Part>,
     /// The wave of bigger icons follows the mouse.
     magnifying: Cell<bool>,
     monitor: Option<POINT>,
@@ -757,6 +759,8 @@ pub struct Dock {
 }
 
 const TICK: usize = 1;
+/// Draws the small parts again while their highlight under the mouse changes.
+const FADE_TIMER: usize = 9;
 /// The windows of a workspace being opened are looked for.
 const WORKSPACE: usize = 6;
 /// Many changes come at once: they are shown together.
@@ -872,6 +876,7 @@ impl Dock {
             waiting: Cell::default(),
             layers: RefCell::default(),
             hot: Cell::default(),
+            fade: Fade::default(),
             magnifying: Cell::default(),
             monitor,
             full_screen: RefCell::default(),
@@ -1723,9 +1728,7 @@ impl Dock {
         let (ui, r) = (self.window.ui(), Rect::new(0.0, 0.0, r.w, r.h));
         let (colors, look) = (ui.palette(), self.look());
         layer.draw(ui, |p| {
-            if self.hot.get() == Some(Part::Lang) {
-                p.fill(r, 4.0, colors.hover);
-            }
+            self.fade.hover().fill(p, Part::Lang, r, 4.0, colors.hover);
             if let Some(lang) = &*self.language.borrow() {
                 lang.paint(p, &look.settings, r, &colors);
             }
@@ -1769,9 +1772,9 @@ impl Dock {
         let (ui, r) = (self.window.ui(), Rect::new(0.0, 0.0, r.w, r.h));
         let colors = ui.palette();
         layer.draw(ui, |p| {
-            if self.hot.get() == Some(Part::Status) {
-                p.fill(r, 4.0, colors.hover);
-            }
+            self.fade
+                .hover()
+                .fill(p, Part::Status, r, 4.0, colors.hover);
             self.signs.borrow().paint(p, ui.gfx(), r, &colors);
         })
     }
@@ -1800,7 +1803,7 @@ impl Dock {
         let Some(l) = self.layers() else {
             return Ok(());
         };
-        let (ui, items, hot) = (self.window.ui(), self.items(), self.hot.get());
+        let (ui, items, hot) = (self.window.ui(), self.items(), self.fade.hover());
         let (colors, size) = (ui.palette(), self.look().sizes.tray_icon);
         // the arrow points to where the hidden icons open: down from a dock at the top
         let arrow = match self.look().settings.dock_position {
@@ -1811,12 +1814,10 @@ impl Dock {
         };
         l.tray.draw(ui, |p| {
             for (i, (r, item)) in l.places.tray.iter().zip(&items.pinned).enumerate() {
-                item.paint(p, *r, size, hot == Some(Part::Tray(i)), &colors);
+                item.paint(p, *r, size, hot.level(Part::Tray(i)), &colors);
             }
             if let Some(r) = l.places.arrow {
-                if hot == Some(Part::Arrow) {
-                    p.fill(r, 4.0, colors.hover);
-                }
+                hot.fill(p, Part::Arrow, r, 4.0, colors.hover);
                 p.glyph(arrow, r, 10.0, colors.text);
             }
         })
@@ -2020,6 +2021,8 @@ impl Dock {
         };
         let highlight = add(slot)?;
         highlight.draw(ui, |p| p.fill(slot, 6.0, ui.palette().hover))?;
+        // the highlight of an icon comes and goes gradually, as in WinUI
+        motion::soften_opacity(&highlight.visual()?, ui::fade::LENGTH * ui.speed())?;
         let whole = Rect::new(0.0, 0.0, pw, ph);
         let attention = add(whole)?;
         if ui.speed() > 0.0 {
@@ -2131,10 +2134,10 @@ impl Dock {
             .iter()
             .map(|r| Rect::new(r.x - first.x, r.y - first.y, r.w, r.h))
             .collect();
-        let hot = match self.hot.get() {
-            Some(Part::Desk(i)) => Some(i),
+        let hot = self.fade.hover().map(|h| match h {
+            Part::Desk(i) => Some(i),
             _ => None,
-        };
+        });
         let desks = self.desks.borrow();
         layer.draw(ui, |p| status::paint_desks(p, &rects, &desks, hot, &colors))
     }
@@ -2371,9 +2374,7 @@ impl Dock {
         let colors = ui.palette();
         l.draw(ui, |p| {
             let r = Rect::new(0.0, 0.0, r.w, r.h);
-            if self.hot.get() == Some(Part::Clock) {
-                p.fill(r, 6.0, colors.hover);
-            }
+            self.fade.hover().fill(p, Part::Clock, r, 6.0, colors.hover);
             self.look().clock(p, r, &colors);
         })
     }
@@ -2415,6 +2416,19 @@ impl Dock {
             .then(|| ((c.x - r.left) as f32 / s, (c.y - r.top) as f32 / s))
     }
 
+    /// One more step of the highlight of the small parts; the timer stops when it is done.
+    fn fade_step(&self) -> Result<()> {
+        if !self.fade.running() {
+            self.window.stop_timer(FADE_TIMER);
+        }
+        self.draw_tray()?;
+        self.draw_status()?;
+        self.draw_language()?;
+        self.draw_usb()?;
+        self.draw_desks()?;
+        self.draw_clock()
+    }
+
     /// The highlight and the magnification for the mouse at `at`.
     fn point(&self, at: Option<(f32, f32)>) -> Result<()> {
         let hot = at.and_then(|(x, y)| self.under(x, y));
@@ -2422,6 +2436,9 @@ impl Dock {
         let changed = old != hot;
         if changed {
             self.tell_tray(old, hot);
+            self.fade.set_speed(self.window.ui().speed());
+            self.fade.follow(hot);
+            self.window.timer(FADE_TIMER, ui::fade::FRAME_MS);
         }
         let Some(l) = self.layers() else {
             return Ok(());
@@ -4138,6 +4155,7 @@ impl Dock {
                 Ok(())
             }
             Event::Timer(AUTO_HIDE) => self.auto_hide(),
+            Event::Timer(FADE_TIMER) => self.fade_step(),
             Event::Timer(WORKSPACE) => self.place_pending(),
             Event::Request(what) => self.open_part(what),
             Event::Wake => {

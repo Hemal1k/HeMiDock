@@ -163,7 +163,7 @@ impl Dock {
         let ui = self.window.ui();
         let c = ui.palette();
         l.ghost.draw(ui, |p| {
-            item.paint(p, Rect::new(0.0, 0.0, side, side), size, false, &c)
+            item.paint(p, Rect::new(0.0, 0.0, side, side), size, 0.0, &c)
         })?;
         let (x, y) = if l.places.vertical {
             (cell.x + (cell.w - side) / 2.0, along - side / 2.0)

@@ -19,6 +19,8 @@ use windows::core::{Interface, Result};
 use windows_numerics::Vector2;
 
 const WIDTH: f32 = 680.0;
+/// Draws again while the highlight under the mouse changes.
+const FADE_TIMER: usize = 1;
 const FIELD: f32 = 56.0;
 const MOST: f32 = 440.0;
 const ROW: f32 = 44.0;
@@ -73,6 +75,8 @@ pub struct Spotlight {
     selected: Cell<usize>,
     scroll: Cell<f32>,
     hot: Cell<Option<usize>>,
+    /// The highlight under the mouse comes and goes gradually (WinUI: 83 ms).
+    fade: Fade<usize>,
     /// A slider of a control being dragged (its row), or a press on a control that is no click.
     quick_drag: Cell<Option<usize>>,
     quick_pressed: Cell<bool>,
@@ -90,6 +94,7 @@ impl Spotlight {
             selected: Cell::default(),
             scroll: Cell::default(),
             hot: Cell::default(),
+            fade: Fade::default(),
             quick_drag: Cell::default(),
             quick_pressed: Cell::default(),
         });
@@ -119,6 +124,9 @@ impl Spotlight {
         }
         let work = active_work_area();
         self.field.borrow_mut().clear();
+        self.hot.set(None);
+        self.fade.set_speed(self.window.ui().speed());
+        self.fade.reset(None);
         self.search();
         let at = POINT {
             x: (work.left + work.right) / 2,
@@ -237,7 +245,14 @@ impl Spotlight {
         let ui = self.window.ui();
         let c = ui.palette();
         let px = (ICON * self.window.scale()).round() as u32;
+        self.fade.follow(self.hot.get());
         back.draw(ui, |p| self.paint(p, px, &c))?;
+        // the highlight still changing: drawn again in a moment
+        if self.fade.running() {
+            self.window.timer(FADE_TIMER, ui::fade::FRAME_MS);
+        } else {
+            self.window.stop_timer(FADE_TIMER);
+        }
         if let Some(caret) = self.caret.borrow().as_ref() {
             caret.draw(ui, |p| p.fill(Rect::new(0.0, 0.0, 1.0, 26.0), 0.0, c.text))?;
             let text = Self::text_rect();
@@ -289,9 +304,7 @@ impl Spotlight {
                         if chosen_row == Some(i) {
                             p.fill(r, 4.0, chosen(c));
                         }
-                        if self.hot.get() == Some(i) {
-                            p.fill(r, 4.0, c.hover);
-                        }
+                        self.fade.hover().fill(p, i, r, 4.0, c.hover);
                         let icon = Rect::new(r.x + 10.0, r.y + (r.h - ICON) / 2.0, ICON, ICON);
                         match item.what.sign() {
                             Some(sign) => p.glyph(sign, icon, 20.0, c.text),
@@ -549,7 +562,7 @@ impl Handler for Spotlight {
                     .set((self.scroll.get() - w * 100.0).clamp(0.0, most));
                 self.redraw()
             }
-            Event::Theme => self.redraw(),
+            Event::Theme | Event::Timer(FADE_TIMER) => self.redraw(),
             _ => Ok(()),
         };
         if let Err(err) = result {

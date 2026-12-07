@@ -147,6 +147,8 @@ type Playing = Option<(String, bool)>;
 /// The timers of the bar.
 const SECOND: usize = 1;
 const QUICK: usize = 2;
+/// Draws again while the highlight under the mouse changes.
+const FADE_TIMER: usize = 3;
 
 pub struct TopBar {
     me: RefCell<Weak<TopBar>>,
@@ -158,6 +160,8 @@ pub struct TopBar {
     parts: RefCell<Vec<(&'static str, Rect)>>,
     hits: RefCell<Vec<(Hit, Rect)>>,
     hot: Cell<Option<Hit>>,
+    /// The highlight under the mouse comes and goes gradually (WinUI: 83 ms).
+    fade: Fade<Hit>,
     pressed: Cell<Option<Hit>>,
     /// Edit mode: the part being dragged and where the mouse is.
     dragged: Cell<Option<(&'static str, f32)>>,
@@ -198,6 +202,7 @@ impl TopBar {
             parts: RefCell::default(),
             hits: RefCell::default(),
             hot: Cell::default(),
+            fade: Fade::default(),
             pressed: Cell::default(),
             dragged: Cell::default(),
             tray_press: Cell::default(),
@@ -294,7 +299,9 @@ impl TopBar {
             })
             .or_else(|| self.tray_marker(&d));
         let (parts, hits) = (self.parts.borrow(), self.hits.borrow());
-        let hot = self.hot.get();
+        self.fade.set_speed(ui.speed());
+        self.fade.follow(self.hot.get());
+        let hot = self.fade.hover();
         // a dragged icon of the notification area goes with the mouse
         let ghost = self
             .tray_press
@@ -310,9 +317,16 @@ impl TopBar {
             if let Some(item) = &ghost {
                 let side = view.tray_icon + 8.0;
                 let r = Rect::new(self.mouse.get() - side / 2.0, (h - side) / 2.0, side, side);
-                item.paint(p, r, view.tray_icon, true, &c);
+                item.paint(p, r, view.tray_icon, 1.0, &c);
             }
-        })
+        })?;
+        // the highlight still changing: drawn again in a moment
+        if self.fade.running() {
+            self.window.timer(FADE_TIMER, ui::fade::FRAME_MS);
+        } else {
+            self.window.stop_timer(FADE_TIMER);
+        }
+        Ok(())
     }
 
     /// What the bar shows now.
@@ -1159,6 +1173,7 @@ impl TopBar {
                 self.redraw()?;
             }
             Event::Wake => self.take_media()?,
+            Event::Timer(FADE_TIMER) => self.redraw()?,
             Event::Timer(QUICK) => {
                 let changed = self.read_keys() | self.read_app();
                 if let Some(d) = self.dock() {
@@ -1331,7 +1346,7 @@ fn paint(
     v: &View,
     parts: &Parts,
     hits: &Hits,
-    hot: Option<Hit>,
+    hot: Hover<Hit>,
     p: &Painter,
     w: f32,
     h: f32,
@@ -1344,8 +1359,8 @@ fn paint(
     }
     for &(hit, r) in hits {
         let own = matches!(hit, Hit::Tray(_) | Hit::Monitor | Hit::Desk(_) | Hit::Media);
-        if hot == Some(hit) && !own {
-            p.fill(r, 4.0, c.hover);
+        if !own {
+            hot.fill(p, hit, r, 4.0, c.hover);
         }
     }
     let gfx = p.gfx;
@@ -1360,7 +1375,7 @@ fn paint(
                 let icon = v.tray_icon + 8.0;
                 for (i, item) in v.items.pinned.iter().enumerate() {
                     let cell = Rect::new(r.x + i as f32 * icon, r.y, icon, r.h);
-                    let lit = hot == Some(Hit::Tray(i));
+                    let lit = hot.level(Hit::Tray(i));
                     item.paint(p, cell, v.tray_icon, lit, c);
                 }
                 if v.arrow {
@@ -1375,9 +1390,7 @@ fn paint(
                 };
                 let capsule = Rect::new(r.x + 4.0, r.y + 1.0, r.w - 8.0, r.h - 2.0);
                 p.fill(capsule, 6.0, c.control);
-                if hot == Some(Hit::Media) {
-                    p.fill(capsule, 6.0, c.hover);
-                }
+                hot.fill(p, Hit::Media, capsule, 6.0, c.hover);
                 let mut x = capsule.x + 10.0;
                 p.glyph(
                     '\u{EC4F}',
@@ -1404,19 +1417,17 @@ fn paint(
                     .filter(|h| matches!(h.0, Hit::Desk(_)))
                     .map(|h| h.1)
                     .collect();
-                let hot = match hot {
-                    Some(Hit::Desk(i)) => Some(i),
+                let hot = hot.map(|h| match h {
+                    Hit::Desk(i) => Some(i),
                     _ => None,
-                };
+                });
                 status::paint_desks(p, &rects, &v.desks, hot, c);
             }
             "monitor" => {
                 // on a slightly lighter surface, so its text does not run into the icons
                 let capsule = Rect::new(r.x + 4.0, r.y + 1.0, r.w - 8.0, r.h - 2.0);
                 p.fill(capsule, 6.0, c.control);
-                if hot == Some(Hit::Monitor) {
-                    p.fill(capsule, 6.0, c.hover);
-                }
+                hot.fill(p, Hit::Monitor, capsule, 6.0, c.hover);
                 p.text(&v.monitor, capsule, MONITOR, c.text2);
             }
             "lang" => {
@@ -1492,7 +1503,7 @@ pub fn picture(
     let h = v.settings.top_bar_height as f32;
     let (parts, hits) = lay_out(v, gfx, w, h);
     gfx.off_screen(w, h, 1.0, back, |p| {
-        paint(v, &parts, &hits, hot, p, w, h, c)
+        paint(v, &parts, &hits, Hover::at(hot), p, w, h, c)
     })
 }
 

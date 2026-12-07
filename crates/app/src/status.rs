@@ -552,7 +552,7 @@ pub fn paint_desks(
     p: &Painter,
     rects: &[Rect],
     desks: &shell::virtual_desktops::Desktops,
-    hot: Option<usize>,
+    hot: Hover<usize>,
     c: &Palette,
 ) {
     for (i, &r) in rects.iter().enumerate() {
@@ -560,9 +560,7 @@ pub fn paint_desks(
         if current {
             p.fill(r, 4.0, c.control);
         }
-        if hot == Some(i) {
-            p.fill(r, 4.0, c.hover);
-        }
+        hot.fill(p, i, r, 4.0, c.hover);
         if i < desks.names.len() {
             let font = if current { Font::Semibold } else { Font::Text };
             p.text(

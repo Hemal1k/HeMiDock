@@ -81,6 +81,18 @@ pub fn soften_scale(v: &Visual, length: f32) -> Result<()> {
     v.SetImplicitAnimations(&all)
 }
 
+/// From now on the opacity of the visual changes gradually (the highlight under the mouse: WinUI 83 ms).
+pub fn soften_opacity(v: &Visual, length: f32) -> Result<()> {
+    let c = v.Compositor()?;
+    let a = c.CreateScalarKeyFrameAnimation()?;
+    a.SetTarget(h!("Opacity"))?;
+    a.InsertExpressionKeyFrameWithEasingFunction(1.0, h!("this.FinalValue"), &ease(&c)?)?;
+    a.SetDuration(ms(length.max(1.0)))?;
+    let all = c.CreateImplicitAnimationCollection()?;
+    all.Insert(h!("Opacity"), &a.cast::<ICompositionAnimationBase>()?)?;
+    v.SetImplicitAnimations(&all)
+}
+
 /// Calls for attention, again and again.
 pub fn pulse(v: &Visual) -> Result<()> {
     let c = v.Compositor()?;

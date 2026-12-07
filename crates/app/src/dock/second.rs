@@ -27,6 +27,8 @@ pub struct SecondDock {
     layer: RefCell<Option<Layer>>,
     places: RefCell<Option<Places>>,
     hot: Cell<Option<Part>>,
+    /// The highlight under the mouse comes and goes gradually (WinUI: 83 ms).
+    fade: Fade<Part>,
     pressed: Cell<Option<Part>>,
     /// An app is full screen on this monitor: the dock is away.
     full_screen: RefCell<shell::fullscreen::FullScreen>,
@@ -50,6 +52,8 @@ pub struct SecondDock {
 const PREVIEW: usize = 1;
 /// The mouse went away from the app: the previews go unless the mouse is in them.
 const HIDE: usize = 2;
+/// Draws again while the highlight under the mouse changes.
+const FADE_TIMER: usize = 3;
 
 impl SecondDock {
     pub fn new(ui: &Rc<Ui>, dock: Weak<Dock>, at: POINT) -> Result<Rc<SecondDock>> {
@@ -62,6 +66,7 @@ impl SecondDock {
             layer: RefCell::default(),
             places: RefCell::default(),
             hot: Cell::default(),
+            fade: Fade::default(),
             pressed: Cell::default(),
             full_screen: RefCell::default(),
             away_full: Cell::default(),
@@ -309,9 +314,14 @@ impl SecondDock {
             }
             look.icons_at(px, &mut self.icons.borrow_mut())
         });
+        self.fade.set_speed(ui.speed());
+        self.fade.follow(self.hot.get());
         layer.draw(ui, |p| {
-            if let Some(r) = self.hot.get().and_then(|h| place_of(places, h)) {
-                p.fill(r, 6.0, c.hover);
+            let hover = self.fade.hover();
+            for (h, _) in hover.parts() {
+                if let Some(r) = place_of(places, h) {
+                    hover.fill(p, h, r, 6.0, c.hover);
+                }
             }
             if let Some(r) = places.start {
                 p.at(r.x, r.y, |p| look.start(p, &c));
@@ -379,13 +389,20 @@ impl SecondDock {
                 look.clock(p, r, &c);
             }
             self.paint_status(p, &d, places, &c);
-        })
+        })?;
+        // the highlight still changing: drawn again in a moment
+        if self.fade.running() {
+            self.window.timer(FADE_TIMER, ui::fade::FRAME_MS);
+        } else {
+            self.window.stop_timer(FADE_TIMER);
+        }
+        Ok(())
     }
 
     /// The notification area, the status icons, the language, the removable drives, the texts and the desktops (only
     /// with `StatusMonitor` 1: else they have no places here), drawn as on the main dock.
     fn paint_status(&self, p: &Painter, d: &Dock, places: &Places, c: &Palette) {
-        let hot = self.hot.get();
+        let hot = self.fade.hover();
         let look = d.look();
         if !places.tray.is_empty() || places.arrow.is_some() {
             let items = d.items();
@@ -395,7 +412,7 @@ impl SecondDock {
                 if dragged.is_some_and(|t| t.icon == i) {
                     continue;
                 }
-                item.paint(p, *r, size, hot == Some(Part::Tray(i)), c);
+                item.paint(p, *r, size, hot.level(Part::Tray(i)), c);
             }
             // the dragged icon at the mouse, a line where it goes
             if let (Some(t), Some((mx, my))) = (dragged, self.mouse.get())
@@ -420,7 +437,7 @@ impl SecondDock {
                     )
                 };
                 p.at(ghost.x, ghost.y, |p| {
-                    item.paint(p, Rect::new(0.0, 0.0, side, side), size, false, c);
+                    item.paint(p, Rect::new(0.0, 0.0, side, side), size, 0.0, c);
                 });
                 let icons = places.lying(&places.tray);
                 let line = match tray_drag::target(places, &items, along, &item.icon) {
@@ -476,10 +493,10 @@ impl SecondDock {
             }
         }
         if !places.desks.is_empty() {
-            let desk = match hot {
-                Some(Part::Desk(i)) => Some(i),
+            let desk = hot.map(|h| match h {
+                Part::Desk(i) => Some(i),
                 _ => None,
-            };
+            });
             crate::status::paint_desks(p, &places.desks, &d.desks.borrow(), desk, c);
         }
     }
@@ -738,6 +755,7 @@ impl SecondDock {
                 }
                 self.redraw()?;
             }
+            Event::Timer(FADE_TIMER) => self.redraw()?,
             Event::Timer(PREVIEW) => {
                 self.window.stop_timer(PREVIEW);
                 if let (Some(Part::App(i)), Some(d)) = (self.hot.get(), self.dock()) {

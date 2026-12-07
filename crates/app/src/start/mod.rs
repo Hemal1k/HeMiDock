@@ -311,6 +311,8 @@ const INDEX_COLUMNS: usize = 5;
 
 /// The timer of the pause in typing before files are looked for.
 const FILES_TIMER: usize = 1;
+/// Draws again while the highlight under the mouse changes.
+const FADE_TIMER: usize = 2;
 const INDEX_CELL: (f32, f32) = (58.0, 50.0);
 const INDEX_STYLE: Style = Style::new(Font::Semibold, 15.0, Align::Middle);
 
@@ -630,6 +632,8 @@ pub struct Start {
     sizing: Cell<Option<grip::Sizing>>,
     scroll: Cell<f32>,
     hot: Cell<Option<Spot>>,
+    /// The highlight under the mouse comes and goes gradually (WinUI: 83 ms).
+    fade: Fade<Spot>,
     /// The chosen result for Enter.
     selected: Cell<Option<usize>>,
     icons: RefCell<HashMap<String, Option<Rc<Pixels>>>>,
@@ -751,6 +755,7 @@ impl Start {
             sizing: Cell::default(),
             scroll: Cell::default(),
             hot: Cell::default(),
+            fade: Fade::default(),
             selected: Cell::default(),
             icons: RefCell::default(),
             letters: Cell::default(),
@@ -880,6 +885,8 @@ impl Start {
         self.scroll.set(0.0);
         self.selected.set(None);
         self.hot.set(None);
+        self.fade.set_speed(self.window.ui().speed());
+        self.fade.reset(None);
         self.letters.set(false);
         self.read_recent(settings);
         self.take_loaded();
@@ -1005,6 +1012,7 @@ impl Start {
         self.typed();
         self.letters.set(letters);
         self.hot.set(Some(Spot::Row(1)));
+        self.fade.reset(self.hot.get());
         let gfx = self.window.ui().gfx();
         let (f, rows) = (self.frame(), self.rows());
         gfx.off_screen(f.width, f.height, 1.5, back, |p| {
@@ -1306,10 +1314,17 @@ impl Start {
         let (c, f) = (ui.palette(), self.frame());
         let rows = self.rows();
         let px = (ICON * self.window.scale()).round() as u32;
+        self.fade.follow(self.hot.get());
         back.draw(ui, |p| {
             self.paint(p, &f, &rows, px, &c);
             self.paint_grips(p, c.accent);
         })?;
+        // the highlight still changing: drawn again in a moment
+        if self.fade.running() {
+            self.window.timer(FADE_TIMER, ui::fade::FRAME_MS);
+        } else {
+            self.window.stop_timer(FADE_TIMER);
+        }
         let caret = self.caret.borrow();
         if let Some(caret) = caret.as_ref() {
             let line = Rect::new(0.0, 0.0, 1.0, 18.0);
@@ -1329,14 +1344,12 @@ impl Start {
         let dark = Palette::new(false, c.accent);
         let c = if f.look == Look::FullScreen { &dark } else { c };
         let s = self.settings.borrow();
-        let hot = self.hot.get();
+        let hot = self.fade.hover();
         let lit = |spot: Spot, r: Rect, fill: Option<Color>| {
             if let Some(fill) = fill {
                 p.fill(r, 4.0, fill);
             }
-            if hot == Some(spot) {
-                p.fill(r, 4.0, c.hover);
-            }
+            hot.fill(p, spot, r, 4.0, c.hover);
         };
         // a dark veil over the glass of the full screen
         if f.look == Look::FullScreen {
@@ -1426,8 +1439,8 @@ impl Start {
             let letters = index_letters(rows);
             let places = index_places(f.list, letters.len());
             for (i, ((l, on), r)) in letters.iter().zip(places).enumerate() {
-                if *on && hot == Some(Spot::Index(i)) {
-                    p.fill(r, 4.0, c.hover);
+                if *on {
+                    hot.fill(p, Spot::Index(i), r, 4.0, c.hover);
                 }
                 let ink = if *on { c.text } else { c.text.with_alpha(77) };
                 p.text(l, r, INDEX_STYLE, ink);
@@ -1477,7 +1490,7 @@ impl Start {
     }
 
     fn paint_field(&self, p: &Painter, f: &Frame, c: &Palette) {
-        let hot = self.hot.get();
+        let hot = self.fade.hover();
         if let Some(r) = f.switch {
             p.fill(Rect::new(r.x, r.y - 7.0, r.w, 1.0), 0.0, c.divider);
             let all = self.model.borrow().page == Page::All;
@@ -1493,9 +1506,7 @@ impl Start {
                 SWITCH_STYLE,
                 c.text,
             );
-            if hot == Some(Spot::Switch) {
-                p.fill(r, 4.0, c.hover);
-            }
+            hot.fill(p, Spot::Switch, r, 4.0, c.hover);
             let glyph_x = if all { r.x + 10.0 } else { r.x + r.w - 20.0 };
             p.glyph(glyph, Rect::new(glyph_x, r.y, 10.0, r.h), 10.0, c.text);
         }
@@ -1569,7 +1580,7 @@ impl Start {
         px: u32,
         c: &Palette,
     ) {
-        let hot = self.hot.get() == Some(spot);
+        let hover = self.fade.hover();
         let Spot::Row(i) = spot else { return };
         match row {
             Row::Tiles(items, _) => {
@@ -1580,9 +1591,7 @@ impl Start {
                 };
                 for (j, item) in items.iter().enumerate() {
                     let b = Rect::new(r.x + 4.0 + j as f32 * tile.w, r.y, tile.w, r.h).inset(2.0);
-                    if self.hot.get() == Some(Spot::Tile(i, j)) {
-                        p.fill(b, 4.0, c.hover);
-                    }
+                    hover.fill(p, Spot::Tile(i, j), b, 4.0, c.hover);
                     let size = tile.icon;
                     let icon = Rect::new(b.x + (b.w - size) / 2.0, b.y + 8.0, size, size);
                     let px = (size * p.scale).round() as u32;
@@ -1607,9 +1616,7 @@ impl Start {
             Row::Letter(l) => {
                 let w = p.gfx.measure(l, LETTER_STYLE).ceil() + 16.0;
                 let b = Rect::new(r.x + 4.0, r.y + 10.0, w, r.h - 12.0);
-                if hot {
-                    p.fill(b, 4.0, c.hover);
-                }
+                hover.fill(p, spot, b, 4.0, c.hover);
                 p.text(l, Rect::new(b.x + 8.0, b.y, w, b.h), LETTER_STYLE, c.text);
             }
             Row::Heading(h) => {
@@ -1627,9 +1634,7 @@ impl Start {
                 );
                 if self.view_heading(row) {
                     let (b, text) = self.view_button(p.gfx, r);
-                    if self.hot.get() == Some(Spot::View) {
-                        p.fill(b, 4.0, c.hover);
-                    }
+                    hover.fill(p, Spot::View, b, 4.0, c.hover);
                     p.text(text, b, VIEW_STYLE, c.text2);
                 }
             }
@@ -1658,9 +1663,7 @@ impl Start {
                 if self.selected.get() == Some(i) {
                     p.fill(b, 4.0, c.hover);
                 }
-                if hot {
-                    p.fill(b, 4.0, c.hover);
-                }
+                hover.fill(p, spot, b, 4.0, c.hover);
                 let icon = Rect::new(b.x + 8.0, b.y + (b.h - ICON) / 2.0, ICON, ICON);
                 self.paint_icon(p, item, icon, px, c);
                 let chevron = if let What::Folder(open) = item.what {
@@ -2374,6 +2377,7 @@ impl Handler for Start {
                     return;
                 }
             }
+            Event::Timer(FADE_TIMER) => {}
             Event::Timer(FILES_TIMER) => {
                 self.find_files();
                 return;

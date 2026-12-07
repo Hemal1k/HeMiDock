@@ -72,6 +72,8 @@ pub struct ZoneEditor {
     /// The mouse over the picture, for the line of the next division.
     mouse: Cell<Option<(f32, f32)>>,
     hot: Cell<Option<Spot>>,
+    /// The highlight under the mouse comes and goes gradually (WinUI: 83 ms).
+    fade: Fade<Spot>,
 }
 
 impl ZoneEditor {
@@ -91,6 +93,7 @@ impl ZoneEditor {
             share: Cell::default(),
             mouse: Cell::default(),
             hot: Cell::default(),
+            fade: Fade::default(),
         });
         let weak: Weak<dyn Handler> = Rc::downgrade(&me) as Weak<ZoneEditor>;
         me.window.set_handler(weak);
@@ -217,7 +220,16 @@ impl ZoneEditor {
         let ui = self.window.ui();
         let c = ui.palette();
         let (w, h) = self.window.client_size();
-        layer.draw(ui, |p| self.paint(p, w, h, &c))
+        self.fade.set_speed(ui.speed());
+        self.fade.follow(self.hot.get());
+        layer.draw(ui, |p| self.paint(p, w, h, &c))?;
+        // the highlight still changing: drawn again in a moment
+        if self.fade.running() {
+            self.window.timer(FADE_TIMER, ui::fade::FRAME_MS);
+        } else {
+            self.window.stop_timer(FADE_TIMER);
+        }
+        Ok(())
     }
 
     fn paint(&self, p: &Painter, w: f32, h: f32, c: &Palette) {
@@ -284,23 +296,19 @@ impl ZoneEditor {
             let r = self.spot_rect(gfx, spot);
             p.fill(r, 6.0, c.control);
             p.outline(r, 6.0, c.control_stroke);
-            if self.hot.get() == Some(spot) {
-                p.fill(r, 6.0, c.hover);
-            }
+            self.fade.hover().fill(p, spot, r, 6.0, c.hover);
             p.text(t(name), r, BUTTON, c.text);
         }
         let ok = self.spot_rect(gfx, Spot::Ok);
         p.fill(ok, 6.0, c.accent);
-        if self.hot.get() == Some(Spot::Ok) {
-            p.fill(ok, 6.0, c.hover);
-        }
+        self.fade.hover().fill(p, Spot::Ok, ok, 6.0, c.hover);
         p.text(t("OK"), ok, BUTTON, on_accent(c));
         let cancel = self.spot_rect(gfx, Spot::Cancel);
         p.fill(cancel, 6.0, c.control);
         p.outline(cancel, 6.0, c.control_stroke);
-        if self.hot.get() == Some(Spot::Cancel) {
-            p.fill(cancel, 6.0, c.hover);
-        }
+        self.fade
+            .hover()
+            .fill(p, Spot::Cancel, cancel, 6.0, c.hover);
         p.text(t("Cancel"), cancel, BUTTON, c.text);
     }
 
@@ -474,6 +482,7 @@ impl ZoneEditor {
 
     fn handle(&self, e: Event) -> Result<()> {
         match e {
+            Event::Timer(FADE_TIMER) => self.redraw()?,
             Event::Size | Event::Scale | Event::Theme => self.resize()?,
             Event::Close => self.done(false),
             Event::Key(VK_RETURN, _) => self.done(true),
@@ -511,3 +520,6 @@ impl Handler for ZoneEditor {
         }
     }
 }
+
+/// Draws again while the highlight under the mouse changes.
+const FADE_TIMER: usize = 1;

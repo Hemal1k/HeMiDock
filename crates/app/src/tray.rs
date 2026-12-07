@@ -19,9 +19,11 @@ pub struct Item {
 }
 
 impl Item {
-    pub fn paint(&self, p: &Painter, r: Rect, size: f32, hot: bool, c: &Palette) {
-        if hot {
-            p.fill(r, 4.0, c.hover);
+    /// `hot`: how much of the highlight under the mouse the icon has now (0 – 1).
+    pub fn paint(&self, p: &Painter, r: Rect, size: f32, hot: f32, c: &Palette) {
+        if hot > 0.0 {
+            let a = (c.hover.argb()[0] as f32 * hot).round() as u8;
+            p.fill(r, 4.0, c.hover.with_alpha(a));
         }
         if let Some(picture) = &self.picture {
             let (x, y) = (r.x + (r.w - size) / 2.0, r.y + (r.h - size) / 2.0);
@@ -146,6 +148,8 @@ pub struct Overflow {
     layer: RefCell<Option<Layer>>,
     size: Cell<f32>,
     hot: Cell<Option<usize>>,
+    /// The highlight under the mouse comes and goes gradually (WinUI: 83 ms).
+    fade: Fade<usize>,
     /// The menu of an app is open: the window stays until it goes.
     hold_until: Cell<Option<Instant>>,
     /// A left press on an icon: which, where, and whether it is dragged already.
@@ -158,6 +162,8 @@ type OnOut = Box<dyn Fn(TrayIcon, Option<POINT>)>;
 
 const PAD: f32 = 6.0;
 const HOLD: usize = 1;
+/// Draws again while the highlight under the mouse changes.
+const FADE_TIMER: usize = 2;
 
 impl Overflow {
     /// The side of its point it opens to: away from the dock.
@@ -176,6 +182,7 @@ impl Overflow {
             layer: RefCell::default(),
             size: Cell::default(),
             hot: Cell::default(),
+            fade: Fade::default(),
             hold_until: Cell::default(),
             press: Cell::default(),
             on_out: RefCell::default(),
@@ -215,6 +222,8 @@ impl Overflow {
         let (w, h) = (widest.x + widest.w + PAD, last.y + last.h + PAD);
         *self.items.borrow_mut() = items;
         self.hot.set(None);
+        self.fade.set_speed(self.window.ui().speed());
+        self.fade.reset(None);
         let (work, scale) = monitor_work_area(Some(at));
         let (pw, ph) = ((w * scale).round() as i32, (h * scale).round() as i32);
         self.window.place(self.side.get().rect(at, pw, ph, work, 0));
@@ -253,12 +262,21 @@ impl Overflow {
         };
         let (ui, items) = (self.window.ui(), self.items.borrow());
         let colors = ui.palette();
+        self.fade.follow(self.hot.get());
+        let hover = self.fade.hover();
         l.draw(ui, |p| {
             for (i, item) in items.iter().enumerate() {
                 let r = self.place(i, items.len()).inset(1.0);
-                item.paint(p, r, self.size.get(), self.hot.get() == Some(i), &colors);
+                item.paint(p, r, self.size.get(), hover.level(i), &colors);
             }
-        })
+        })?;
+        // the highlight still changing: drawn again in a moment
+        if self.fade.running() {
+            self.window.timer(FADE_TIMER, ui::fade::FRAME_MS);
+        } else {
+            self.window.stop_timer(FADE_TIMER);
+        }
+        Ok(())
     }
 
     fn under(&self, x: f32, y: f32) -> Option<usize> {
@@ -372,6 +390,9 @@ impl Handler for Overflow {
                 self.clicks.up(&self.tray, &icon, b, self.on_screen(i));
             }
             Event::Timer(HOLD) => self.check_hold(),
+            Event::Timer(FADE_TIMER) => {
+                let _ = self.redraw();
+            }
             Event::Active(false) if self.hold_until.get().is_none() => self.close(),
             Event::Key(VK_ESCAPE, _) | Event::Close => self.close(),
             Event::Theme => {

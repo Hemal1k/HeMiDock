@@ -240,6 +240,13 @@ impl<T: Copy + PartialEq> Hover<T> {
         }
     }
 
+    /// The parts lit now with their level: the one under the mouse and the one fading out.
+    pub fn parts(&self) -> impl Iterator<Item = (T, f32)> {
+        [(self.now, self.k), (self.before, 1.0 - self.k)]
+            .into_iter()
+            .filter_map(|(spot, k)| spot.filter(|_| k > 0.0).map(|s| (s, k)))
+    }
+
     /// The same for a part of another kind inside this one (a page with its own parts).
     pub fn map<U: Copy + PartialEq>(&self, f: impl Fn(T) -> Option<U>) -> Hover<U> {
         Hover {

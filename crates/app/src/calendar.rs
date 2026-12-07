@@ -25,6 +25,8 @@ mod grip;
 type SettingsChange = Box<dyn Fn(&dyn Fn(&mut Settings))>;
 
 const PAD: f32 = 12.0;
+/// Draws again while the highlight under the mouse changes.
+const FADE_TIMER: usize = 77;
 const STRIP: f32 = 36.0;
 const NAV: f32 = 34.0;
 const NAMES: f32 = 22.0;
@@ -627,6 +629,8 @@ pub struct Calendar {
     back: RefCell<Option<Layer>>,
     at: Cell<POINT>,
     hot: Cell<Option<Spot>>,
+    /// The highlight under the mouse comes and goes gradually (WinUI: 83 ms).
+    fade: Fade<Spot>,
     /// "Open in Outlook" over an event of Outlook.
     tip: Rc<ui::Tooltip>,
     names: RefCell<Vec<String>>,
@@ -679,6 +683,7 @@ impl Calendar {
             back: RefCell::default(),
             at: Cell::default(),
             hot: Cell::default(),
+            fade: Fade::default(),
             tip: ui::Tooltip::new(ui)?,
             names: RefCell::default(),
             notes: RefCell::default(),
@@ -716,6 +721,8 @@ impl Calendar {
         self.view.set(View::new(today(), first_day(settings)));
         self.at.set(at);
         self.hot.set(None);
+        self.fade.set_speed(self.window.ui().speed());
+        self.fade.reset(None);
         self.keep.set(0.0);
         self.scroll.set(0.0);
         self.keep_card.set(0.0);
@@ -902,13 +909,13 @@ impl Calendar {
                 for (n, e) in events.into_iter().enumerate() {
                     let row = Rect::new(list.x, y, list.w, EVENT);
                     y += EVENT + 2.0;
-                    if self.hot.get() == Some(Spot::Event(n)) {
-                        p.fill(
-                            Rect::new(row.x - 6.0, row.y, row.w + 6.0, row.h),
-                            4.0,
-                            c.hover,
-                        );
-                    }
+                    self.fade.hover().fill(
+                        p,
+                        Spot::Event(n),
+                        Rect::new(row.x - 6.0, row.y, row.w + 6.0, row.h),
+                        4.0,
+                        c.hover,
+                    );
                     p.fill(
                         Rect::new(row.x, row.y + 4.0, 3.0, row.h - 8.0),
                         1.5,
@@ -1104,12 +1111,8 @@ impl Calendar {
     }
 
     fn paint_notes(&self, p: &Painter, n: &Notes, c: &Palette) {
-        let hot = self.hot.get();
-        let lit = |spot: Spot, r: Rect| {
-            if hot == Some(spot) {
-                p.fill(r, 4.0, c.hover);
-            }
-        };
+        let hot = self.fade.hover();
+        let lit = |spot: Spot, r: Rect| hot.fill(p, spot, r, 4.0, c.hover);
         p.fill(n.card, 10.0, card_fill(c));
         p.outline(n.card, 10.0, card_stroke(c));
         let head = Rect::new(n.card.x + 12.0, n.quiet.y, 200.0, n.quiet.h);
@@ -1247,7 +1250,15 @@ impl Calendar {
         };
         let ui = self.window.ui();
         let (c, f) = (ui.palette(), self.frame());
-        back.draw(ui, |p| self.paint(p, &f, &c))
+        self.fade.follow(self.hot.get());
+        back.draw(ui, |p| self.paint(p, &f, &c))?;
+        // the highlight still changing: drawn again in a moment
+        if self.fade.running() {
+            self.window.timer(FADE_TIMER, ui::fade::FRAME_MS);
+        } else {
+            self.window.stop_timer(FADE_TIMER);
+        }
+        Ok(())
     }
 
     /// A picture without showing the window, for comparing.
@@ -1263,6 +1274,7 @@ impl Calendar {
         *self.names.borrow_mut() = day_names();
         self.view.set(view);
         self.hot.set(Some(Spot::Day(view.today + 3)));
+        self.fade.reset(self.hot.get());
         let day = view.selected.unwrap_or(view.today) * DAY;
         let event = |summary: &str, location: &str, from: i64, to: i64, all_day: bool| ics::Event {
             summary: summary.into(),
@@ -1307,12 +1319,8 @@ impl Calendar {
 
     fn paint(&self, p: &Painter, f: &Frame, c: &Palette) {
         let v = self.view.get();
-        let hot = self.hot.get();
-        let lit = |spot: Spot, r: Rect, radius: f32| {
-            if hot == Some(spot) {
-                p.fill(r, radius, c.hover);
-            }
-        };
+        let hot = self.fade.hover();
+        let lit = |spot: Spot, r: Rect, radius: f32| hot.fill(p, spot, r, radius, c.hover);
         self.paint_notes(p, &f.notes, c);
         p.fill(f.card, 10.0, card_fill(c));
         p.outline(f.card, 10.0, card_stroke(c));
@@ -1359,7 +1367,7 @@ impl Calendar {
                         &name,
                         now,
                         shown,
-                        hot == Some(Spot::Pick(m)),
+                        hot.tint(Spot::Pick(m), c.hover),
                         c,
                     );
                 }
@@ -1376,7 +1384,7 @@ impl Calendar {
                         &y.to_string(),
                         y == this,
                         shown,
-                        hot == Some(Spot::Pick(y)),
+                        hot.tint(Spot::Pick(y), c.hover),
                         c,
                     );
                 }
@@ -1436,9 +1444,9 @@ impl Calendar {
             } else if v.selected == Some(day) {
                 p.outline(circle.inset(0.75), 7.0, c.text2);
             }
-            if self.hot.get() == Some(Spot::Day(day)) {
-                p.fill(circle, 7.0, c.hover);
-            }
+            self.fade
+                .hover()
+                .fill(p, Spot::Day(day), circle, 7.0, c.hover);
             let (style, ink) = match (today, d.month == v.month.month) {
                 (true, _) => (TODAY, on_accent(c)),
                 (false, true) => (DAY_TEXT, c.text),
@@ -1578,14 +1586,23 @@ impl Calendar {
     }
 }
 
-fn paint_pick(p: &Painter, r: Rect, text: &str, now: bool, shown: bool, hot: bool, c: &Palette) {
+/// `hot`: the highlight under the mouse, as much of it as the cell has now.
+fn paint_pick(
+    p: &Painter,
+    r: Rect,
+    text: &str,
+    now: bool,
+    shown: bool,
+    hot: Option<Color>,
+    c: &Palette,
+) {
     if now {
         p.fill(r, 8.0, c.accent);
     } else if shown {
         p.outline(r.inset(0.75), 8.0, c.text2);
     }
-    if hot {
-        p.fill(r, 8.0, c.hover);
+    if let Some(hover) = hot {
+        p.fill(r, 8.0, hover);
     }
     let (style, ink) = if now {
         (PICK_NOW, on_accent(c))
@@ -1610,6 +1627,7 @@ impl Handler for Calendar {
                 self.window.hide();
                 Ok(())
             }
+            Event::Timer(FADE_TIMER) => self.redraw(),
             Event::Wake => {
                 let notes = self.take_notes();
                 let events = self.take_events();

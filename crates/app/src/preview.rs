@@ -81,13 +81,12 @@ pub fn paint(
     entry: &Entry,
     icon: Option<&Pixels>,
     hot: Option<(usize, bool)>,
+    hover: Hover<usize>,
     c: &Palette,
 ) {
     for (i, w) in entry.windows.iter().enumerate() {
         let r = cards.places[i];
-        if hot.is_some_and(|h| h.0 == i) {
-            p.fill(r, 6.0, c.hover);
-        }
+        hover.fill(p, i, r, 6.0, c.hover);
         let inner = r.inset(CARD);
         if let Some(icon) = icon {
             p.picture(icon, Rect::new(inner.x + 2.0, inner.y + 4.0, 16.0, 16.0));
@@ -128,6 +127,8 @@ pub struct Preview {
     thumbs: RefCell<Vec<Option<Thumbnail>>>,
     layer: RefCell<Option<Layer>>,
     hot: Cell<Option<(usize, bool)>>,
+    /// The highlight of the card under the mouse comes and goes gradually (WinUI: 83 ms).
+    fade: Fade<usize>,
     hovered: Cell<bool>,
     /// The card under the mouse whose window Aero Peek shows after a moment, and whether it shows now.
     peek: Cell<Option<usize>>,
@@ -136,6 +137,8 @@ pub struct Preview {
 
 /// The mouse rests on a card this long before its window is shown alone (`_peekTimer`).
 const PEEK: usize = 1;
+/// Draws again while the highlight under the mouse changes.
+const FADE_TIMER: usize = 2;
 const PEEK_MS: u32 = 700;
 
 impl Preview {
@@ -153,6 +156,7 @@ impl Preview {
             thumbs: RefCell::default(),
             layer: RefCell::default(),
             hot: Cell::default(),
+            fade: Fade::default(),
             hovered: Cell::default(),
             peek: Cell::default(),
             peeking: Cell::default(),
@@ -230,9 +234,19 @@ impl Preview {
         };
         let (ui, cards) = (self.window.ui(), self.cards.borrow());
         let icon = icon.as_deref();
+        self.fade.set_speed(ui.speed());
+        self.fade.follow(self.hot.get().map(|h| h.0));
+        let hover = self.fade.hover();
         l.draw(ui, |p| {
-            paint(p, &cards, e, icon, self.hot.get(), &ui.palette())
-        })
+            paint(p, &cards, e, icon, self.hot.get(), hover, &ui.palette())
+        })?;
+        // the highlight still changing: drawn again in a moment
+        if self.fade.running() {
+            self.window.timer(FADE_TIMER, ui::fade::FRAME_MS);
+        } else {
+            self.window.stop_timer(FADE_TIMER);
+        }
+        Ok(())
     }
 
     fn point(&self, hot: Option<(usize, bool)>) {
@@ -317,6 +331,9 @@ impl Handler for Preview {
                 }
             }
             Event::Timer(PEEK) => self.start_peek(),
+            Event::Timer(FADE_TIMER) => {
+                let _ = self.redraw();
+            }
             Event::Theme => {
                 let _ = self.redraw();
             }

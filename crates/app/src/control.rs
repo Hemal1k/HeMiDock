@@ -2029,6 +2029,7 @@ impl Control {
             ..State::default()
         };
         self.hot.set(Some(Spot::Tile("net")));
+        self.fade.reset(self.hot.get());
         let f = self.frame();
         let gfx = self.window.ui().gfx();
         gfx.off_screen(WIDTH, f.height, 1.5, back, |p| self.paint(p, &f, c))
@@ -2117,6 +2118,7 @@ impl Control {
             icons: vec![],
         };
         self.hot.set(Some(Spot::Choose(1)));
+        self.fade.reset(self.hot.get());
         let h = page_frame(&page).height;
         let gfx = self.window.ui().gfx();
         gfx.off_screen(WIDTH, h, 1.5, back, |p| self.paint_page(p, &page, c))

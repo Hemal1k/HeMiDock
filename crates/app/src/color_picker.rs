@@ -85,6 +85,8 @@ pub struct ColorPicker {
     dragging: Cell<Option<u8>>,
     /// The button under the mouse: 0 = OK, 1 = Cancel.
     hot: Cell<Option<usize>>,
+    /// The highlight under the mouse comes and goes gradually (WinUI: 83 ms).
+    fade: Fade<usize>,
     answer: RefCell<Option<Answer>>,
     spectrum: Pixels,
 }
@@ -101,6 +103,7 @@ impl ColorPicker {
             hsv: Cell::new((0.0, 0.0, 1.0)),
             dragging: Cell::default(),
             hot: Cell::default(),
+            fade: Fade::default(),
             answer: RefCell::default(),
             spectrum,
         });
@@ -174,7 +177,16 @@ impl ColorPicker {
         let ui = self.window.ui();
         let c = ui.palette();
         let (w, h) = self.window.client_size();
-        layer.draw(ui, |p| self.paint(p, w, h, &c))
+        self.fade.set_speed(ui.speed());
+        self.fade.follow(self.hot.get());
+        layer.draw(ui, |p| self.paint(p, w, h, &c))?;
+        // the highlight still changing: drawn again in a moment
+        if self.fade.running() {
+            self.window.timer(FADE_TIMER, ui::fade::FRAME_MS);
+        } else {
+            self.window.stop_timer(FADE_TIMER);
+        }
+        Ok(())
     }
 
     fn paint(&self, p: &Painter, w: f32, h: f32, c: &Palette) {
@@ -219,15 +231,11 @@ impl ColorPicker {
         p.clip(inner, |p| self.field.borrow().paint(p, inner, "", c));
         let [ok, cancel] = buttons(w, h);
         p.fill(ok, 6.0, c.accent);
-        if self.hot.get() == Some(0) {
-            p.fill(ok, 6.0, c.hover);
-        }
+        self.fade.hover().fill(p, 0, ok, 6.0, c.hover);
         p.text(t("OK"), ok, BUTTON, on_accent(c));
         p.fill(cancel, 6.0, c.control);
         p.outline(cancel, 6.0, c.control_stroke);
-        if self.hot.get() == Some(1) {
-            p.fill(cancel, 6.0, c.hover);
-        }
+        self.fade.hover().fill(p, 1, cancel, 6.0, c.hover);
         p.text(t("Cancel"), cancel, BUTTON, c.text);
     }
 
@@ -265,6 +273,7 @@ impl ColorPicker {
 
     fn handle(&self, e: Event) -> Result<()> {
         match e {
+            Event::Timer(FADE_TIMER) => self.redraw()?,
             Event::Size | Event::Scale | Event::Theme => self.resize()?,
             Event::Close => self.done(false),
             Event::Key(VK_RETURN, _) => {
@@ -357,6 +366,9 @@ impl Handler for ColorPicker {
         }
     }
 }
+
+/// Draws again while the highlight under the mouse changes.
+const FADE_TIMER: usize = 1;
 
 #[cfg(test)]
 mod tests {
