@@ -51,6 +51,14 @@ const LIGHT_TIMER: usize = 1;
 const SECOND_TIMER: usize = 3;
 /// Draws again while the highlight under the mouse changes.
 const FADE_TIMER: usize = 4;
+/// A frame of the window growing or shrinking to its new height.
+const GROW_TIMER: usize = 5;
+/// The height grows or shrinks in this many ms (× the speed of the animations), with a soft stop, as the quick
+/// settings of Windows 11.
+const GROW_MS: f32 = 250.0;
+/// A page grows with its content up to this height (points), then it scrolls (the user, 2026-12-07: like the quick
+/// settings of Windows, with a smallest and a biggest height).
+const PAGE_MOST: f32 = 620.0;
 const FOOTER: f32 = 32.0;
 /// The head of a page: the arrow back and the title.
 const PAGE_HEAD: f32 = 36.0;
@@ -618,6 +626,14 @@ thread_local! {
     static FLOOR: Cell<f32> = const { Cell::new(0.0) };
 }
 
+/// The window growing or shrinking to a new height: from where, to where, since when.
+#[derive(Clone, Copy)]
+struct Grow {
+    from: windows::Win32::Foundation::RECT,
+    to: windows::Win32::Foundation::RECT,
+    since: std::time::Instant,
+}
+
 /// The height a page keeps at least: that of the main view it replaced, so the window does not jump as if another one
 /// opened; its footer goes to the bottom (HeMiDock `ShowPage`: `_pageView.MinHeight = _main.ActualHeight`).
 pub(crate) fn floor() -> f32 {
@@ -1127,6 +1143,11 @@ pub struct Control {
     /// Taller than the monitor: how far it is scrolled, and how much of it is seen.
     scroll: Cell<f32>,
     visible: Cell<f32>,
+    /// Where the window is now (also in the middle of growing), the growing itself, and the height and scale of the
+    /// surface (made once as tall as the monitor allows, so another height only moves the window).
+    shown: Cell<Option<windows::Win32::Foundation::RECT>>,
+    growing: Cell<Option<Grow>>,
+    surface: Cell<(f32, f32)>,
     /// The slider dragged now and its level.
     dragged: Cell<Option<(Spot, f32)>>,
     /// The brightness read on a thread of its own when the window opens.
@@ -1200,6 +1221,9 @@ impl Control {
             on_change: RefCell::default(),
             scroll: Cell::default(),
             visible: Cell::default(),
+            shown: Cell::default(),
+            growing: Cell::default(),
+            surface: Cell::default(),
             dragged: Cell::default(),
             light_came: Arc::default(),
             light_wish: Cell::default(),
@@ -1448,13 +1472,16 @@ impl Control {
         let side = self.side.get();
         // taller than the monitor: it scrolls
         let room = (side.room(at, work, gap) as f32 / scale).max(120.0);
-        // a page keeps the size of the main view, only its content changes (the user, 2026-12-07: the window jumped):
-        // a longer page scrolls
-        let room = match floor() {
-            f if f > 0.0 => room.min(f),
-            _ => room,
+        // as the quick settings of Windows 11: a page is at least as tall as the main view it replaced and grows with
+        // its content up to `PAGE_MOST`, then it scrolls; the window grows and shrinks smoothly from the edge it
+        // stands on, the content going with its top (moved apart from the window it shook) (the user, 2026-12-07)
+        let height = match floor() {
+            f if f > 0.0 => {
+                let most = room.min(PAGE_MOST.max(f));
+                self.height().clamp(f.min(most), most)
+            }
+            _ => self.height().min(room),
         };
-        let height = self.height().min(room);
         self.visible.set(height);
         let most = (self.height() - height).max(0.0);
         self.scroll.set(self.scroll.get().clamp(0.0, most));
@@ -1463,22 +1490,80 @@ impl Control {
             (height * scale).round() as i32,
         );
         let rect = side.rect(at, w, h, work, gap);
-        // the same place and size (another page, a network unfolded): only the content is drawn again, the window and
-        // its surface stay (made anew they blinked)
-        let same = self.back.borrow().is_some()
-            && self.window.visible()
-            && self.window.bounds() == rect
-            && self.window.scale() == scale;
-        if same {
-            return self.redraw();
+        // one surface as tall as the room: another height only moves the window (a new surface each time blinked)
+        let (tall, made_for) = self.surface.get();
+        if self.back.borrow().is_none() || made_for != scale || tall < height {
+            let ui = self.window.ui();
+            let back = Layer::new(ui, WIDTH, room.max(height), scale)?;
+            *self.back.borrow_mut() = Some(back);
+            self.surface.set((room.max(height), scale));
+            // drawn before it is shown
+            self.redraw()?;
+            self.window.clear()?;
+            if let Some(back) = &*self.back.borrow() {
+                self.window.add(&back.visual()?)?;
+            }
+        } else {
+            self.redraw()?;
         }
-        self.window.place(rect);
-        let ui = self.window.ui();
-        self.window.clear()?;
-        let back = Layer::new(ui, WIDTH, height, self.window.scale())?;
-        self.window.add(&back.visual()?)?;
-        *self.back.borrow_mut() = Some(back);
-        self.redraw()
+        let shown = self.shown.get().filter(|_| self.window.visible());
+        let speed = self.window.ui().speed();
+        match shown {
+            // the same place and size (a network unfolded the same height): nothing moves
+            Some(now) if now == rect && self.growing.get().is_none() => Ok(()),
+            // only the height changes: it grows or shrinks smoothly from the edge it stands on
+            Some(now)
+                if speed > 0.0
+                    && now.left == rect.left
+                    && now.right == rect.right
+                    && (now.bottom == rect.bottom || now.top == rect.top) =>
+            {
+                if self.growing.get().is_some_and(|g| g.to == rect) {
+                    return Ok(());
+                }
+                self.growing.set(Some(Grow {
+                    from: now,
+                    to: rect,
+                    since: std::time::Instant::now(),
+                }));
+                self.window.timer(GROW_TIMER, ui::fade::FRAME_MS);
+                Ok(())
+            }
+            _ => {
+                self.growing.set(None);
+                self.window.stop_timer(GROW_TIMER);
+                self.shown.set(Some(rect));
+                self.window.place(rect);
+                Ok(())
+            }
+        }
+    }
+
+    /// A frame of the window growing or shrinking: `GROW_MS` with a soft stop.
+    fn grow_step(&self) -> Result<()> {
+        let Some(g) = self.growing.get() else {
+            self.window.stop_timer(GROW_TIMER);
+            return Ok(());
+        };
+        let length = GROW_MS * self.window.ui().speed();
+        let t = (g.since.elapsed().as_secs_f32() * 1000.0 / length.max(1.0)).min(1.0);
+        let k = 1.0 - (1.0 - t).powi(3);
+        let lerp = |a: i32, b: i32| a + ((b - a) as f32 * k).round() as i32;
+        let r = windows::Win32::Foundation::RECT {
+            left: lerp(g.from.left, g.to.left),
+            top: lerp(g.from.top, g.to.top),
+            right: lerp(g.from.right, g.to.right),
+            bottom: lerp(g.from.bottom, g.to.bottom),
+        };
+        if self.shown.get() != Some(r) {
+            self.shown.set(Some(r));
+            self.window.place(r);
+        }
+        if t >= 1.0 {
+            self.growing.set(None);
+            self.window.stop_timer(GROW_TIMER);
+        }
+        Ok(())
     }
 
     fn frame(&self) -> Frame {
@@ -2701,6 +2786,9 @@ impl Control {
 
     fn close(&self) {
         self.window.stop_timer(SECOND_TIMER);
+        self.window.stop_timer(GROW_TIMER);
+        self.growing.set(None);
+        self.shown.set(None);
         self.window.release_capture();
         self.dragged.set(None);
         self.window.hide();
@@ -3270,6 +3358,11 @@ impl Handler for Control {
                 return;
             }
             Event::Timer(LIGHT_TIMER) => self.set_light(),
+            Event::Timer(GROW_TIMER) => {
+                if let Err(e) = self.grow_step() {
+                    crate::diag::error("control center", &e.to_string());
+                }
+            }
             Event::Timer(FADE_TIMER) => {
                 if let Err(err) = self.redraw() {
                     crate::diag::error("control center", &err.to_string());

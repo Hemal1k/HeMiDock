@@ -426,7 +426,8 @@ impl Look {
     /// Its place stays while it is empty: the dock did not change its length whenever the last notification went.
     fn badge_width(&self, gfx: &Gfx) -> f32 {
         self.badge.get().map_or(0.0, |n| {
-            8.0 + (gfx.measure(&badge_text(n), BADGE) + 12.0).max(22.0)
+            // 8 before it, the tinted box (at least 22 wide, as `MinWidth` of the original), 8 after it
+            16.0 + (gfx.measure(&badge_text(n), BADGE) + 12.0).max(22.0)
         })
     }
 
