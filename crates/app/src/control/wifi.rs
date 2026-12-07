@@ -342,6 +342,7 @@ impl Page {
             card = Some(r);
             y += shown + 10.0;
         }
+        let y = y.max(super::floor() - FOOTER - PAD);
         let footer = Rect::new(right - 200.0, y, 200.0, FOOTER);
         Frame {
             height: y + FOOTER + PAD,

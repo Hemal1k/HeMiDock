@@ -612,6 +612,16 @@ struct Frame {
     settings: Rect,
 }
 
+thread_local! {
+    static FLOOR: Cell<f32> = const { Cell::new(0.0) };
+}
+
+/// The height a page keeps at least: that of the main view it replaced, so the window does not jump as if another one
+/// opened; its footer goes to the bottom (HeMiDock `ShowPage`: `_pageView.MinHeight = _main.ActualHeight`).
+pub(crate) fn floor() -> f32 {
+    FLOOR.with(Cell::get)
+}
+
 /// The page of the sound: the devices to choose for the output and the input.
 #[derive(Clone, Debug, Default)]
 struct SoundPage {
@@ -757,6 +767,7 @@ fn page_frame(page: &SoundPage) -> PageFrame {
         &mut rows,
         &mut cards,
     );
+    let y = y.max(floor() - FOOTER - PAD);
     let footer = Rect::new(PAD + inner_w - 200.0, y, 200.0, FOOTER);
     PageFrame {
         height: y + FOOTER + PAD,
@@ -1378,6 +1389,7 @@ impl Control {
         *self.wifi.borrow_mut() = None;
         *self.bluetooth.borrow_mut() = None;
         *self.list.borrow_mut() = None;
+        FLOOR.set(0.0);
         self.window.timer(SECOND_TIMER, 1000);
         self.read();
         self.read_light();
@@ -1499,11 +1511,53 @@ impl Control {
 
     fn show_wifi(&self, on: bool) {
         self.scroll.set(0.0);
+        let slide = self.leaving(on);
         let radio = self.state.borrow().status.wifi_radio;
         *self.wifi.borrow_mut() = on.then(|| wifi::Page::new(self.window.waker(), radio));
         self.hot.set(None);
         if let Err(err) = self.place() {
             crate::diag::error("control center", &err.to_string());
+        }
+        self.slide_in(slide);
+    }
+
+    /// The main view is shown (no page).
+    fn on_main(&self) -> bool {
+        self.page.borrow().is_none()
+            && self.wifi.borrow().is_none()
+            && self.bluetooth.borrow().is_none()
+            && self.list.borrow().is_none()
+    }
+
+    /// Before a page opens (`to_page`) or the main view comes back: the floor of the page; the side to slide in from
+    /// (true = from the right, a page; false = from the left, the main view), none when nothing slides.
+    fn leaving(&self, to_page: bool) -> Option<bool> {
+        if to_page {
+            if !self.on_main() {
+                return None;
+            }
+            FLOOR.set(self.frame().height);
+            Some(true)
+        } else {
+            FLOOR.set(0.0);
+            Some(false)
+        }
+    }
+
+    /// The new view slides in from the side it comes from (HeMiDock `Motion.Slide`: 22 points, 170 ms).
+    fn slide_in(&self, forward: Option<bool>) {
+        let Some(forward) = forward else { return };
+        if !self.window.visible() {
+            return;
+        }
+        let ui = self.window.ui();
+        let d = 22.0 * self.window.scale();
+        let from = Vector2 {
+            X: if forward { d } else { -d },
+            Y: 0.0,
+        };
+        if let Ok(content) = self.window.content().cast() {
+            let _ = motion::come_in(&content, from, Vector2::default(), 170.0 * ui.speed());
         }
     }
 
@@ -1517,12 +1571,14 @@ impl Control {
 
     fn show_list(&self, kind: Option<list::Kind>) {
         self.scroll.set(0.0);
+        let slide = self.leaving(kind.is_some());
         let page = kind.map(|k| list::Page::new(k, self.list_now(), self.window.waker()));
         *self.list.borrow_mut() = page;
         self.hot.set(None);
         if let Err(err) = self.place() {
             crate::diag::error("control center", &err.to_string());
         }
+        self.slide_in(slide);
     }
 
     fn list_click(&self, spot: list::Spot) {
@@ -1595,12 +1651,14 @@ impl Control {
 
     fn show_bluetooth(&self, on: bool) {
         self.scroll.set(0.0);
+        let slide = self.leaving(on);
         let radio = self.state.borrow().status.bluetooth_radio;
         *self.bluetooth.borrow_mut() = on.then(|| bluetooth::Page::new(self.window.waker(), radio));
         self.hot.set(None);
         if let Err(err) = self.place() {
             crate::diag::error("control center", &err.to_string());
         }
+        self.slide_in(slide);
     }
 
     fn bluetooth_click(&self, spot: bluetooth::Spot) {
@@ -1635,19 +1693,31 @@ impl Control {
             wifi::Spot::Status => return self.open("ms-settings:privacy-location"),
             _ => {}
         }
-        let mut page = self.wifi.borrow_mut();
-        let Some(page) = page.as_mut() else { return };
-        if page.click(spot) {
-            let on = page.radio != Some(true);
-            self.watch.set_radio(Radio::Wifi, on);
-            page.switched(on);
-            page.switched_here();
+        let before = self.height();
+        {
+            let mut page = self.wifi.borrow_mut();
+            let Some(page) = page.as_mut() else { return };
+            if page.click(spot) {
+                let on = page.radio != Some(true);
+                self.watch.set_radio(Radio::Wifi, on);
+                page.switched(on);
+                page.switched_here();
+            }
+        }
+        let done = if self.height() == before {
+            self.redraw()
+        } else {
+            self.place()
+        };
+        if let Err(err) = done {
+            crate::diag::error("control center", &err.to_string());
         }
     }
 
     fn show_page(&self, page: Option<SoundPage>) {
         self.scroll.set(0.0);
         let going = page.is_some();
+        let slide = self.leaving(going);
         *self.page.borrow_mut() = page;
         self.hot.set(None);
         if going {
@@ -1656,6 +1726,7 @@ impl Control {
         if let Err(err) = self.place() {
             crate::diag::error("control center", &err.to_string());
         }
+        self.slide_in(slide);
     }
 
     fn paint_page(&self, p: &Painter, page: &SoundPage, c: &Palette) {

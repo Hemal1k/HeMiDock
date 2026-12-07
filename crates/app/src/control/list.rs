@@ -313,11 +313,12 @@ impl Page {
         }
         let mut footer = None;
         if self.footer().is_some() {
+            y = y.max(super::floor() - FOOTER - PAD);
             footer = Some(Rect::new(PAD + inner_w - 200.0, y, 200.0, FOOTER));
             y += FOOTER;
         }
         Frame {
-            height: y + PAD,
+            height: (y + PAD).max(super::floor()),
             note,
             cards,
             rows,

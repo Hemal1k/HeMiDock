@@ -441,6 +441,7 @@ impl Page {
             y += r.h + 10.0;
             nearby = Some(r);
         }
+        let y = y.max(super::floor() - FOOTER - PAD);
         Frame {
             height: y + FOOTER + PAD,
             switch,
