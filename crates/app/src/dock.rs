@@ -1093,6 +1093,7 @@ impl Dock {
         dock.build()?;
         dock.window.show();
         dock.window.timer(TICK, 1000);
+        crate::diag::watch_ui(dock.window.hwnd().0 as isize);
         Ok(dock)
     }
 
@@ -1130,7 +1131,44 @@ impl Dock {
         if let Some(t) = self.tray() {
             let look = self.look();
             let px = (look.sizes.tray_icon * scale).round() as u32;
-            let new = Items::new(&t.tray, &look.settings, &t.pins.borrow(), px, &self.items());
+            // the icon of Windows Security goes only while the shield shows its state (`IsSecurityShownApart` of the
+            // original: Defender on or no antivirus at all); with another antivirus it stays in the area
+            let antivirus = self.watch.last().antivirus;
+            let apart =
+                look.settings.show_security && antivirus.is_some_and(|a| a.defender || a.none);
+            let new = Items::new(
+                &t.tray,
+                &look.settings,
+                apart,
+                &t.pins.borrow(),
+                px,
+                &self.items(),
+            );
+            if crate::diag::on() {
+                // which icons there are and why one is not shown (the shield of Windows Security on the laptop of the
+                // user): the file of the program and the GUID only
+                let icons: Vec<String> = t
+                    .tray
+                    .icons()
+                    .iter()
+                    .map(|i| {
+                        let file = crate::diag::file_name(&i.path);
+                        let file = if file.is_empty() {
+                            "<no program>"
+                        } else {
+                            file
+                        };
+                        let shown = i.shown(look.settings.show_status_signs, apart);
+                        format!("{file} {} hidden={} shown={shown}", i.guid_text(), i.hidden)
+                    })
+                    .collect();
+                let text = format!(
+                    "antivirus {antivirus:?}, shield apart {apart}, {} icons:\n  {}",
+                    icons.len(),
+                    icons.join("\n  ")
+                );
+                crate::diag::changed("Tray", &text);
+            }
             *self.items.borrow_mut() = Rc::new(new);
         }
     }
@@ -1160,8 +1198,32 @@ impl Dock {
         let old = self.look();
         let mut new = apps::entries(&self.pins.borrow().clone(), self.tasks.list(), &self.known);
         apps::order_running(&mut new, &self.running_order.borrow());
+        if crate::diag::on() {
+            // the windows that are not on the taskbar and why (a running app missing in the dock)
+            crate::diag::changed("Windows left out", &shell::tasks::left_out().join("; "));
+        }
         if new == old.entries {
             return Ok(());
+        }
+        if crate::diag::on() {
+            let apps: Vec<String> = new
+                .iter()
+                .filter(|e| e.kind == apps::Kind::App)
+                .map(|e| {
+                    let windows: Vec<String> = e
+                        .windows
+                        .iter()
+                        .map(|w| format!("{:X} {}", w.handle, crate::diag::file_name(&w.program)))
+                        .collect();
+                    let pin = if e.pin.is_some() { "pinned " } else { "" };
+                    format!(
+                        "{pin}{} [{}]",
+                        crate::diag::file_name(&e.icon),
+                        windows.join(", ")
+                    )
+                })
+                .collect();
+            crate::diag::changed("Apps", &apps.join("; "));
         }
         let has_window = |key: &String| new.iter().any(|e| e.key() == key && !e.windows.is_empty());
         self.starting.borrow_mut().retain(|key, _| !has_window(key));
@@ -1428,7 +1490,7 @@ impl Dock {
             .tray
             .icons()
             .into_iter()
-            .find(|i| i.path.to_lowercase().ends_with("securityhealthsystray.exe"))?;
+            .find(shell::tray::TrayIcon::is_security)?;
         if a.none {
             return Some(3);
         }
@@ -1870,7 +1932,7 @@ impl Dock {
 
     /// Makes the window as long as its content and draws all of it.
     fn build(&self) -> Result<()> {
-        self.build_dock()?;
+        crate::diag::timed("Dock", "building the dock", 40, || self.build_dock())?;
         self.sync_top_bar()?;
         self.sync_seconds()
     }

@@ -303,23 +303,41 @@ fn on_taskbar() -> Vec<isize> {
 }
 
 fn belongs(h: HWND) -> bool {
+    left_out_why(h).is_none()
+}
+
+/// Why a window is not on the taskbar (`getShowInTaskbar` and `CanAddToTaskbar` of the original), none when it is.
+fn left_out_why(h: HWND) -> Option<&'static str> {
     // SAFETY: plain calls, they fail for a window that is gone.
     unsafe {
         if !IsWindowVisible(h).as_bool() {
-            return false;
+            return Some("hidden");
         }
         let ex = WINDOW_EX_STYLE(GetWindowLongW(h, GWL_EXSTYLE) as u32);
         let wants = ex.contains(WS_EX_APPWINDOW);
         let owned = GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid());
         let quiet = ex.contains(WS_EX_NOACTIVATE);
-        if ex.contains(WS_EX_TOOLWINDOW) || (!wants && (owned || quiet)) {
-            return false;
+        if ex.contains(WS_EX_TOOLWINDOW) {
+            return Some("tool window");
+        }
+        if !wants && owned {
+            return Some("owned");
+        }
+        if !wants && quiet {
+            return Some("no activate");
         }
         let mut cloaked = 0u32;
         let size = size_of::<u32>() as u32;
         let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, (&raw mut cloaked).cast(), size);
-        if cloaked != 0 || !GetPropW(h, w!("ITaskList_Deleted")).is_invalid() {
-            return false;
+        if cloaked != 0 {
+            return Some(match cloaked {
+                1 => "cloaked by its app",
+                2 => "cloaked by the shell (another desktop)",
+                _ => "cloaked",
+            });
+        }
+        if !GetPropW(h, w!("ITaskList_Deleted")).is_invalid() {
+            return Some("deleted from the taskbar");
         }
         // windows of Windows itself, like the search
         let of_shell = [
@@ -328,8 +346,33 @@ fn belongs(h: HWND) -> bool {
             "StartMenuSizingFrame",
             "Shell_LightDismissOverlay",
         ];
-        ex.contains(WS_EX_WINDOWEDGE) || !of_shell.contains(&class(h).as_str())
+        (!ex.contains(WS_EX_WINDOWEDGE) && of_shell.contains(&class(h).as_str()))
+            .then_some("shell window")
     }
+}
+
+/// For the debug log: the shown windows with a caption that are not on the taskbar, with their class, the file name of
+/// their program and why (titles are left out: they can be private).
+pub fn left_out() -> Vec<String> {
+    extern "system" fn each(h: HWND, list: LPARAM) -> BOOL {
+        // SAFETY: the list lives through EnumWindows below.
+        let list = unsafe { &mut *(list.0 as *mut Vec<String>) };
+        // SAFETY: plain calls, they fail for a window that is gone.
+        let caption = unsafe {
+            IsWindowVisible(h).as_bool()
+                && WINDOW_STYLE(GetWindowLongW(h, GWL_STYLE) as u32).contains(WS_CAPTION)
+        };
+        if caption && let Some(why) = left_out_why(h) {
+            let program = programs::program(process_of(h)).unwrap_or_default();
+            let file = program.rsplit('\\').next().unwrap_or_default();
+            list.push(format!("{:X} {} {file}: {why}", h.0 as usize, class(h)));
+        }
+        true.into()
+    }
+    let mut all: Vec<String> = vec![];
+    // SAFETY: the function gets the pointer to the list only during the call.
+    let _ = unsafe { EnumWindows(Some(each), LPARAM(&raw mut all as isize)) };
+    all
 }
 
 /// Apps set their progress and pictures again, for the taskbar that is first now.

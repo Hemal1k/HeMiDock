@@ -197,7 +197,8 @@ impl TrayIcon {
         HWND(self.window as *mut _)
     }
 
-    fn guid_text(&self) -> String {
+    /// The GUID of the icon as text (zeros when the app gave none).
+    pub fn guid_text(&self) -> String {
         format!("{:?}", self.guid).to_lowercase()
     }
 
@@ -247,7 +248,14 @@ impl TrayIcon {
         !self.hidden
             && !OWN.contains(&self.guid)
             && !(signs && updates.contains(&program.as_str()))
-            && !(security && program == "securityhealthsystray.exe")
+            && !(security && self.is_security())
+    }
+
+    /// The icon of Windows Security: by its program, or by its GUID when the program could not be read.
+    pub fn is_security(&self) -> bool {
+        const SECURITY: GUID = GUID::from_u128(0xba82e2dc_f405_47ad_b032_cf0faa0e3933);
+        let program = self.path.rsplit('\\').next().unwrap_or_default();
+        program.eq_ignore_ascii_case("securityhealthsystray.exe") || self.guid == SECURITY
     }
 
     /// Tells the app about the mouse, as Explorer does. `at` = the place on the screen.
@@ -369,7 +377,15 @@ impl Icons {
         // SAFETY: a plain call, also for windows that are gone.
         self.all
             .retain(|i| unsafe { IsWindow(Some(i.window())) }.as_bool());
-        self.all.len() != before
+        // the program of an icon whose process could not be asked when it came: asked again (once a second)
+        let mut found = false;
+        for i in self.all.iter_mut().filter(|i| i.path.is_empty()) {
+            if let Some(path) = program_of(i.window()) {
+                i.path = path;
+                found = true;
+            }
+        }
+        self.all.len() != before || found
     }
 
     /// Where an icon is: `Shell_NotifyIconGetRect`. Part 1 asks for the place, 2 for the size.
@@ -426,7 +442,9 @@ impl TrayIcon {
             };
         }
         if m.window != 0 {
-            if self.window != m.window {
+            // read again while unknown: the process could not be asked when the icon came (the user's laptop showed
+            // Windows Security in the area instead of the shield)
+            if self.window != m.window || self.path.is_empty() {
                 self.path = program_of(HWND(m.window as *mut _)).unwrap_or_default();
             }
             (self.window, self.id) = (m.window, m.id);

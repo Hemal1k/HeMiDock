@@ -56,8 +56,16 @@ pub struct Items {
 }
 
 impl Items {
-    /// `old` = the icons drawn until now: their pictures are used again.
-    pub fn new(tray: &Tray, s: &Settings, pins: &[String], px: u32, old: &Items) -> Items {
+    /// `old` = the icons drawn until now: their pictures are used again; `security` = the shield of the dock shows
+    /// Windows Security now, its own icon is left out.
+    pub fn new(
+        tray: &Tray,
+        s: &Settings,
+        security: bool,
+        pins: &[String],
+        px: u32,
+        old: &Items,
+    ) -> Items {
         if !s.show_tray_area {
             return Items::default();
         }
@@ -66,7 +74,7 @@ impl Items {
         let mut hidden = vec![];
         for icon in tray.icons() {
             let path = icon.path.to_lowercase();
-            if !icon.shown(s.show_status_signs, s.show_security)
+            if !icon.shown(s.show_status_signs, security)
                 || (!path.is_empty() && never.contains(&path))
             {
                 continue;

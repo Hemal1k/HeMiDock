@@ -29,8 +29,8 @@ pub use thumbnail::Thumbnail;
 pub use tooltip::Tooltip;
 pub use window::{
     Button, Cursor, Event, Handler, Mods, Ui, Waker, Window, WindowKind, ask_window, close_window,
-    key_name, monitor_bounds, monitor_points, monitor_sizes, monitor_work_area, quit, quit_after,
-    run,
+    key_name, monitor_bounds, monitor_points, monitor_sizes, monitor_work_area, on_slow_message,
+    quit, quit_after, run,
 };
 
 /// A place or a size in points (1/96 inch).

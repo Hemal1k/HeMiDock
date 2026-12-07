@@ -217,6 +217,7 @@ fn start(o: Options) -> Result<ExitCode> {
     }
     logic::text::set_czech(czech(settings.language));
     diag::watch_panics();
+    ui::on_slow_message(diag::slow_message);
     diag::apply(settings.debug_mode, save.as_deref());
     // a profile with a Wi-Fi key left in %TEMP% by a crash
     std::thread::spawn(system::wifi::wipe_leftovers);

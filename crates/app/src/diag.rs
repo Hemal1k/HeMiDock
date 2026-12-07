@@ -5,16 +5,28 @@
 //! `Logs` folder); without one nothing is written.
 //!
 //! The diagnostic ZIP of the original (`Diag.Export`) is not called anywhere there, so it is not here either.
+//!
+//! More than the original (the user, 2026-12-07: to find problems, slowness, crashes and slow functions faster):
+//! every message that held the interface over `ui::SLOW_MS` ms (`[Slow]`), the interface not answering at all for a
+//! second or more (`[Freeze]`, measured from another thread), steps of the dock slower than expected (`timed`), a panic
+//! with its place also into `log-<day>.txt`, and in the heartbeat how many slow messages and freezes there were. No
+//! personal data: paths in the profile of the user are written as `%USERPROFILE%\…`, window titles never.
 
 use logic::date::Date;
 use std::collections::{HashMap, VecDeque};
 use std::io::Write as _;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static ON: AtomicBool = AtomicBool::new(false);
+/// Since the last heartbeat: slow messages, the longest of them in ms, freezes of the interface.
+static SLOW_COUNT: AtomicU64 = AtomicU64::new(0);
+static SLOW_MAX: AtomicU64 = AtomicU64::new(0);
+static FREEZES: AtomicU64 = AtomicU64::new(0);
+/// The dock window, asked by the watch of the interface whether it answers.
+static UI_WINDOW: AtomicIsize = AtomicIsize::new(0);
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
 const PART_SIZE: u64 = 1024 * 1024;
@@ -216,7 +228,10 @@ pub fn apply(on: bool, folder: Option<&std::path::Path>) {
                             return;
                         }
                     }
-                    write("Heartbeat", &resources());
+                    write(
+                        "Heartbeat",
+                        &format!("{}, {}", resources(), take_slowness()),
+                    );
                 }
             })
             .ok();
@@ -388,14 +403,25 @@ pub fn settings_changed(old: &config::Settings, new: &config::Settings) {
     }
 }
 
-/// A panic: it and the events before it into `Logs\crash-context.txt` (only in debug mode, like every log).
+/// A panic: it and the events before it into `Logs\crash-context.txt`, the panic with its place and thread also into
+/// `log-<day>.txt` (only in debug mode, like every log).
 pub fn watch_panics() {
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         if on()
-            && let Ok(s) = STATE.try_lock()
-            && let Some(s) = s.as_ref()
+            && let Ok(mut s) = STATE.try_lock()
+            && let Some(s) = s.as_mut()
         {
+            let line = format!(
+                "{} [PANIC] ({} {}, thread {}) {}\n",
+                stamp(),
+                logic::brand::NAME,
+                env!("CARGO_PKG_VERSION"),
+                thread(),
+                private(&info.to_string())
+            );
+            let logs = s.logs.clone();
+            s.errors.append(&logs, &line);
             let recent: Vec<&str> = s
                 .ring
                 .iter()
@@ -414,6 +440,178 @@ pub fn watch_panics() {
         }
         before(info);
     }));
+}
+
+/// `f` measured: in debug mode a line when it took `limit` ms or more (`what` in `place`), else only run.
+pub fn timed<T>(place: &str, what: &str, limit: u128, f: impl FnOnce() -> T) -> T {
+    if !on() {
+        return f();
+    }
+    let at = Instant::now();
+    let r = f();
+    let ms = at.elapsed().as_millis();
+    if ms >= limit {
+        write(place, &format!("{what} took {ms} ms"));
+    }
+    r
+}
+
+/// A message of a window that held the interface (`ui::on_slow_message`).
+pub fn slow_message(window: &str, message: u32, wp: usize, ms: u128) {
+    if !on() {
+        return;
+    }
+    SLOW_COUNT.fetch_add(1, Ordering::Relaxed);
+    SLOW_MAX.fetch_max(ms as u64, Ordering::Relaxed);
+    let what = message_name(message, wp);
+    let window = if window.is_empty() { "?" } else { window };
+    write("Slow", &format!("{window}: {what} took {ms} ms"));
+}
+
+/// A message by its name, for the log.
+fn message_name(m: u32, wp: usize) -> String {
+    let name = match m {
+        0x0001 => "create",
+        0x0002 => "destroy",
+        0x0005 => "size",
+        0x0006 => "activate",
+        0x000F => "paint",
+        0x0010 => "close",
+        0x001A => "setting change",
+        0x0046 | 0x0047 => "position change",
+        0x007E => "display change",
+        0x0100 | 0x0104 => "key down",
+        0x0101 | 0x0105 => "key up",
+        0x0113 => return format!("timer {wp}"),
+        0x0200 => "mouse move",
+        0x0201 => "left down",
+        0x0202 => "left up",
+        0x0203 => "double click",
+        0x0204 => "right down",
+        0x0205 => "right up",
+        0x020A => "wheel",
+        0x02A3 => "mouse leave",
+        0x02E0 => "DPI change",
+        0x031A => "theme change",
+        m if m >= 0xC000 => return format!("registered message 0x{m:04X}"),
+        m if m >= 0x0400 => return format!("own message 0x{m:04X}"),
+        m => return format!("message 0x{m:04X}"),
+    };
+    name.to_string()
+}
+
+/// "slow messages N (longest M ms), freezes F" since the last heartbeat, counted again from 0.
+fn take_slowness() -> String {
+    let n = SLOW_COUNT.swap(0, Ordering::Relaxed);
+    let max = SLOW_MAX.swap(0, Ordering::Relaxed);
+    let f = FREEZES.swap(0, Ordering::Relaxed);
+    format!("slow messages {n} (longest {max} ms), freezes {f}")
+}
+
+/// Watches whether the interface answers (from another thread, once a second while debug mode is on): when the dock
+/// window does not answer within a second, `[Freeze]` is written once it answers again, with how long it took, and
+/// as an error from 5 s on. The dock calls it once its window is there.
+pub fn watch_ui(window: isize) {
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{SMTO_NORMAL, SendMessageTimeoutW, WM_NULL};
+    if UI_WINDOW.swap(window, Ordering::Relaxed) != 0 {
+        return;
+    }
+    let ask = |timeout: u32| {
+        let h = HWND(UI_WINDOW.load(Ordering::Relaxed) as *mut _);
+        let mut result = 0usize;
+        // SAFETY: a message that does nothing; a window that is gone only fails.
+        let r = unsafe {
+            SendMessageTimeoutW(
+                h,
+                WM_NULL,
+                WPARAM(0),
+                LPARAM(0),
+                SMTO_NORMAL,
+                timeout,
+                Some(&mut result),
+            )
+        };
+        r.0 != 0
+    };
+    std::thread::Builder::new()
+        .name("Freeze watch".into())
+        .spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+                if !on() {
+                    continue;
+                }
+                let at = Instant::now();
+                if ask(1000) {
+                    continue;
+                }
+                // not answering: wait for it, and tell how long it was
+                while !ask(1000) {
+                    if at.elapsed() > Duration::from_secs(120) {
+                        error("Freeze", "the interface has not answered for 2 minutes");
+                        break;
+                    }
+                }
+                let ms = at.elapsed().as_millis();
+                FREEZES.fetch_add(1, Ordering::Relaxed);
+                let text = format!("the interface did not answer for {ms} ms");
+                if ms >= 5000 {
+                    error("Freeze", &text);
+                } else {
+                    write("Freeze", &text);
+                }
+            }
+        })
+        .ok();
+}
+
+/// A text for the log without the name of the user: the profile folder (`C:\Users\<name>`) becomes `%USERPROFILE%`.
+pub fn private(text: &str) -> String {
+    let Some(profile) = std::env::var_os("USERPROFILE") else {
+        return text.to_string();
+    };
+    let profile = profile.to_string_lossy().to_string();
+    if profile.len() < 4 {
+        return text.to_string();
+    }
+    let lower = text.to_lowercase();
+    let find = profile.to_lowercase();
+    // letters whose small form is longer would move the places: then only the exact spelling
+    if lower.len() != text.len() || find.len() != profile.len() {
+        return text.replace(&profile, "%USERPROFILE%");
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = 0;
+    while let Some(i) = lower[rest..].find(&find) {
+        out += &text[rest..rest + i];
+        out += "%USERPROFILE%";
+        rest += i + find.len();
+    }
+    out += &text[rest..];
+    out
+}
+
+/// `text` under `place` only when it differs from the last one written there (lists of windows and icons, read
+/// every second, changing seldom).
+pub fn changed(place: &str, text: &str) {
+    static LAST: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+    if !on() {
+        return;
+    }
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    let map = last.get_or_insert_default();
+    if map.get(place).is_some_and(|t| t == text) {
+        return;
+    }
+    map.insert(place.to_string(), text.to_string());
+    drop(last);
+    write(place, text);
+}
+
+/// The file name of a path only (`C:\…\steam.exe` → `steam.exe`), for lists in the log.
+pub fn file_name(path: &str) -> &str {
+    path.rsplit(['\\', '/']).next().unwrap_or(path)
 }
 
 /// A line into `log-<day>.txt` whatever the debug mode says (the rounds of `--cycle`).
@@ -497,7 +695,7 @@ fn windows_version() -> String {
 pub fn system_info() -> String {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let exe = std::env::current_exe()
-        .map(|e| e.display().to_string())
+        .map(|e| private(&e.display().to_string()))
         .unwrap_or_default();
     let mut s = format!(
         "{} {}\n  exe {exe}, args \"{}\"\n",
@@ -515,6 +713,18 @@ pub fn system_info() -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn no_user_names() {
+        let profile = std::env::var("USERPROFILE").unwrap();
+        let text = format!(r"{profile}\AppData\x.exe and {}", profile.to_uppercase());
+        assert_eq!(
+            super::private(&text),
+            r"%USERPROFILE%\AppData\x.exe and %USERPROFILE%"
+        );
+        assert_eq!(super::file_name(r"C:\A\steam.exe"), "steam.exe");
+        assert_eq!(super::message_name(0x0113, 9), "timer 9");
+    }
+
     #[test]
     fn days_and_parts() {
         assert_eq!(super::day_text(0), "1970-01-01");

@@ -869,6 +869,28 @@ fn cursor_id(cursor: Cursor) -> PCWSTR {
     }
 }
 
+/// Told about a message that held the thread of the interface too long: the title of the window, the message, its
+/// `wParam` (the number of a timer) and how many ms it took.
+pub type SlowHook = fn(&str, u32, usize, u128);
+
+static SLOW: OnceLock<SlowHook> = OnceLock::new();
+
+/// A message handled in more than this many ms counts as slow (the user would feel it: more than six frames).
+pub const SLOW_MS: u128 = 100;
+
+/// Where slow messages are told (the debug log of the program); set once.
+pub fn on_slow_message(hook: SlowHook) {
+    let _ = SLOW.set(hook);
+}
+
+/// Messages that wait for the user on purpose (moving or sizing a window, its system menu): never slow.
+fn waits_for_user(m: u32) -> bool {
+    matches!(
+        m,
+        WM_SYSCOMMAND | WM_NCLBUTTONDOWN | WM_ENTERSIZEMOVE | WM_EXITSIZEMOVE | WM_ENTERMENULOOP
+    )
+}
+
 extern "system" fn procedure(hwnd: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     // SAFETY: the stored pointer comes from an Rc that is alive (Drop clears it). Its count is raised, so the Window stays
     // while its message is handled even when the handler lets it go.
@@ -877,7 +899,22 @@ extern "system" fn procedure(hwnd: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRES
         if !p.is_null() {
             Rc::increment_strong_count(p);
             let window = Rc::from_raw(p);
-            if let Some(r) = window.message(m, wp, lp) {
+            let started = SLOW.get().map(|_| std::time::Instant::now());
+            let r = window.message(m, wp, lp);
+            if let (Some(hook), Some(at)) = (SLOW.get(), started) {
+                let ms = at.elapsed().as_millis();
+                if ms >= SLOW_MS && !waits_for_user(m) {
+                    let mut text = [0u16; 64];
+                    let n = GetWindowTextW(hwnd, &mut text);
+                    hook(
+                        &String::from_utf16_lossy(&text[..n.max(0) as usize]),
+                        m,
+                        wp.0,
+                        ms,
+                    );
+                }
+            }
+            if let Some(r) = r {
                 return r;
             }
         }
