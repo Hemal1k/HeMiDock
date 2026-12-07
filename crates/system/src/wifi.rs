@@ -216,61 +216,93 @@ pub fn known() -> Vec<String> {
         .collect()
 }
 
-/// Connects to the strongest network of this name; with the key when it is given.
-pub fn connect(ssid: &str, key: Option<&str>, automatic: bool) -> Outcome {
-    let Ok(adapter) = adapter() else {
-        return Outcome::NotAvailable;
-    };
-    let find = |adapter: &WiFiAdapter| {
-        report(adapter)
-            .into_iter()
-            .filter(|n| n.Ssid().is_ok_and(|s| s == ssid))
-            .max_by_key(|n| {
-                n.NetworkRssiInDecibelMilliwatts()
-                    .map(|r| (r * 10.0) as i32)
-                    .unwrap_or(i32::MIN)
-            })
-    };
-    let kind = if automatic {
-        WiFiReconnectionKind::Automatic
-    } else {
-        WiFiReconnectionKind::Manual
-    };
-    let key = key.filter(|k| !k.is_empty()).map(str::to_string);
-    let attempt = |network: WiFiAvailableNetwork, most: Duration| {
-        let (adapter, key) = (adapter.clone(), key.clone());
-        wait(
-            move || {
-                let asked = match &key {
-                    Some(key) => {
-                        let credential = PasswordCredential::new().ok()?;
-                        credential.SetPassword(&HSTRING::from(key.as_str())).ok()?;
-                        adapter.ConnectWithPasswordCredentialAsync(&network, kind, &credential)
-                    }
-                    None => adapter.ConnectAsync(&network, kind),
-                };
-                asked.ok()?.join().ok()?.ConnectionStatus().ok()
-            },
-            most,
-        )
-    };
-    let Some(network) = find(&adapter) else {
-        return Outcome::NotAvailable;
-    };
+/// A network to connect to, found on a thread; the connection begins on the thread of the windows (`begin`).
+pub struct Prepared {
+    adapter: WiFiAdapter,
+    network: WiFiAvailableNetwork,
+    auth: Option<NetworkAuthenticationType>,
+    ssid: String,
+    key: Option<String>,
+    kind: WiFiReconnectionKind,
+}
+
+/// The connection begun, waited for by `finish`: what is left is to wait for the answer of Windows.
+pub struct Begun(Box<dyn FnOnce() -> Option<WiFiConnectionStatus> + Send>);
+
+fn strongest(adapter: &WiFiAdapter, ssid: &str) -> Option<WiFiAvailableNetwork> {
+    report(adapter)
+        .into_iter()
+        .filter(|n| n.Ssid().is_ok_and(|s| s == ssid))
+        .max_by_key(|n| {
+            n.NetworkRssiInDecibelMilliwatts()
+                .map(|r| (r * 10.0) as i32)
+                .unwrap_or(i32::MIN)
+        })
+}
+
+/// Finds the strongest network of this name (waits for Windows: a thread); with the key when it is given.
+pub fn prepare(ssid: &str, key: Option<&str>, automatic: bool) -> Result<Prepared, Outcome> {
+    let adapter = adapter().map_err(|_| Outcome::NotAvailable)?;
+    let network = strongest(&adapter, ssid).ok_or(Outcome::NotAvailable)?;
     let auth = network
         .SecuritySettings()
         .and_then(|s| s.NetworkAuthenticationType())
         .ok();
-    let mut status = attempt(network, Duration::from_secs(25));
+    Ok(Prepared {
+        adapter,
+        network,
+        auth,
+        ssid: ssid.to_string(),
+        key: key.filter(|k| !k.is_empty()).map(str::to_string),
+        kind: if automatic {
+            WiFiReconnectionKind::Automatic
+        } else {
+            WiFiReconnectionKind::Manual
+        },
+    })
+}
+
+fn start(adapter: &WiFiAdapter, network: &WiFiAvailableNetwork, p: &Prepared) -> Option<Begun> {
+    let asked = match &p.key {
+        Some(key) => {
+            let credential = PasswordCredential::new().ok()?;
+            credential.SetPassword(&HSTRING::from(key.as_str())).ok()?;
+            adapter.ConnectWithPasswordCredentialAsync(network, p.kind, &credential)
+        }
+        None => adapter.ConnectAsync(network, p.kind),
+    }
+    .ok()?;
+    Some(Begun(Box::new(move || {
+        asked.join().ok()?.ConnectionStatus().ok()
+    })))
+}
+
+/// Begins the connection on the thread of the windows, as HeMiDock does: only then Windows asks for what it still
+/// needs (the sign-in of an enterprise network) in a window of its own; begun from a thread without windows it opened
+/// the Wi-Fi page of Settings instead. Returns at once.
+pub fn begin(p: &Prepared) -> Option<Begun> {
+    start(&p.adapter, &p.network, p)
+}
+
+fn result(begun: Begun, most: Duration) -> Option<WiFiConnectionStatus> {
+    wait(begun.0, most)
+}
+
+/// Waits for the end of the connection begun (a thread): one more try after a scan when the network was just gone,
+/// the tool of Windows when Windows refused without a clear reason.
+pub fn finish(p: Prepared, begun: Option<Begun>) -> Outcome {
+    let mut status = begun.and_then(|b| result(b, Duration::from_secs(25)));
     // just disconnected: the adapter has to see the network once more
     if status == Some(WiFiConnectionStatus::NetworkNotAvailable) {
-        let scanning = adapter.clone();
+        let scanning = p.adapter.clone();
         wait(
             move || scanning.ScanAsync().ok()?.join().ok(),
             Duration::from_secs(6),
         );
-        if let Some(network) = find(&adapter) {
-            status = attempt(network, Duration::from_secs(20)).or(status);
+        if let Some(network) = strongest(&p.adapter, &p.ssid)
+            && let Some(again) = start(&p.adapter, &network, &p)
+        {
+            status = result(again, Duration::from_secs(20)).or(status);
         }
     }
     // refused without a clear reason (some versions of Windows do so for apps): the same through the tool of Windows
@@ -278,8 +310,9 @@ pub fn connect(ssid: &str, key: Option<&str>, automatic: bool) -> Outcome {
         WiFiConnectionStatus::AccessRevoked,
         WiFiConnectionStatus::UnspecifiedFailure,
     ];
+    let automatic = p.kind == WiFiReconnectionKind::Automatic;
     if status.is_some_and(|s| unclear.contains(&s))
-        && fallback(ssid, key.as_deref(), auth, automatic)
+        && fallback(&p.ssid, p.key.as_deref(), p.auth, automatic)
     {
         return Outcome::Connected;
     }

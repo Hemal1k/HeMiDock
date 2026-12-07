@@ -39,6 +39,8 @@ pub(super) enum Spot {
 enum Came {
     Networks(Result<Vec<Network>, Problem>, Option<String>, Vec<String>),
     ScanDone,
+    /// The network found: the connection begins on the thread of the windows.
+    Ready(String, system::wifi::Prepared),
     Done(String, Outcome),
 }
 
@@ -179,6 +181,7 @@ impl Page {
                         self.scan();
                     }
                 }
+                Came::Ready(ssid, prepared) => self.begin(ssid, prepared),
                 Came::Done(ssid, outcome) => self.connected_or_not(ssid, outcome),
             }
         }
@@ -606,8 +609,23 @@ impl Page {
         let key = self.key_shown.then(|| self.field.text().to_string());
         let automatic = self.automatic;
         let (into, waker) = (self.came.clone(), self.waker);
+        // found on a thread, begun here on the thread of the windows (`take`), waited for on a thread again
         std::thread::spawn(move || {
-            let outcome = system::wifi::connect(&ssid, key.as_deref(), automatic);
+            let came = match system::wifi::prepare(&ssid, key.as_deref(), automatic) {
+                Ok(prepared) => Came::Ready(ssid, prepared),
+                Err(outcome) => Came::Done(ssid, outcome),
+            };
+            push(&into, waker, came);
+        });
+    }
+
+    /// The network found: the connection begins here, on the thread of the windows (Windows shows its own sign-in of
+    /// an enterprise network then, not Settings).
+    fn begin(&self, ssid: String, prepared: system::wifi::Prepared) {
+        let begun = system::wifi::begin(&prepared);
+        let (into, waker) = (self.came.clone(), self.waker);
+        std::thread::spawn(move || {
+            let outcome = system::wifi::finish(prepared, begun);
             push(&into, waker, Came::Done(ssid, outcome));
         });
     }

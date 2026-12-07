@@ -3,6 +3,7 @@
 mod acrylic;
 pub mod anchor;
 mod drop;
+pub mod fade;
 mod gfx;
 mod icons;
 mod info;
@@ -16,6 +17,7 @@ mod tooltip;
 mod window;
 
 pub use drop::{DropEffect, DropHandler, Dropped, web_address};
+pub use fade::{Fade, Hover};
 pub use gfx::{Align, Font, Gfx, Painter, Pixels, Style};
 pub use icons::{icon_pixels, own_icon, shell_icon, shell_photo};
 pub use info::Info;
