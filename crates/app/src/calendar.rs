@@ -27,6 +27,8 @@ type SettingsChange = Box<dyn Fn(&dyn Fn(&mut Settings))>;
 const PAD: f32 = 12.0;
 /// Draws again while the highlight under the mouse changes.
 const FADE_TIMER: usize = 77;
+/// A frame of the window growing or shrinking to its new height (as the control center).
+const GROW_TIMER: usize = 78;
 const STRIP: f32 = 36.0;
 const NAV: f32 = 34.0;
 const NAMES: f32 = 22.0;
@@ -658,6 +660,9 @@ pub struct Calendar {
     placed: Cell<f32>,
     /// The size of the surface drawn on (width, height, scale): taller than the window, kept while it is enough.
     surface: Cell<(f32, f32, f32)>,
+    /// Where the window is now (also while it grows) and its growing to another height.
+    shown: Cell<Option<windows::Win32::Foundation::RECT>>,
+    growing: Cell<Option<crate::control::Grow>>,
 }
 
 impl Calendar {
@@ -706,6 +711,8 @@ impl Calendar {
             on_change: RefCell::default(),
             placed: Cell::default(),
             surface: Cell::default(),
+            shown: Cell::default(),
+            growing: Cell::default(),
         });
         *calendar.me.borrow_mut() = Rc::downgrade(&calendar);
         let weak: Weak<Calendar> = Rc::downgrade(&calendar);
@@ -1260,12 +1267,50 @@ impl Calendar {
                 self.window.add(&back.visual()?)?;
             }
             self.surface.set((f.width, tall, scale));
-            self.window.place(rect);
-            return Ok(());
+        } else {
+            self.redraw()?;
         }
-        self.redraw()?;
-        self.window.place(rect);
+        // another height (a month of six weeks, notifications came or went, a day with events): it grows or shrinks
+        // smoothly from the edge it stands on, as the control center (the user, 2026-12-07)
+        let shown = self.shown.get().filter(|_| self.window.visible());
+        let grows = shown.and_then(|now| {
+            let same_edge = now.bottom == rect.bottom || now.top == rect.top;
+            let only_height = now.left == rect.left && now.right == rect.right && same_edge;
+            (only_height && self.window.ui().speed() > 0.0 && now != rect).then_some(now)
+        });
+        match grows {
+            Some(now) => {
+                if self.growing.get().is_none_or(|g| g.to != rect) {
+                    self.growing.set(Some(crate::control::Grow::new(now, rect)));
+                    self.window.timer(GROW_TIMER, ui::fade::FRAME_MS);
+                }
+            }
+            None if shown == Some(rect) && self.growing.get().is_none() => {}
+            None => {
+                self.growing.set(None);
+                self.window.stop_timer(GROW_TIMER);
+                self.shown.set(Some(rect));
+                self.window.place(rect);
+            }
+        }
         Ok(())
+    }
+
+    /// A frame of the window growing or shrinking.
+    fn grow_step(&self) {
+        let Some(g) = self.growing.get() else {
+            self.window.stop_timer(GROW_TIMER);
+            return;
+        };
+        let (r, done) = g.at(self.window.ui().speed());
+        if self.shown.get() != Some(r) {
+            self.shown.set(Some(r));
+            self.window.place(r);
+        }
+        if done {
+            self.growing.set(None);
+            self.window.stop_timer(GROW_TIMER);
+        }
     }
 
     fn redraw(&self) -> Result<()> {
@@ -1653,6 +1698,10 @@ impl Handler for Calendar {
                 Ok(())
             }
             Event::Timer(FADE_TIMER) => self.redraw(),
+            Event::Timer(GROW_TIMER) => {
+                self.grow_step();
+                Ok(())
+            }
             Event::Wake => {
                 let notes = self.take_notes();
                 let events = self.take_events();

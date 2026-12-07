@@ -626,12 +626,41 @@ thread_local! {
     static FLOOR: Cell<f32> = const { Cell::new(0.0) };
 }
 
-/// The window growing or shrinking to a new height: from where, to where, since when.
+/// The window growing or shrinking to a new height: from where, to where, since when (the control center and the
+/// calendar).
 #[derive(Clone, Copy)]
-struct Grow {
+pub(crate) struct Grow {
     from: windows::Win32::Foundation::RECT,
-    to: windows::Win32::Foundation::RECT,
+    pub(crate) to: windows::Win32::Foundation::RECT,
     since: std::time::Instant,
+}
+
+impl Grow {
+    pub(crate) fn new(
+        from: windows::Win32::Foundation::RECT,
+        to: windows::Win32::Foundation::RECT,
+    ) -> Grow {
+        Grow {
+            from,
+            to,
+            since: std::time::Instant::now(),
+        }
+    }
+
+    /// Where the window is now (`GROW_MS` × `speed` with a soft stop), and whether it is there.
+    pub(crate) fn at(&self, speed: f32) -> (windows::Win32::Foundation::RECT, bool) {
+        let length = GROW_MS * speed;
+        let t = (self.since.elapsed().as_secs_f32() * 1000.0 / length.max(1.0)).min(1.0);
+        let k = 1.0 - (1.0 - t).powi(3);
+        let lerp = |a: i32, b: i32| a + ((b - a) as f32 * k).round() as i32;
+        let r = windows::Win32::Foundation::RECT {
+            left: lerp(self.from.left, self.to.left),
+            top: lerp(self.from.top, self.to.top),
+            right: lerp(self.from.right, self.to.right),
+            bottom: lerp(self.from.bottom, self.to.bottom),
+        };
+        (r, t >= 1.0)
+    }
 }
 
 /// The height a page keeps at least: that of the main view it replaced, so the window does not jump as if another one
@@ -1521,11 +1550,7 @@ impl Control {
                 if self.growing.get().is_some_and(|g| g.to == rect) {
                     return Ok(());
                 }
-                self.growing.set(Some(Grow {
-                    from: now,
-                    to: rect,
-                    since: std::time::Instant::now(),
-                }));
+                self.growing.set(Some(Grow::new(now, rect)));
                 self.window.timer(GROW_TIMER, ui::fade::FRAME_MS);
                 Ok(())
             }
@@ -1545,21 +1570,12 @@ impl Control {
             self.window.stop_timer(GROW_TIMER);
             return Ok(());
         };
-        let length = GROW_MS * self.window.ui().speed();
-        let t = (g.since.elapsed().as_secs_f32() * 1000.0 / length.max(1.0)).min(1.0);
-        let k = 1.0 - (1.0 - t).powi(3);
-        let lerp = |a: i32, b: i32| a + ((b - a) as f32 * k).round() as i32;
-        let r = windows::Win32::Foundation::RECT {
-            left: lerp(g.from.left, g.to.left),
-            top: lerp(g.from.top, g.to.top),
-            right: lerp(g.from.right, g.to.right),
-            bottom: lerp(g.from.bottom, g.to.bottom),
-        };
+        let (r, done) = g.at(self.window.ui().speed());
         if self.shown.get() != Some(r) {
             self.shown.set(Some(r));
             self.window.place(r);
         }
-        if t >= 1.0 {
+        if done {
             self.growing.set(None);
             self.window.stop_timer(GROW_TIMER);
         }

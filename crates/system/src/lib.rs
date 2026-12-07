@@ -197,6 +197,24 @@ impl Watch {
         let (again, asked) = channel();
         let (store, wake) = (last.clone(), again.clone());
         std::thread::spawn(move || read_again(&store, &asked, &wake, changed));
+        // a new notification: the state is read at once, not with the next round of 5 s (the badge at the clock came
+        // late; an app without a package gets no event of Windows for it, so only the list is asked, once a second)
+        let notes = again.clone();
+        std::thread::spawn(move || {
+            // SAFETY: the apartment of this thread; it ends with the program.
+            let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            let mut known = notifications::list_if_allowed();
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+                let now = notifications::list_if_allowed();
+                if now != known {
+                    known = now;
+                    if notes.send(Ask::Read).is_err() {
+                        return;
+                    }
+                }
+            }
+        });
         Watch { last, again }
     }
 

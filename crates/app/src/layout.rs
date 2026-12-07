@@ -440,9 +440,16 @@ fn lay(
     let line2 = s.dock_full == 0
         && !bar_right
         && (tray > 0 || arrow || status > 0.0 || lang > 0.0 || usb > 0.0 || s.show_clock);
+    // the strip of Show desktop right after the clock: the two closer to each other and to the end of the dock (the
+    // user, 2026-12-07: less room between the clock and the end)
+    let desktop_shown = s.show_desktop_button && !(s.top_bar && s.dock_position != 3);
+    let desktop_after_clock = desktop_shown && ids.windows(2).any(|w| w == ["clock", "desktop"]);
     // the first part has no gap before it
     let mut gap = 0.0;
     for &id in ids {
+        if id == "desktop" && desktop_after_clock && p.clock.is_some() {
+            gap = 0.0;
+        }
         let from = x + gap;
         let width = match id {
             // the top bar has the right side of the dock
@@ -524,13 +531,19 @@ fn lay(
                 lang
             }
             "clock" if s.show_clock => {
+                let clock = if desktop_after_clock {
+                    clock - 6.0
+                } else {
+                    clock
+                };
                 p.clock = Some(Rect::new(from, 3.0, clock, sizes.slot));
                 clock
             }
             // with the status icons of the dock, not with the top bar
-            "desktop" if s.show_desktop_button && !(s.top_bar && s.dock_position != 3) => {
-                p.desktop = Some(Rect::new(from, 3.0, 8.0, sizes.slot));
-                8.0
+            "desktop" if desktop_shown => {
+                let w = if desktop_after_clock { 6.0 } else { 8.0 };
+                p.desktop = Some(Rect::new(from, 3.0, w, sizes.slot));
+                w
             }
             _ => continue,
         };
