@@ -259,13 +259,13 @@ pub fn run_power(id: &str) {
     match id {
         UPDATE_SHUT_DOWN => system::updates::shut_down(false, true),
         UPDATE_RESTART => system::updates::shut_down(true, true),
-        "Lock" => programs::open("rundll32.exe", "user32.dll,LockWorkStation", false),
-        "Sign out" => programs::open("shutdown.exe", "/l", false),
+        "Lock" => programs::run_hidden("rundll32.exe", "user32.dll,LockWorkStation"),
+        "Sign out" => programs::run_hidden("shutdown.exe", "/l"),
         // straight to sleep, never to hibernation (the user, 2026-12-04)
         "Sleep" => system::power::sleep(),
-        "Hibernate" => programs::open("shutdown.exe", "/h", false),
-        "Shut down" => programs::open("shutdown.exe", "/s /t 0", false),
-        "Restart" => programs::open("shutdown.exe", "/r /t 0", false),
+        "Hibernate" => programs::run_hidden("shutdown.exe", "/h"),
+        "Shut down" => programs::run_hidden("shutdown.exe", "/s /t 0"),
+        "Restart" => programs::run_hidden("shutdown.exe", "/r /t 0"),
         _ => {}
     }
 }
@@ -275,6 +275,7 @@ pub fn power_glyph(id: &str) -> char {
         "Restart" | UPDATE_RESTART => '\u{E777}',
         "Sleep" => '\u{E708}',
         "Sign out" => '\u{F3B1}',
+        "Lock" => '\u{E72E}',
         "Hibernate" => '\u{E823}',
         _ => '\u{E7E8}',
     }

@@ -40,7 +40,14 @@ pub fn active(profiles: &[String]) -> Option<String> {
 }
 
 fn run(program: &str, args: &[&str]) {
-    if let Err(err) = std::process::Command::new(program).args(args).spawn() {
+    use std::os::windows::process::CommandExt;
+    // without a console window, as `Fg.Run` of the original
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let run = std::process::Command::new(program)
+        .args(args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+    if let Err(err) = run {
         eprintln!("{program}: {err}");
     }
 }

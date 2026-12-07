@@ -562,6 +562,9 @@ impl TopBar {
         let items = match hit {
             Some(Hit::System) => d.power_menu(),
             Some(Hit::Status) => return d.control.toggle(at, &s),
+            // the language: the same menu as the left button; the clock: the menu of the clock of Windows
+            Some(Hit::Lang) => d.language_menu(),
+            Some(Hit::Clock) => crate::dock::clock_menu(),
             Some(Hit::Media) => {
                 use system::media::Command;
                 let me = self.me.borrow().clone();

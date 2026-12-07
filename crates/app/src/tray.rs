@@ -32,6 +32,21 @@ impl Item {
     }
 }
 
+/// The arrow to the hidden icons on the dock: a chevron drawn with a line of 1.7 points, thicker than the glyph of the
+/// font (`OverflowGlyph` of the original), pointing where they open: `edge` is the side of the dock (0 bottom, 1 left,
+/// 2 right, 3 top).
+pub fn paint_arrow(p: &Painter, r: Rect, edge: i32, c: Color) {
+    let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+    let (a, b) = (4.5, 2.25);
+    let points = match edge {
+        1 => [(cx - b, cy - a), (cx + b, cy), (cx - b, cy + a)],
+        2 => [(cx + b, cy - a), (cx - b, cy), (cx + b, cy + a)],
+        3 => [(cx - a, cy - b), (cx, cy + b), (cx + a, cy - b)],
+        _ => [(cx - a, cy + b), (cx, cy - b), (cx + a, cy + b)],
+    };
+    p.polyline(&points, 1.7, c);
+}
+
 #[derive(Clone, Default)]
 pub struct Items {
     /// In the dock, in the order of the user.

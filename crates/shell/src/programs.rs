@@ -229,6 +229,20 @@ fn squirrel(target: &str, arguments: &str) -> Option<String> {
         .map(|(_, f)| f.to_string_lossy().into_owned())
 }
 
+/// Runs a program of Windows without a window (`Fg.Run` of the original: `CreateNoWindow`): `shutdown.exe`,
+/// `rundll32.exe`, `MpCmdRun.exe` … Through the shell their console flashed up, also before the PC shut down.
+pub fn run_hidden(program: &str, arguments: &str) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let run = std::process::Command::new(program)
+        .raw_arg(arguments)
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+    if let Err(err) = run {
+        eprintln!("{program}: {err}");
+    }
+}
+
 /// Opens anything through the shell, on another thread: a question of Windows would hold the dock.
 pub fn open(what: &str, arguments: &str, admin: bool) {
     let (what, arguments) = (HSTRING::from(what), HSTRING::from(arguments));

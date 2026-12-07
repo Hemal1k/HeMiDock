@@ -460,13 +460,7 @@ impl SecondDock {
                 }
             }
             if let Some(r) = places.arrow {
-                let arrow = match look.settings.dock_position {
-                    1 => '\u{E76C}',
-                    2 => '\u{E76B}',
-                    3 => '\u{E70D}',
-                    _ => '\u{E70E}',
-                };
-                p.glyph(arrow, r, 10.0, c.text);
+                crate::tray::paint_arrow(p, r, look.settings.dock_position, c.text);
             }
         }
         if let Some(r) = places.status {
@@ -624,6 +618,11 @@ impl SecondDock {
         match (button, part) {
             (Button::Middle, Part::App(i)) => d.start_app(i, true),
             (Button::Right, Part::App(i)) => d.menu.open(d.app_menu(i), at),
+            // as on the main dock: the status icons open the control center, the language its menu, the clock the
+            // menu of the clock of Windows
+            (Button::Right, Part::Status) => d.control.toggle(at, &look.settings),
+            (Button::Right, Part::Lang) => d.menu.open(d.language_menu(), at),
+            (Button::Right, Part::Clock) => d.menu.open(crate::dock::clock_menu(), at),
             (Button::Right, _) => d.menu.open(d.edit_items(), at),
             (Button::Left, Part::Start) => d.start.toggle(at, &look.settings),
             (Button::Left, Part::Extra(Extra::Search)) => d.start.toggle(at, &look.settings),

@@ -41,6 +41,17 @@ enum Tone {
     Caution,
 }
 
+/// A status sign with a menu of its own on the right button (the rest of the status opens the control center).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Special {
+    /// New versions of HeMi apps (and of the dock itself).
+    AppUpdate,
+    /// Updates of Windows wait for a restart.
+    Update,
+    /// The shield of Windows Security.
+    Shield,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Signs {
     all: Vec<Sign>,
@@ -174,6 +185,32 @@ impl Signs {
     pub fn width(&self, gfx: &Gfx) -> f32 {
         let end = self.places(gfx).last().map(|(x, w)| x + w);
         end.map_or(0.0, |end| end + PAD)
+    }
+
+    /// The sign with a menu of its own at the point (`x`, `y`) of the rect `r` the signs are drawn in.
+    pub fn special_at(&self, gfx: &Gfx, r: Rect, x: f32, y: f32) -> Option<Special> {
+        let standing = r.h > r.w;
+        let spans: Vec<(f32, f32)> = if standing {
+            self.column(gfx)
+                .into_iter()
+                .map(|(y, h, _)| (r.y + y, h))
+                .collect()
+        } else {
+            self.places(gfx)
+                .into_iter()
+                .map(|(x, w)| (r.x + x, w))
+                .collect()
+        };
+        let at = if standing { y } else { x };
+        let i = spans
+            .iter()
+            .position(|&(from, length)| at >= from - GAP / 2.0 && at < from + length + GAP / 2.0)?;
+        match self.all.get(i)? {
+            Sign::AppUpdate => Some(Special::AppUpdate),
+            Sign::Update => Some(Special::Update),
+            Sign::Shield(_) => Some(Special::Shield),
+            _ => None,
+        }
     }
 
     /// Where each one begins, and its width.

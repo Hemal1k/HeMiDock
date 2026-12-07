@@ -1536,12 +1536,21 @@ impl Dock {
     }
 
     /// The menus of the signs among the status icons: the waiting updates and Windows Security, as by their icons.
-    fn status_menu(&self) -> Vec<MenuItem> {
+    /// The menu of a status sign with one of its own (`StatusParts` of the original: the shield, the updates of
+    /// Windows, the new versions of the apps).
+    fn status_menu(&self, only: status::Special) -> Vec<MenuItem> {
+        use status::Special;
         let now = self.watch.last();
         let s = &self.look().settings;
         let mut items = vec![];
         // a new version of the dock itself (the production build without HeMi Launcher)
-        if let Some(r) = self.own_update.found.borrow().clone() {
+        let own = self
+            .own_update
+            .found
+            .borrow()
+            .clone()
+            .filter(|_| only == Special::AppUpdate);
+        if let Some(r) = own {
             let busy = self
                 .own_update
                 .busy
@@ -1581,7 +1590,7 @@ impl Dock {
             items.push(MenuItem::line());
         }
         let apps = self.app_updates.borrow().1.clone();
-        if !apps.is_empty() {
+        if !apps.is_empty() && only == Special::AppUpdate {
             items.push(MenuItem::new(
                 '\u{E896}',
                 t("Open HeMi Launcher"),
@@ -1591,7 +1600,7 @@ impl Dock {
                 items.push(MenuItem::new('\u{E8FC}', app, shell::launcher::open));
             }
         }
-        if s.show_status_signs && now.update_restart {
+        if s.show_status_signs && now.update_restart && only == Special::Update {
             if !items.is_empty() {
                 items.push(MenuItem::line());
             }
@@ -1605,7 +1614,7 @@ impl Dock {
                 programs::open("ms-settings:windowsupdate", "", false);
             }));
         }
-        if s.show_security && self.shield(&now).is_some() {
+        if s.show_security && self.shield(&now).is_some() && only == Special::Shield {
             if !items.is_empty() {
                 items.push(MenuItem::line());
             }
@@ -1622,14 +1631,14 @@ impl Dock {
             if let Some(mp) = mp {
                 let scan = mp.clone();
                 items.push(MenuItem::new('\u{E721}', t("Run quick scan"), move || {
-                    programs::open(&scan, "-Scan -ScanType 1", false);
+                    programs::run_hidden(&scan, "-Scan -ScanType 1");
                     programs::open("windowsdefender://threat", "", false);
                 }));
                 items.push(MenuItem::new(
                     '\u{E895}',
                     t("Update protection definitions"),
                     move || {
-                        programs::open(&mp, "-SignatureUpdate", false);
+                        programs::run_hidden(&mp, "-SignatureUpdate");
                         programs::open("windowsdefender://threat", "", false);
                     },
                 ));
@@ -1806,19 +1815,14 @@ impl Dock {
         let (ui, items, hot) = (self.window.ui(), self.items(), self.fade.hover());
         let (colors, size) = (ui.palette(), self.look().sizes.tray_icon);
         // the arrow points to where the hidden icons open: down from a dock at the top
-        let arrow = match self.look().settings.dock_position {
-            1 => '\u{E76C}',
-            2 => '\u{E76B}',
-            3 => '\u{E70D}',
-            _ => '\u{E70E}',
-        };
+        let edge = self.look().settings.dock_position;
         l.tray.draw(ui, |p| {
             for (i, (r, item)) in l.places.tray.iter().zip(&items.pinned).enumerate() {
                 item.paint(p, *r, size, hot.level(Part::Tray(i)), &colors);
             }
             if let Some(r) = l.places.arrow {
                 hot.fill(p, Part::Arrow, r, 4.0, colors.hover);
-                p.glyph(arrow, r, 10.0, colors.text);
+                crate::tray::paint_arrow(p, r, edge, colors.text);
             }
         })
     }
@@ -2634,7 +2638,7 @@ impl Dock {
                 self.start_app(i, true)
             }
             (Button::Left, Some(p)) => self.click(p),
-            (Button::Right, _) => self.open_menu(part, self.along(x, y)),
+            (Button::Right, _) => self.open_menu(part, self.along(x, y), (x, y)),
             (Button::Middle, Some(Part::App(i))) => self.start_app(i, true),
             (Button::Middle, Some(Part::Desk(i))) => {
                 status::desk_click(&self.desks.borrow(), i, true);
@@ -3345,11 +3349,11 @@ impl Dock {
             *self.quick_armed.borrow_mut() = None;
         }
         match id {
-            "lock" => programs::open("rundll32.exe", "user32.dll,LockWorkStation", false),
+            "lock" => programs::run_hidden("rundll32.exe", "user32.dll,LockWorkStation"),
             "sleep" => system::power::sleep(),
-            "signout" => programs::open("shutdown.exe", "/l", false),
-            "restart" => programs::open("shutdown.exe", "/r /t 0", false),
-            "shutdown" => programs::open("shutdown.exe", "/s /t 0", false),
+            "signout" => programs::run_hidden("shutdown.exe", "/l"),
+            "restart" => programs::run_hidden("shutdown.exe", "/r /t 0"),
+            "shutdown" => programs::run_hidden("shutdown.exe", "/s /t 0"),
             "bin" => shell::recycle_bin::empty(HWND::default()),
             "screenshot" => programs::open("ms-screenclip:", "", false),
             "clipboard" => {
@@ -3721,17 +3725,21 @@ impl Dock {
                 items.push(MenuItem::new(glyph, t(id), run));
             }
         }
-        // the menu has no submenus: the power items come in a group of their own
-        let power = crate::start::shown_power(s).concat();
-        if !power.is_empty() && !items.is_empty() {
-            items.push(MenuItem::line());
-        }
-        for id in power {
-            items.push(MenuItem::new(
-                crate::start::power_glyph(id),
-                t(id),
-                move || crate::start::run_power(id),
-            ));
+        // as Windows and the original: the power items in one submenu "Shut down or sign out", then Desktop
+        let power: Vec<MenuItem> = crate::start::shown_power(s)
+            .concat()
+            .into_iter()
+            .map(|id| {
+                MenuItem::new(crate::start::power_glyph(id), t(id), move || {
+                    crate::start::run_power(id)
+                })
+            })
+            .collect();
+        if !power.is_empty() {
+            if !items.is_empty() {
+                items.push(MenuItem::line());
+            }
+            items.push(MenuItem::sub('\u{E7E8}', t("Shut down or sign out"), power));
         }
         // Desktop goes with the power items, as in Windows
         for (id, glyph, run) in desktop {
@@ -3740,7 +3748,9 @@ impl Dock {
         items
     }
 
-    fn open_menu(&self, part: Option<Part>, x: f32) -> Result<()> {
+    /// The right button on a part: `x` along the dock, `at` the point in the dock.
+    #[allow(clippy::too_many_lines)]
+    fn open_menu(&self, part: Option<Part>, x: f32, at: (f32, f32)) -> Result<()> {
         if part == Some(Part::Start) {
             return self.menu.open(self.power_menu(), self.start_point());
         }
@@ -3756,11 +3766,37 @@ impl Dock {
             ];
             return self.menu.open(items, self.above(x));
         }
-        if part == Some(Part::Status) {
-            let items = self.status_menu();
-            if !items.is_empty() {
-                return self.menu.open(items, self.above(x));
+        let r = part.and_then(|p| self.layers().and_then(|l| place_of(&l.places, p)));
+        match (part, r) {
+            // the right button on the status icons opens the control center too, as in the original
+            // (`StatusButton.RightTapped`); the shield and the update signs have menus of their own
+            (Some(Part::Status), Some(r)) => {
+                let (mx, my) = at;
+                let gfx = self.window.ui().gfx();
+                let local = Rect::new(0.0, 0.0, r.w, r.h);
+                let special = self
+                    .signs
+                    .borrow()
+                    .special_at(gfx, local, mx - r.x, my - r.y);
+                let items = special.map(|k| self.status_menu(k)).unwrap_or_default();
+                if items.is_empty() {
+                    return self
+                        .control
+                        .toggle(self.above(self.mid(r)), &self.look().settings);
+                }
+                return self.menu.open(items, self.above(self.mid(r)));
             }
+            // the language: the same menu as the left button
+            (Some(Part::Lang), Some(r)) => {
+                return self
+                    .menu
+                    .open(self.language_menu(), self.above(self.mid(r)));
+            }
+            // the clock: the menu of the clock of the taskbar of Windows (`Clock_RightTapped`)
+            (Some(Part::Clock), Some(r)) => {
+                return self.menu.open(clock_menu(), self.above(self.mid(r)));
+            }
+            _ => {}
         }
         let items = match part {
             Some(Part::App(i)) => self.app_menu(i),
@@ -4402,4 +4438,21 @@ fn status_monitor(s: &Settings) -> Option<POINT> {
     let p = *ui::monitor_points().get(i)?;
     let dock = dock_monitor(s)?;
     (monitor_bounds(Some(p)).0 != monitor_bounds(Some(dock)).0).then_some(p)
+}
+
+/// The menu of the clock on the right button, as the clock of the taskbar of Windows has it (`Clock_RightTapped`).
+pub(crate) fn clock_menu() -> Vec<MenuItem> {
+    let open = |what: &'static str| move || programs::open(what, "", false);
+    vec![
+        MenuItem::new(
+            '\u{E787}',
+            t("Date and time settings"),
+            open("ms-settings:dateandtime"),
+        ),
+        MenuItem::new(
+            '\u{EA8F}',
+            t("Notifications"),
+            open("ms-settings:notifications"),
+        ),
+    ]
 }
