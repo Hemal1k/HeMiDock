@@ -94,6 +94,7 @@ impl Layer {
                 M31: at.x as f32,
                 M32: at.y as f32,
             });
+            crate::fade::set_layer(self as *const Self as usize);
             draw(&Painter::new(ui.gfx(), &ctx, self.scale));
             interop.EndDraw()
         }

@@ -49,6 +49,8 @@ const MEDIA_SUB: Style = Style::new(Font::Text, 12.5, Align::Start);
 const LIGHT_TIMER: usize = 1;
 /// Every second while the window is shown: the time left to a planned shutdown.
 const SECOND_TIMER: usize = 3;
+/// Draws again while the highlight under the mouse changes.
+const FADE_TIMER: usize = 4;
 const FOOTER: f32 = 32.0;
 /// The head of a page: the arrow back and the title.
 const PAGE_HEAD: f32 = 36.0;
@@ -1115,6 +1117,8 @@ pub struct Control {
     /// The bottom middle of the window on the screen.
     at: Cell<POINT>,
     hot: Cell<Option<Spot>>,
+    /// The highlight under the mouse comes and goes gradually (WinUI: 83 ms).
+    fade: Fade<Spot>,
     editing: Cell<bool>,
     /// The quick button or part being dragged while editing.
     edit_drag: Cell<Option<&'static str>>,
@@ -1190,6 +1194,7 @@ impl Control {
             back: RefCell::default(),
             at: Cell::default(),
             hot: Cell::default(),
+            fade: Fade::default(),
             editing: Cell::default(),
             edit_drag: Cell::default(),
             on_change: RefCell::default(),
@@ -1390,6 +1395,8 @@ impl Control {
         *self.bluetooth.borrow_mut() = None;
         *self.list.borrow_mut() = None;
         FLOOR.set(0.0);
+        self.fade.set_speed(self.window.ui().speed());
+        self.fade.reset(None);
         self.window.timer(SECOND_TIMER, 1000);
         self.read();
         self.read_light();
@@ -1731,11 +1738,9 @@ impl Control {
 
     fn paint_page(&self, p: &Painter, page: &SoundPage, c: &Palette) {
         let f = page_frame(page);
-        let hot = self.hot.get();
+        let hot = self.fade.hover();
         let lit = |spot: Spot, r: Rect| {
-            if hot == Some(spot) {
-                p.fill(r, 4.0, c.hover);
-            }
+            hot.fill(p, spot, r, 4.0, c.hover);
         };
         let dragged = self.dragged.get();
         lit(Spot::Back, f.back);
@@ -1929,17 +1934,26 @@ impl Control {
         let ui = self.window.ui();
         let c = ui.palette();
         let scroll = self.scroll.get();
-        back.draw(ui, |p| p.at(0.0, -scroll, |p| self.paint_view(p, &c)))
+        self.fade.follow(self.hot.get());
+        back.draw(ui, |p| p.at(0.0, -scroll, |p| self.paint_view(p, &c)))?;
+        // the highlight still changing: drawn again in a moment
+        if self.fade.running() || ui::fade::knobs_running() {
+            self.window.timer(FADE_TIMER, ui::fade::FRAME_MS);
+        } else {
+            self.window.stop_timer(FADE_TIMER);
+        }
+        Ok(())
     }
 
     /// The page shown or the main view, from its top.
     fn paint_view(&self, p: &Painter, c: &Palette) {
         let c = *c;
+        let hover = self.fade.hover();
         if let Some(page) = &*self.list.borrow() {
-            let hot = match self.hot.get() {
-                Some(Spot::List(s)) => Some(s),
+            let hot = hover.map(|s| match s {
+                Spot::List(s) => Some(s),
                 _ => None,
-            };
+            });
             let dragged = match self.dragged.get() {
                 Some((Spot::List(_), v)) => Some(v),
                 _ => None,
@@ -1947,17 +1961,17 @@ impl Control {
             return page.paint(p, &c, hot, dragged);
         }
         if let Some(page) = &*self.bluetooth.borrow() {
-            let hot = match self.hot.get() {
-                Some(Spot::Bluetooth(s)) => Some(s),
+            let hot = hover.map(|s| match s {
+                Spot::Bluetooth(s) => Some(s),
                 _ => None,
-            };
+            });
             return page.paint(p, &c, hot);
         }
         if let Some(page) = &*self.wifi.borrow() {
-            let hot = match self.hot.get() {
-                Some(Spot::Wifi(s)) => Some(s),
+            let hot = hover.map(|s| match s {
+                Spot::Wifi(s) => Some(s),
                 _ => None,
-            };
+            });
             return page.paint(p, &c, hot);
         }
         if let Some(page) = self.page.borrow().clone() {
@@ -2033,7 +2047,7 @@ impl Control {
         page.type_key("heslo123");
         let gfx = self.window.ui().gfx();
         let h = page.height(gfx);
-        let hot = Some(wifi::Spot::Row(1));
+        let hot = Hover::at(Some(wifi::Spot::Row(1)));
         gfx.off_screen(WIDTH, h, 1.5, back, |p| page.paint(p, c, hot))
     }
 
@@ -2048,7 +2062,7 @@ impl Control {
         let page = list::Page::sample(kind, self.window.waker());
         let gfx = self.window.ui().gfx();
         let h = page.height(gfx);
-        let hot = Some(list::Spot::Row(2));
+        let hot = Hover::at(Some(list::Spot::Row(2)));
         gfx.off_screen(WIDTH, h, 1.5, back, |p| page.paint(p, c, hot, None))
     }
 
@@ -2058,7 +2072,7 @@ impl Control {
         let page = bluetooth::Page::sample(self.window.waker());
         let gfx = self.window.ui().gfx();
         let h = page.height(gfx);
-        let hot = Some(bluetooth::Spot::Device(1));
+        let hot = Hover::at(Some(bluetooth::Spot::Device(1)));
         gfx.off_screen(WIDTH, h, 1.5, back, |p| page.paint(p, c, hot))
     }
 
@@ -2068,7 +2082,7 @@ impl Control {
         let page = bluetooth::Page::sample_pairing(self.window.waker());
         let gfx = self.window.ui().gfx();
         let h = page.height(gfx);
-        gfx.off_screen(WIDTH, h, 1.5, back, |p| page.paint(p, c, None))
+        gfx.off_screen(WIDTH, h, 1.5, back, |p| page.paint(p, c, Hover::default()))
     }
 
     /// A picture of the page of the sound with sample devices.
@@ -2111,11 +2125,9 @@ impl Control {
     fn paint(&self, p: &Painter, f: &Frame, c: &Palette) {
         let st = self.state.borrow();
         let now = &st.status;
-        let hot = self.hot.get();
+        let hot = self.fade.hover();
         let lit = |spot: Spot, r: Rect| {
-            if hot == Some(spot) {
-                p.fill(r, 4.0, c.hover);
-            }
+            hot.fill(p, spot, r, 4.0, c.hover);
         };
         let card = |r: Rect| {
             p.fill(r, 8.0, card_fill(c));
@@ -2234,7 +2246,7 @@ impl Control {
                 let switch = auto_switch(r);
                 let name = Rect::new(switch.x - 160.0, switch.y - 4.0, 152.0, switch.h + 8.0);
                 p.text(t("Automatic"), name, LINK, c.text2);
-                wifi::paint_switch(p, switch, on, hot == Some(Spot::AutoLight), c);
+                wifi::paint_switch(p, switch, on, hot.is(Spot::AutoLight), c);
             }
         }
         if let (Some(r), Some(level)) = (f.light, self.state.borrow().light) {
@@ -2249,7 +2261,7 @@ impl Control {
                 let switch = auto_switch(r);
                 let name = Rect::new(switch.x - 160.0, switch.y - 4.0, 152.0, switch.h + 8.0);
                 p.text(t("Automatic"), name, LINK, c.text2);
-                wifi::paint_switch(p, switch, on, hot == Some(Spot::AutoLight), c);
+                wifi::paint_switch(p, switch, on, hot.is(Spot::AutoLight), c);
             }
             let (sun, slider, value) = light_parts(r);
             let level = match self.dragged.get() {
@@ -2367,7 +2379,7 @@ impl Control {
                 saver,
                 now.battery_saver,
                 false,
-                hot == Some(Spot::BatterySaver),
+                hot.is(Spot::BatterySaver),
                 c,
             );
             lit(Spot::BatterySettings, gear);
@@ -2448,7 +2460,7 @@ impl Control {
             p.glyph('\u{E9E9}', gear, 12.0, c.text);
             let row = r.y + 36.0;
             let state = battery_state(&b);
-            let hot_saver = hot == Some(Spot::BatterySaver);
+            let hot_saver = hot.is(Spot::BatterySaver);
             paint_saver(p, battery_saver(r), now.battery_saver, true, hot_saver, c);
             crate::status::paint_battery(p, b, r.x + 12.0, row + 18.0, 15.0, c);
             let text_x = r.x + 12.0 + 40.0;
@@ -2515,7 +2527,7 @@ impl Control {
 
     /// While editing: the hidden ones dimmed, a round − or + on each, the place a dragged one goes outlined.
     fn paint_edits(&self, p: &Painter, f: &Frame, c: &Palette) {
-        let hot = self.hot.get();
+        let hot = self.fade.hover();
         let dragged = self.edit_drag.get();
         for (id, r, shown) in &f.edits {
             if !shown {
@@ -2523,15 +2535,13 @@ impl Control {
             }
             let target =
                 dragged.is_some_and(|d| d != *id && TILES.contains(&d) == TILES.contains(id));
-            if target && hot == Some(Spot::EditItem(id)) {
+            if target && hot.is(Spot::EditItem(id)) {
                 p.outline(r.inset(-1.0), 8.0, c.accent);
             }
             let badge = edit_badge(*r);
             let fill = if *shown { Color(0xFFC4_2B1C) } else { c.accent };
             p.fill(badge, 11.0, fill);
-            if hot == Some(Spot::EditBadge(id)) {
-                p.fill(badge, 11.0, c.hover);
-            }
+            hot.fill(p, Spot::EditBadge(id), badge, 11.0, c.hover);
             let glyph = if *shown { '\u{E738}' } else { '\u{E710}' };
             p.glyph(glyph, badge, 10.0, Color(0xFFFF_FFFF));
         }
@@ -3235,6 +3245,12 @@ impl Handler for Control {
                 return;
             }
             Event::Timer(LIGHT_TIMER) => self.set_light(),
+            Event::Timer(FADE_TIMER) => {
+                if let Err(err) = self.redraw() {
+                    crate::diag::error("control center", &err.to_string());
+                }
+                return;
+            }
             Event::Timer(SECOND_TIMER) if self.timeline_runs() => {
                 let _ = self.redraw();
                 if self.shutdown_at.get().is_none() {

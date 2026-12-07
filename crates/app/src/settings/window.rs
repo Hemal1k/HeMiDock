@@ -8,8 +8,8 @@ use std::sync::PoisonError;
 use config::Settings;
 use logic::text::t;
 use ui::{
-    Align, Button, Color, Event, Font, Handler, Layer, Menu, MenuItem, Painter, Palette, Rect,
-    Style, TextField, Ui, Window, WindowKind,
+    Align, Button, Color, Event, Fade, Font, Handler, Layer, Menu, MenuItem, Painter, Palette,
+    Rect, Style, TextField, Ui, Window, WindowKind,
 };
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN};
@@ -158,6 +158,8 @@ pub struct SettingsWindow {
     more_open: Cell<bool>,
     scroll: Cell<f32>,
     hot: Cell<Option<Spot>>,
+    /// The highlight under the mouse comes and goes gradually (WinUI: 83 ms).
+    fade: Fade<Spot>,
     /// The slider dragged now: its row and value.
     dragged: Cell<Option<(usize, f64)>>,
     field: RefCell<TextField>,
@@ -194,6 +196,8 @@ pub struct SettingsWindow {
 
 /// The timer of the search for cities: a short pause in typing first.
 const CITY_TIMER: usize = 41;
+/// Draws again while a highlight or a switch moves.
+const FADE_TIMER: usize = 42;
 
 impl SettingsWindow {
     pub fn new(ui: &Rc<Ui>) -> Result<Rc<SettingsWindow>> {
@@ -212,6 +216,7 @@ impl SettingsWindow {
             more_open: Cell::default(),
             scroll: Cell::default(),
             hot: Cell::default(),
+            fade: Fade::default(),
             dragged: Cell::default(),
             field: RefCell::default(),
             focus: Cell::new(Focus::Nothing),
@@ -644,12 +649,21 @@ impl SettingsWindow {
         let ui = self.window.ui();
         let c = ui.palette();
         let (w, h) = self.window.client_size();
+        self.fade.set_speed(ui.speed());
+        self.fade.follow(self.hot.get());
         layer.draw(ui, |p| {
             if !self.window.mica() {
                 p.fill(Rect::new(0.0, 0.0, w, h), 0.0, back(&c));
             }
             self.paint(p, w, h, &c);
-        })
+        })?;
+        // a highlight or the knob of a switch still moving: drawn again in a moment
+        if self.fade.running() || ui::fade::knobs_running() {
+            self.window.timer(FADE_TIMER, ui::fade::FRAME_MS);
+        } else {
+            self.window.stop_timer(FADE_TIMER);
+        }
+        Ok(())
     }
 
     /// The text of the search, None while the field is used for a row.
@@ -765,7 +779,7 @@ impl SettingsWindow {
     }
 
     fn paint(&self, p: &Painter, w: f32, h: f32, c: &Palette) {
-        let hot = self.hot.get();
+        let hot = self.fade.hover();
         // the search
         let search = search_box();
         p.fill(search, 6.0, c.control);
@@ -800,8 +814,10 @@ impl SettingsWindow {
             }
             let r = nav_row(n);
             let chosen = n == main && !searching;
-            if chosen || hot == Some(Spot::Nav(n)) {
+            if chosen {
                 p.fill(r, 4.0, c.hover);
+            } else {
+                hot.fill(p, Spot::Nav(n), r, 4.0, c.hover);
             }
             if chosen {
                 let pill = Rect::new(r.x, r.y + (r.h - 16.0) / 2.0, 3.0, 16.0);
@@ -824,9 +840,7 @@ impl SettingsWindow {
         let file = file_button(h);
         p.fill(file, 6.0, c.control);
         p.outline(file, 6.0, c.control_stroke);
-        if hot == Some(Spot::File) {
-            p.fill(file, 6.0, c.hover);
-        }
+        hot.fill(p, Spot::File, file, 6.0, c.hover);
         p.glyph('\u{E8CB}', file, 15.0, c.text);
         // the page
         let pages = self.pages.borrow();
@@ -841,9 +855,7 @@ impl SettingsWindow {
         if !searching && page.is_some_and(|p| p.parent.is_some()) {
             // "Start menu › Items of the power button" with a button back
             let b = back_button();
-            if hot == Some(Spot::Back) {
-                p.fill(b, 6.0, c.hover);
-            }
+            hot.fill(p, Spot::Back, b, 6.0, c.hover);
             p.glyph('\u{E72B}', b, 14.0, c.text);
             at += 44.0;
             if let Some(parent) = pages.get(self.back.get()) {
@@ -870,7 +882,7 @@ impl SettingsWindow {
     }
 
     fn paint_page(&self, p: &Painter, view: &View, pages: &[Page], c: &Palette) {
-        let hot = self.hot.get();
+        let hot = self.fade.hover();
         let s = self.settings.borrow();
         let card = |r: Rect| {
             p.fill(r, 8.0, card_fill(c));
@@ -883,9 +895,7 @@ impl SettingsWindow {
             }
             for (n, (r, (page, item))) in view.found.iter().enumerate() {
                 card(*r);
-                if hot == Some(Spot::Found(n)) {
-                    p.fill(*r, 8.0, c.hover);
-                }
+                hot.fill(p, Spot::Found(n), *r, 8.0, c.hover);
                 let it = &pages[*page].items[*item];
                 let title = Rect::new(r.x + 18.0, r.y + 9.0, r.w - 36.0, 20.0);
                 p.text(t(it.title), title, BODY, c.text);
@@ -899,9 +909,7 @@ impl SettingsWindow {
         };
         if let Some(r) = view.more {
             card(r);
-            if hot == Some(Spot::More) {
-                p.fill(r, 8.0, c.hover);
-            }
+            hot.fill(p, Spot::More, r, 8.0, c.hover);
             p.text(
                 t("More options"),
                 Rect::new(r.x + 18.0, r.y, r.w - 60.0, r.h),
@@ -965,11 +973,11 @@ impl SettingsWindow {
                 }
                 _ => t(item.title),
             };
-            if matches!(item.row, Row::Nav(_)) && hot == Some(Spot::Row(placed.item)) {
-                p.fill(r, 8.0, c.hover);
+            if matches!(item.row, Row::Nav(_)) {
+                hot.fill(p, Spot::Row(placed.item), r, 8.0, c.hover);
             }
             p.text(name, title, BODY, c.text);
-            let lit = hot == Some(Spot::Row(placed.item));
+            let lit = hot.is(Spot::Row(placed.item));
             self.paint_control(p, item, placed, lit, &s, c);
         }
     }
@@ -985,13 +993,14 @@ impl SettingsWindow {
     ) {
         let r = placed.control;
         let i = placed.item;
-        let hot = self.hot.get();
+        let hot = self.fade.hover();
         let value = |key: &str| pages::value(s, key, self.windows_light.get());
-        let button = |r: Rect, lit: bool| {
+        // a button lit by the part of it under the mouse (fading in and out)
+        let button = |r: Rect, spot: Option<Spot>| {
             p.fill(r, 6.0, c.control);
             p.outline(r, 6.0, c.control_stroke);
-            if lit {
-                p.fill(r, 6.0, c.hover);
+            if let Some(spot) = spot {
+                hot.fill(p, spot, r, 6.0, c.hover);
             }
         };
         match &item.row {
@@ -1003,7 +1012,7 @@ impl SettingsWindow {
                 p.text(t(if on { "On" } else { "Off" }), text, BODY, c.text);
             }
             Row::Choice(key, options) => {
-                button(r, lit);
+                button(r, Some(Spot::Row(i)));
                 let chosen = value(key) as usize;
                 let text = options.get(chosen).map_or("", String::as_str);
                 p.text(
@@ -1049,7 +1058,7 @@ impl SettingsWindow {
                     if on {
                         p.fill(b, 6.0, c.accent);
                     } else {
-                        button(b, hot == Some(Spot::Side(i, n == 0)));
+                        button(b, Some(Spot::Side(i, n == 0)));
                     }
                     let ink = if on { on_accent(c) } else { c.text };
                     p.text(t(name), b, Style::new(Font::Text, 14.0, Align::Middle), ink);
@@ -1057,9 +1066,9 @@ impl SettingsWindow {
             }
             Row::Key(id) => {
                 let (clear, key) = key_parts(r);
-                button(clear, hot == Some(Spot::Clear(i)));
+                button(clear, Some(Spot::Clear(i)));
                 p.glyph('\u{E711}', clear, 10.0, c.text);
-                button(key, lit);
+                button(key, Some(Spot::Row(i)));
                 let combo = pages::shortcut(&s.hotkeys, id);
                 let middle = Style::new(Font::Text, 14.0, Align::Middle);
                 if self.recording.get() == Some(i) {
@@ -1091,7 +1100,7 @@ impl SettingsWindow {
                     p.picture(&picture, shown);
                 }
                 let choose = Rect::new(r.x + 38.0, r.y, r.w - 38.0, BOX);
-                button(choose, lit);
+                button(choose, Some(Spot::Row(i)));
                 p.text(
                     t("Choose…"),
                     choose,
@@ -1113,7 +1122,7 @@ impl SettingsWindow {
             Row::Links => {
                 for (k, (name, _)) in pages::LINKS.iter().enumerate() {
                     let b = link_place(r, k);
-                    button(b, hot == Some(Spot::Link(k)));
+                    button(b, Some(Spot::Link(k)));
                     p.text(
                         t(name),
                         b,
@@ -1131,12 +1140,12 @@ impl SettingsWindow {
                     if *hex == now {
                         p.outline(b.inset(1.0), 5.0, c.text);
                         p.glyph('\u{E73E}', b, 12.0, Color(0xFFFF_FFFF));
-                    } else if hot == Some(Spot::Swatch(i, k)) {
+                    } else if hot.is(Spot::Swatch(i, k)) {
                         p.outline(b, 6.0, c.text2);
                     }
                 }
                 let choose = parts[10];
-                button(choose, hot == Some(Spot::Swatch(i, 10)));
+                button(choose, Some(Spot::Swatch(i, 10)));
                 let own = Rect::new(choose.x + 10.0, choose.y + (BOX - 16.0) / 2.0, 16.0, 16.0);
                 p.fill(own, 4.0, hex_color(&now));
                 if !pages::ACCENTS.contains(&now.as_str()) {
@@ -1146,22 +1155,22 @@ impl SettingsWindow {
                 p.text(t("Choose…"), text, BODY, c.text);
             }
             Row::AddRule => {
-                button(r, lit);
+                button(r, Some(Spot::Row(i)));
                 let middle = Style::new(Font::Text, 14.0, Align::Middle);
                 p.text(t("Add…"), r, middle, c.text);
             }
             Row::Calendars => {
-                button(r, lit);
+                button(r, Some(Spot::Row(i)));
                 let middle = Style::new(Font::Text, 14.0, Align::Middle);
                 p.text(t("Choose…"), r, middle, c.text);
             }
             Row::NewSpace => {
-                button(r, lit);
+                button(r, Some(Spot::Row(i)));
                 let middle = Style::new(Font::Text, 14.0, Align::Middle);
                 p.text(t("Save"), r, middle, c.text);
             }
             Row::Guide | Row::Launcher => {
-                button(r, lit);
+                button(r, Some(Spot::Row(i)));
                 let middle = Style::new(Font::Text, 14.0, Align::Middle);
                 p.text(t("Open"), r, middle, c.text);
             }
@@ -1171,7 +1180,7 @@ impl SettingsWindow {
                 let w = check_button(p.gfx, label);
                 let b = Rect::new(r.x + r.w - w, r.y, w, BOX);
                 if !label.is_empty() {
-                    button(b, lit);
+                    button(b, Some(Spot::Row(i)));
                     p.text(t(label), b, middle, c.text);
                 }
                 let said = Rect::new(r.x, r.y, r.w - w - 12.0, BOX);
@@ -1188,19 +1197,19 @@ impl SettingsWindow {
                     .enumerate()
                 {
                     let off = item.row == Row::OwnZones && k > 0 && !own;
-                    button(b, !off && hot == Some(Spot::Button(i, k)));
+                    button(b, (!off).then_some(Spot::Button(i, k)));
                     p.text(t(name), b, middle, if off { c.text3 } else { c.text });
                 }
             }
             Row::Rule(n) => {
                 let (choice, remove) = rule_parts(p.gfx, r);
-                button(choice, lit);
+                button(choice, Some(Spot::Row(i)));
                 let text = rule_choice(s, self.facts.borrow().rules.get(*n));
                 let at = Rect::new(choice.x + 12.0, choice.y, choice.w - 44.0, BOX);
                 p.text(&text, at, BODY, c.text);
                 let arrow = Rect::new(choice.x + choice.w - 30.0, choice.y, 18.0, BOX);
                 p.glyph('\u{E70D}', arrow, 12.0, c.text2);
-                button(remove, hot == Some(Spot::Clear(i)));
+                button(remove, Some(Spot::Clear(i)));
                 let middle = Style::new(Font::Text, 14.0, Align::Middle);
                 p.text(t("Remove"), remove, middle, c.text);
             }
@@ -1232,7 +1241,7 @@ impl SettingsWindow {
                     if b.w == 0.0 {
                         continue;
                     }
-                    button(b, can && hot == Some(Spot::Arrow(i, upward)));
+                    button(b, can.then_some(Spot::Arrow(i, upward)));
                     let ink = if can { c.text } else { c.text2.with_alpha(90) };
                     p.glyph(glyph, b, 12.0, ink);
                 }
@@ -1247,7 +1256,7 @@ impl SettingsWindow {
                     (up, '\u{E70E}', *n > 0, true),
                     (down, '\u{E70D}', n + 1 < count, false),
                 ] {
-                    button(b, can && hot == Some(Spot::Arrow(i, upward)));
+                    button(b, can.then_some(Spot::Arrow(i, upward)));
                     let ink = if can { c.text } else { c.text2.with_alpha(90) };
                     p.glyph(glyph, b, 12.0, ink);
                 }
@@ -2194,6 +2203,7 @@ impl SettingsWindow {
                 self.typed_city();
                 self.redraw()?;
             }
+            Event::Timer(FADE_TIMER) => self.redraw()?,
             Event::Timer(CITY_TIMER) => {
                 self.window.stop_timer(CITY_TIMER);
                 self.find_cities();

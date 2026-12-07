@@ -13,6 +13,8 @@ use windows::Win32::Foundation::{POINT, RECT};
 use windows::core::Result;
 
 const W: f32 = 860.0;
+/// Draws again while the knob of a switch slides.
+const KNOB_TIMER: usize = 1;
 const H: f32 = 680.0;
 const EDGE: f32 = 28.0;
 const TOP: f32 = 72.0;
@@ -483,7 +485,14 @@ impl Guide {
                 );
             }
             self.paint(p, w, h, &c);
-        })
+        })?;
+        // the knob of a switch still sliding: drawn again in a moment
+        if ui::fade::knobs_running() {
+            self.window.timer(KNOB_TIMER, ui::fade::FRAME_MS);
+        } else {
+            self.window.stop_timer(KNOB_TIMER);
+        }
+        Ok(())
     }
 
     /// The pieces of the step, from the top of the content, `width` wide.
@@ -924,6 +933,7 @@ impl Guide {
         match e {
             Event::Size | Event::Scale => return self.resize(),
             Event::Theme => {}
+            Event::Timer(KNOB_TIMER) => {}
             Event::Close => {
                 self.finish();
                 return Ok(());

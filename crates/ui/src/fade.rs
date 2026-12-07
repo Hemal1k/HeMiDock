@@ -2,13 +2,107 @@
 //! 83 ms): the part the mouse left fades out while the one it came to fades in.
 
 use crate::{Color, Painter, Rect};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::time::Instant;
 
 /// The length of the change at the normal speed of the animations (WinUI: 83 ms).
 pub const LENGTH: f32 = 83.0;
 /// How often a window draws again while a highlight changes.
 pub const FRAME_MS: u32 = 15;
+
+/// The knob of a switch slides to its new side (WinUI `ToggleSwitch`: about 170 ms).
+pub const KNOB: f32 = 170.0;
+
+thread_local! {
+    /// The factor of the animation speed of the settings (0 = no animations), for what has no window at hand.
+    static SPEED: Cell<f32> = const { Cell::new(1.0) };
+    /// The switches drawn: where (rounded), their state and where their knob started to slide from.
+    static KNOBS: RefCell<Vec<Knob>> = const { RefCell::new(Vec::new()) };
+    /// The layer drawn now: switches of two windows at the same place are not one switch.
+    static LAYER: Cell<usize> = const { Cell::new(0) };
+}
+
+pub(crate) fn set_layer(layer: usize) {
+    LAYER.with(|l| l.set(layer));
+}
+
+pub(crate) fn set_speed(speed: f32) {
+    SPEED.with(|s| s.set(speed));
+}
+
+fn speed() -> f32 {
+    SPEED.with(Cell::get)
+}
+
+struct Knob {
+    at: (usize, i32, i32),
+    on: bool,
+    /// The place of the knob when it began to slide (0 = off, 1 = on).
+    from: f32,
+    since: Instant,
+}
+
+fn ease(t: f32) -> f32 {
+    1.0 - (1.0 - t).powi(3)
+}
+
+impl Knob {
+    fn place(&self) -> f32 {
+        let length = KNOB * speed();
+        let t = if length <= 0.0 {
+            1.0
+        } else {
+            (self.since.elapsed().as_secs_f32() * 1000.0 / length).clamp(0.0, 1.0)
+        };
+        let to = if self.on { 1.0 } else { 0.0 };
+        self.from + (to - self.from) * ease(t)
+    }
+}
+
+/// Where the knob of the switch drawn in `r` is: 0 = off, 1 = on; it slides when the state changed since the last
+/// frame. A switch is known by its place, so one that moved (scrolled) simply shows its state.
+pub fn knob(r: Rect, on: bool) -> f32 {
+    let at = (
+        LAYER.with(Cell::get),
+        r.x.round() as i32,
+        r.y.round() as i32,
+    );
+    KNOBS.with(|all| {
+        let mut all = all.borrow_mut();
+        match all.iter_mut().find(|k| k.at == at) {
+            Some(k) if k.on != on => {
+                k.from = k.place();
+                k.on = on;
+                k.since = Instant::now();
+                k.place()
+            }
+            Some(k) => k.place(),
+            None => {
+                // a long list (the settings) keeps only the switches of the last pages
+                if all.len() > 256 {
+                    all.remove(0);
+                }
+                all.push(Knob {
+                    at,
+                    on,
+                    from: if on { 1.0 } else { 0.0 },
+                    since: Instant::now() - std::time::Duration::from_secs(1),
+                });
+                if on { 1.0 } else { 0.0 }
+            }
+        }
+    })
+}
+
+/// A knob still slides: the window draws again after `FRAME_MS`.
+pub fn knobs_running() -> bool {
+    KNOBS.with(|all| {
+        all.borrow().iter().any(|k| {
+            let p = k.place();
+            p > 0.0 && p < 1.0
+        })
+    })
+}
 
 /// Kept by a window: which part is under the mouse, which one was before and since when.
 pub struct Fade<T> {
@@ -25,7 +119,7 @@ impl<T: Copy + PartialEq> Default for Fade<T> {
             now: Cell::new(None),
             before: Cell::new(None),
             since: Cell::new(Instant::now()),
-            length: Cell::new(LENGTH),
+            length: Cell::new(LENGTH * speed()),
         }
     }
 }

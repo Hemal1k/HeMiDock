@@ -332,12 +332,10 @@ impl Page {
         self.frame(gfx).height
     }
 
-    pub fn paint(&self, p: &Painter, c: &Palette, hot: Option<Spot>, dragged: Option<f32>) {
+    pub fn paint(&self, p: &Painter, c: &Palette, hot: Hover<Spot>, dragged: Option<f32>) {
         let f = self.frame(p.gfx);
         let lit = |spot: Spot, r: Rect| {
-            if hot == Some(spot) {
-                p.fill(r, 4.0, c.hover);
-            }
+            hot.fill(p, spot, r, 4.0, c.hover);
         };
         let back = Rect::new(PAD, PAD, 32.0, 32.0);
         lit(Spot::Back, back);

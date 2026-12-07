@@ -3,7 +3,7 @@
 //! sharing the width the name leaves (long names of devices end with "…"; the buttons with signs drop their names when
 //! those do not fit). An action has only its line under the name.
 
-use crate::control::{on_accent, paint_slider, slider_bar, wifi::paint_switch};
+use crate::control::{on_accent, paint_slider, slider_bar, wifi::paint_switch_at};
 use logic::text::t;
 use ui::*;
 
@@ -130,7 +130,7 @@ pub fn paint(p: &Painter, w: &Widget, area: Rect, c: &Palette) {
         }
         Widget::Toggle(on) => {
             let switch = Rect::new(area.x, area.y + (area.h - 20.0) / 2.0, SWITCH_W, 20.0);
-            paint_switch(p, switch, *on, false, c);
+            paint_switch_at(p, switch, if *on { 1.0 } else { 0.0 }, false, c);
             let text = Rect::new(switch.x + SWITCH_W + 10.0, area.y, STATE_W, area.h);
             p.text(t(if *on { "On" } else { "Off" }), text, STATE, c.text);
         }

@@ -119,6 +119,7 @@ impl Ui {
             self.lighter.replace(lighter),
             self.opacity.replace(opacity),
         );
+        crate::fade::set_speed(self.speed());
         if old == (glass, lighter, opacity) {
             return;
         }
@@ -144,6 +145,7 @@ impl Ui {
 
     pub fn set_speed(&self, speed: f32) {
         self.speed.set(speed);
+        crate::fade::set_speed(self.speed());
     }
     pub fn palette(&self) -> Palette {
         self.palette.get()

@@ -459,12 +459,10 @@ impl Page {
         self.frame(gfx).height
     }
 
-    pub fn paint(&self, p: &Painter, c: &Palette, hot: Option<Spot>) {
+    pub fn paint(&self, p: &Painter, c: &Palette, hot: Hover<Spot>) {
         let f = self.frame(p.gfx);
         let lit = |spot: Spot, r: Rect| {
-            if hot == Some(spot) {
-                p.fill(r, 4.0, c.hover);
-            }
+            hot.fill(p, spot, r, 4.0, c.hover);
         };
         let back = Rect::new(PAD, PAD, 32.0, 32.0);
         lit(Spot::Back, back);
@@ -475,7 +473,7 @@ impl Page {
             p,
             f.switch,
             self.radio == Some(true),
-            hot == Some(Spot::Switch),
+            hot.is(Spot::Switch),
             c,
         );
         if let (Some(r), Some(text)) = (f.note, self.note()) {
@@ -528,11 +526,9 @@ impl Page {
         p.glyph('\u{E9E9}', gear, 14.0, c.text2);
     }
 
-    fn paint_nearby(&self, p: &Painter, f: &Frame, c: &Palette, hot: Option<Spot>) {
+    fn paint_nearby(&self, p: &Painter, f: &Frame, c: &Palette, hot: Hover<Spot>) {
         let lit = |spot: Spot, r: Rect| {
-            if hot == Some(spot) {
-                p.fill(r, 4.0, c.hover);
-            }
+            hot.fill(p, spot, r, 4.0, c.hover);
         };
         let list = self.nearby.as_deref().unwrap_or_default();
         for (part, r) in &f.near {

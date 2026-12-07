@@ -376,12 +376,10 @@ impl Page {
         self.scroll != before
     }
 
-    pub fn paint(&self, p: &Painter, c: &Palette, hot: Option<Spot>) {
+    pub fn paint(&self, p: &Painter, c: &Palette, hot: Hover<Spot>) {
         let f = self.frame(p.gfx);
         let lit = |spot: Spot, r: Rect| {
-            if hot == Some(spot) {
-                p.fill(r, 4.0, c.hover);
-            }
+            hot.fill(p, spot, r, 4.0, c.hover);
         };
         let back = Rect::new(PAD, PAD, 32.0, 32.0);
         lit(Spot::Back, back);
@@ -394,10 +392,10 @@ impl Page {
             p,
             f.switch,
             self.radio == Some(true),
-            hot == Some(Spot::Switch),
+            hot.is(Spot::Switch),
             c,
         );
-        let ink = if self.problem == Some(Problem::NoAccess) && hot == Some(Spot::Status) {
+        let ink = if self.problem == Some(Problem::NoAccess) && hot.is(Spot::Status) {
             c.text
         } else {
             c.text2
@@ -415,7 +413,7 @@ impl Page {
         p.glyph('\u{E9E9}', gear, 14.0, c.text2);
     }
 
-    fn paint_lines(&self, p: &Painter, f: &Frame, c: &Palette, hot: Option<Spot>) {
+    fn paint_lines(&self, p: &Painter, f: &Frame, c: &Palette, hot: Hover<Spot>) {
         let up = |r: Rect| Rect::new(r.x, r.y - self.scroll, r.w, r.h);
         let connected = self.connected_now();
         for (line, r) in &f.lines {
@@ -428,9 +426,7 @@ impl Page {
                 Line::Network(n) => {
                     let network = &self.networks[n];
                     let on = connected == Some(network.ssid.as_str());
-                    if hot == Some(Spot::Row(n)) {
-                        p.fill(r, 4.0, c.hover);
-                    }
+                    hot.fill(p, Spot::Row(n), r, 4.0, c.hover);
                     let circle = Rect::new(r.x + 8.0, r.y + (r.h - 32.0) / 2.0, 32.0, 32.0);
                     let (fill, ink) = if on {
                         (c.accent, on_accent(c))
@@ -487,9 +483,7 @@ impl Page {
             } else {
                 p.outline(bx, 4.0, c.text2);
             }
-            if hot == Some(Spot::Automatic) {
-                p.fill(bx, 4.0, c.hover);
-            }
+            hot.fill(p, Spot::Automatic, bx, 4.0, c.hover);
             let text = Rect::new(r.x + 26.0, r.y, r.w - 26.0, r.h);
             p.text(t("Connect automatically"), text, NOTE, c.text);
         }
@@ -510,8 +504,10 @@ impl Page {
             if disconnect {
                 p.outline(r, 4.0, c.control_stroke);
             }
-            if hot == Some(spot) || self.busy {
+            if self.busy {
                 p.fill(r, 4.0, c.hover);
+            } else {
+                hot.fill(p, spot, r, 4.0, c.hover);
             }
             p.text(text, r, BUTTON, ink);
         }
@@ -742,26 +738,36 @@ impl Page {
 }
 
 /// A switch: a pill with a knob, filled with the accent when on.
+/// A switch whose knob slides to its new side and whose track takes the accent gradually (WinUI ToggleSwitch); the
+/// window draws again while `ui::fade::knobs_running()`.
 pub(crate) fn paint_switch(p: &Painter, r: Rect, on: bool, hot: bool, c: &Palette) {
+    paint_switch_at(p, r, ui::fade::knob(r, on), hot, c);
+}
+
+/// A switch with its knob at `k` (0 = off, 1 = on): for a window that does not draw again while it slides.
+pub(crate) fn paint_switch_at(p: &Painter, r: Rect, k: f32, hot: bool, c: &Palette) {
     let knob_size = if hot { 14.0 } else { 12.0 };
-    if on {
-        p.fill(r, r.h / 2.0, c.accent);
-        let knob = Rect::new(
-            r.x + r.w - 4.0 - knob_size,
-            r.y + (r.h - knob_size) / 2.0,
-            knob_size,
-            knob_size,
+    let mix = |a: Color, b: Color| -> Color {
+        let (a, b) = (a.argb(), b.argb());
+        let m = |i: usize| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * k).round() as u8;
+        Color(u32::from_be_bytes([m(0), m(1), m(2), m(3)]))
+    };
+    p.fill(r, r.h / 2.0, mix(c.control, c.accent));
+    if k < 1.0 {
+        p.outline(
+            r,
+            r.h / 2.0,
+            c.text2
+                .with_alpha(((1.0 - k) * c.text2.argb()[0] as f32) as u8),
         );
-        p.fill(knob, knob_size / 2.0, on_accent(c));
-    } else {
-        p.fill(r, r.h / 2.0, c.control);
-        p.outline(r, r.h / 2.0, c.text2);
-        let knob = Rect::new(
-            r.x + 4.0,
-            r.y + (r.h - knob_size) / 2.0,
-            knob_size,
-            knob_size,
-        );
-        p.fill(knob, knob_size / 2.0, c.text2);
     }
+    let left = r.x + 4.0;
+    let right = r.x + r.w - 4.0 - knob_size;
+    let knob = Rect::new(
+        left + (right - left) * k,
+        r.y + (r.h - knob_size) / 2.0,
+        knob_size,
+        knob_size,
+    );
+    p.fill(knob, knob_size / 2.0, mix(c.text2, on_accent(c)));
 }
