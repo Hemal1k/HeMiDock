@@ -6,3 +6,4 @@ testdata/config/last-version.txt
 /testdata/baseline
 /testdata/shots
 /testdata/*.txt
+/releases

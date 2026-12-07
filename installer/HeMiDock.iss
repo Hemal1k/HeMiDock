@@ -1,4 +1,4 @@
-; HeMiDock installer for the Rust version (Inno Setup 6), drawn from installer\HeMiDock.iss of the original. A DRAFT for step 3
+﻿; HeMiDock installer for the Rust version (Inno Setup 6), drawn from installer\HeMiDock.iss of the original. A DRAFT for step 3
 ; of docs\09_PRECHOD_NA_RUST.md: nothing builds or releases it yet. By hand:
 ;   .\build.ps1 -Production
 ;   ISCC /DAppVersion=2.0.0 installer\HeMiDock.iss
@@ -16,7 +16,12 @@
   #define SourceDirArm ""
 #endif
 #ifndef OutputDir
-  #define OutputDir "the build folder\production\installer"
+  ; the installers of all versions side by side in releases (the user's wish 2026-12-07; outside git)
+  #define OutputDir "..\releases"
+#endif
+; the name with the version there; a release for GitHub passes /DOutputName=HeMiDock-Setup (the name the updater looks for)
+#ifndef OutputName
+  #define OutputName "HeMiDock-Setup-" + AppVersion
 #endif
 
 [Setup]
@@ -39,7 +44,7 @@ ArchitecturesAllowed=x64compatible or arm64
 ArchitecturesInstallIn64BitMode=x64compatible or arm64
 MinVersion=10.0.19041
 OutputDir={#OutputDir}
-OutputBaseFilename=HeMiDock-Setup
+OutputBaseFilename={#OutputName}
 SetupIconFile=..\assets\HeMiDock.ico
 UninstallDisplayIcon={app}\HeMiDock.exe
 UninstallDisplayName=HeMiDock
