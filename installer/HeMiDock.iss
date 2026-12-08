@@ -100,7 +100,7 @@ Name: "updates"; Description: "{cm:UpdateCheck}"; GroupDescription: "{cm:Updates
 Name: "updatesinstall"; Description: "{cm:UpdateInstall}"; GroupDescription: "{cm:Updates}"; Flags: unchecked; Check: NotFromLauncher
 
 [Icons]
-Name: "{autoprograms}\HeMiDock"; Filename: "{app}\HeMiDock.exe"
+Name: "{autoprograms}\HeMiDock"; Filename: "{app}\HeMiDock.exe"; AppUserModelID: "HeMi.HeMiDock"
 Name: "{autodesktop}\HeMiDock"; Filename: "{app}\HeMiDock.exe"; Tasks: desktopicon
 
 [Run]

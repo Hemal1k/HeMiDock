@@ -430,9 +430,6 @@ Ungroup	Zrušit skupinu
 Remove from group	Odebrat ze skupiny
 Calendars	Kalendáře
 HeMiDock ended unexpectedly several times in a row, so it was not started again. The Windows taskbar is back.	HeMiDock se několikrát po sobě neočekávaně ukončil, proto se znovu nespustil. Hlavní panel Windows je zpět.
-Back to the settings of {0}	Obnovit nastavení z {0}
-Restore settings	Obnovení nastavení
-The backup could not be restored.	Zálohu se nepodařilo obnovit.
 Name in Start (empty = the app's name)	Název ve Startu (prázdné = název aplikace)
 Notification position	Umístění oznámení
 At the clock	U hodin

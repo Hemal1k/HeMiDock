@@ -78,8 +78,6 @@ pub enum FileAction {
     Export,
     Import,
     Reset,
-    /// Back to the newest backup (debug mode).
-    Restore,
 }
 
 type OnFile = Box<dyn Fn(FileAction)>;
@@ -273,24 +271,6 @@ impl SettingsWindow {
             MenuItem::line(),
             item('\u{EDE1}', "Export…", FileAction::Export),
         ];
-        let newest = self
-            .folder
-            .borrow()
-            .as_deref()
-            .and_then(crate::backup::newest);
-        if self.settings.borrow().debug_mode
-            && let Some(newest) = newest
-        {
-            let text = logic::text::t1("Back to the settings of {0}", crate::backup::when(&newest));
-            let me = me.clone();
-            items.push(MenuItem::new('\u{E777}', text, move || {
-                if let Some(w) = me.upgrade()
-                    && let Some(act) = &*w.on_file.borrow()
-                {
-                    act(FileAction::Restore);
-                }
-            }));
-        }
         items.extend([
             item('\u{E8B5}', "Import…", FileAction::Import),
             MenuItem::line(),

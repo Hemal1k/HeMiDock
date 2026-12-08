@@ -33,7 +33,7 @@ Requirements: Windows 10 2004 or newer / Windows 11, x64 or ARM64. No runtime to
 - **Control center**: quick buttons, sound with a mixer of apps, brightness, battery and power mode, media (every app that plays, to switch between), Wi-Fi networks to connect to, Bluetooth devices – also adding new ones –, scheduled shutdown.
 - **Calendar** with the notifications of Windows and the events of Outlook or an internet calendar.
 - **Window manager**: zones, always on top, workspaces, rules for apps.
-- **Keyboard shortcuts** for every action; settings with search, export / import and automatic backups.
+- **Keyboard shortcuts** for every action; settings with search and export / import.
 - **English and Czech** – follows the language of Windows, or set it in Settings → General (shared with the other HeMi apps). The installer is in English and Czech too.
 
 Settings are in `%AppData%\HeMi\HeMiDock`.
@@ -81,7 +81,7 @@ Direct2D and DirectWrite.
 | `crates\shell` | The taskbar side of the shell: tray icons and app windows, app bar, task list, zones. |
 | `crates\system` | The state of the PC for the status icons: network, Bluetooth, sound, battery, media, notifications. |
 | `crates\logic` | Logic without Windows: apps and search, calculations and conversions, texts in two languages. |
-| `crates\config` | The settings files (`settings.json` and the others) and their backups. |
+| `crates\config` | The settings files (`settings.json` and the others). |
 | `installer` | The Inno Setup script of the installer. |
 
 `notices.ps1` writes `assets\ThirdPartyNotices.txt` (Settings → About → Licenses) from the crates in the exe.

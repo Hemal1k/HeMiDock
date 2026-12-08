@@ -1476,9 +1476,6 @@ impl Dock {
                         None => return Ok(()),
                     }
                 }
-                if let Some(f) = &self.save {
-                    crate::backup::save(f, "before import");
-                }
                 self.change_settings(|s| {
                     s.apply_json(&text);
                 })?;
@@ -1502,29 +1499,11 @@ impl Dock {
                     }
                 }
             }
-            FileAction::Restore => {
-                let Some(f) = self.save.clone() else {
-                    return Ok(());
-                };
-                if !crate::backup::restore_newest(&f) {
-                    let title = t("Restore settings");
-                    dialogs::info(owner, title, t("The backup could not be restored."));
-                    return Ok(());
-                }
-                // the dock shows the restored settings and pins
-                let (settings, pins) = crate::load(&f);
-                self.change_settings(|s| *s = settings)?;
-                self.change_pins(|p| *p = pins)?;
-                self.start.reload(&f);
-            }
             FileAction::Reset => {
                 let text = t(
                     "All settings of HeMiDock go back to how they were after installing. Pinned apps stay.",
                 );
                 if dialogs::confirm(owner, t("Reset to defaults"), text) {
-                    if let Some(f) = &self.save {
-                        crate::backup::save(f, "before reset");
-                    }
                     // the guide is not shown again
                     self.change_settings(|s| {
                         *s = Settings {
@@ -3554,7 +3533,7 @@ impl Dock {
 
     /// The setup guide over the dock (the first start, or Settings → General).
     pub fn open_guide(&self) -> Result<()> {
-        self.guide.open(&self.look().settings, self.save.as_deref())
+        self.guide.open(&self.look().settings)
     }
 
     /// At the first start (the settings say the guide was not done yet): the guide over the dock just shown.

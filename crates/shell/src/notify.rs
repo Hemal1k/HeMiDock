@@ -4,22 +4,26 @@
 
 use windows::Data::Xml::Dom::XmlDocument;
 use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
-use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegSetKeyValueW};
+use windows::Win32::System::Registry::{
+    HKEY_CURRENT_USER, REG_SZ, RegDeleteKeyValueW, RegSetKeyValueW,
+};
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 use windows::core::HSTRING;
 
 pub const APP_ID: &str = logic::brand::APP_ID;
 
-/// The picture of the app for its notifications (a PNG, `IconUri`), set once at the start.
-static ICON: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-
-/// The notifications show this picture (a PNG file) as the icon of the app.
-pub fn set_icon(png: &std::path::Path) {
-    let png = png.to_string_lossy().into_owned();
-    // only for the id the app already has (notifications sent before keep their icon too)
+/// The notifications take the icon of the shortcut in Start with the same app id (the icon of the exe): the picture
+/// file older versions named (`IconUri`) is forgotten.
+pub fn forget_icon() {
     let key = format!(r"Software\Classes\AppUserModelId\{APP_ID}");
-    write_user(&key, "IconUri", &png);
-    let _ = ICON.set(png);
+    // SAFETY: plain calls with their strings.
+    let _ = unsafe {
+        RegDeleteKeyValueW(
+            HKEY_CURRENT_USER,
+            &HSTRING::from(key),
+            &HSTRING::from("IconUri"),
+        )
+    };
 }
 
 fn write_user(key: &str, name: &str, value: &str) {
@@ -62,9 +66,6 @@ pub fn xml(title: &str, text: &str, app: &str) -> String {
 pub fn toast(title: &str, text: &str, app: &str) -> bool {
     let key = format!(r"Software\Classes\AppUserModelId\{APP_ID}");
     write_user(&key, "DisplayName", "HeMiDock");
-    if let Some(icon) = ICON.get() {
-        write_user(&key, "IconUri", icon);
-    }
     (|| -> windows::core::Result<()> {
         // SAFETY: WinRT for this thread; "already initialized" (also in another mode) is fine.
         unsafe {

@@ -378,15 +378,12 @@ impl Guide {
     }
 
     /// Opens the guide at its first step (or brings it to the front), in the middle of the main monitor, over the
-    /// other windows; the settings are backed up first (`folder`: the folder of the settings).
-    pub fn open(&self, settings: &Settings, folder: Option<&std::path::Path>) -> Result<()> {
+    /// other windows.
+    pub fn open(&self, settings: &Settings) -> Result<()> {
         *self.settings.borrow_mut() = settings.clone();
         if self.window.visible() {
             self.window.activate();
             return Ok(());
-        }
-        if let Some(folder) = folder {
-            crate::backup::save(folder, "setup guide");
         }
         let zones = crate::settings::window::zone_names(&settings.zone_custom);
         *self.rows.borrow_mut() = options(system::has_battery(), &zones);

@@ -4,7 +4,6 @@
 
 mod apps;
 mod autostart;
-mod backup;
 mod calendar;
 mod check;
 mod clock;
@@ -192,8 +191,10 @@ fn start(o: Options) -> Result<ExitCode> {
     let save = o.config.is_none().then(config::data_folder);
     if let Some(f) = &save {
         let _ = std::fs::create_dir_all(f);
-        // before anything is written: the settings of the version before
-        backup::after_update(f);
+        // the backups of the settings are gone (the user's wish, 2026-12-08: only import and export): the folder of
+        // the versions before goes
+        let _ = std::fs::remove_dir_all(f.parent().unwrap_or(f).join("Backup"));
+        let _ = std::fs::remove_file(f.join("last-version.txt"));
     }
     let folder = o.config.unwrap_or_else(config::data_folder);
     let (mut settings, pins) = load(&folder);
@@ -232,32 +233,15 @@ fn start(o: Options) -> Result<ExitCode> {
     }
     diag::mark("settings read");
     let ui = Ui::new()?;
-    // the icon of the notifications (the balloons of the notification area; COM is ready now): the icon of the exe as a PNG, beside the
-    // test copy (or in the temporary folder)
-    let png = save
-        .clone()
-        .unwrap_or_else(std::env::temp_dir)
-        .join(format!("{TITLE}.png"));
-    // a plain path for Windows (the test folder is written with ".."; on a network drive without asking it)
-    let png = png
-        .components()
-        .fold(std::path::PathBuf::new(), |mut path, part| {
-            if part == std::path::Component::ParentDir {
-                path.pop();
-            } else {
-                path.push(part);
-            }
-            path
-        });
-    if !png.exists()
-        && let Ok(exe) = std::env::current_exe()
-        && let Ok(picture) = ui::shell_icon(&exe.to_string_lossy(), 64)
+    // the icon of the notifications comes from the shortcut in Start (it carries the app id), so from the exe: the PNG
+    // written beside the settings up to 2.0.7 goes (the user's wish, 2026-12-08)
+    for folder in [save.clone(), Some(std::env::temp_dir())]
+        .into_iter()
+        .flatten()
     {
-        let _ = picture.save_png(&png);
+        let _ = std::fs::remove_file(folder.join(format!("{TITLE}.png")));
     }
-    if png.exists() {
-        shell::notify::set_icon(&png);
-    }
+    shell::notify::forget_icon();
     diag::mark("drawing ready");
     // HeMiDock has 1.45, 1 and 0.7; here a little slower, as the user wants it
     ui.set_speed(match settings.animation_speed {
