@@ -43,11 +43,14 @@ thread_local! {
     static TEAMS: RefCell<HashMap<isize, bool>> = RefCell::default();
     /// The notification windows of apps that move them themselves (Steam, Teams); the hook thread only.
     static APPS: RefCell<HashMap<isize, Watch>> = RefCell::default();
+    /// App notification windows made transparent while the app slides them, and whether they were layered before.
+    static HIDDEN: RefCell<HashMap<isize, bool>> = RefCell::default();
 }
 
 /// Steam slides its notification window in and out in its own corner, moving it every frame (about 0.3 s, measured
 /// 2026-12-08), also back there after it was moved: moved at once, the window jumped between the clock and the corner.
-/// So the window of an app is left alone while the app moves it, and moved once when it has been still for `STILL`.
+/// So the window of an app is left alone while the app moves it, and moved once when it has been still for `STILL`; it
+/// is transparent meanwhile (`hide`), so it shows only at its place, and goes at once when the app slides it out.
 struct Watch {
     /// The last move of the app.
     last: std::time::Instant,
@@ -159,6 +162,11 @@ fn run() {
         }
         let _ = KillTimer(None, tick);
         APPS.with_borrow_mut(HashMap::clear);
+        // switched off: the windows made transparent are seen again
+        let hidden: Vec<isize> = HIDDEN.with_borrow(|h| h.keys().copied().collect());
+        for h in hidden {
+            show(HWND(h as _));
+        }
         for h in hooks {
             let _ = UnhookWinEvent(h);
         }
@@ -195,6 +203,7 @@ fn app_moved(h: HWND) {
     if unsafe { GetWindowRect(h, &mut r) }.is_err() || (r.left == x && r.top == y) {
         return;
     }
+    hide(h);
     let last = std::time::Instant::now();
     APPS.with_borrow_mut(|apps| {
         if apps.len() > 50 {
@@ -224,6 +233,48 @@ fn settle() {
         // SAFETY: a plain call on a window that may be gone.
         if unsafe { IsWindowVisible(h) }.as_bool() {
             place(h, 0.0);
+        }
+        show(h);
+    }
+}
+
+/// The window of an app made transparent while the app slides it (`WS_EX_LAYERED` with no opacity; the style is
+/// remembered, the window is not drawn again).
+fn hide(h: HWND) {
+    if HIDDEN.with_borrow(|hidden| hidden.contains_key(&(h.0 as isize))) {
+        return;
+    }
+    // SAFETY: plain calls on a window of another app that may be gone: they fail then.
+    unsafe {
+        let ex = GetWindowLongW(h, GWL_EXSTYLE);
+        let layered = ex as u32 & WS_EX_LAYERED.0 != 0;
+        if !layered {
+            SetWindowLongW(h, GWL_EXSTYLE, ex | WS_EX_LAYERED.0 as i32);
+        }
+        if SetLayeredWindowAttributes(h, COLORREF(0), 0, LWA_ALPHA).is_ok() {
+            HIDDEN.with_borrow_mut(|hidden| {
+                if hidden.len() > 50 {
+                    hidden.clear();
+                }
+                hidden.insert(h.0 as isize, layered);
+            });
+        } else if !layered {
+            SetWindowLongW(h, GWL_EXSTYLE, ex);
+        }
+    }
+}
+
+/// Seen again at its place: fully opaque, and without the layered style when it had none.
+fn show(h: HWND) {
+    let Some(layered) = HIDDEN.with_borrow_mut(|hidden| hidden.remove(&(h.0 as isize))) else {
+        return;
+    };
+    // SAFETY: plain calls on a window of another app that may be gone: they fail then.
+    unsafe {
+        let _ = SetLayeredWindowAttributes(h, COLORREF(0), 255, LWA_ALPHA);
+        if !layered {
+            let ex = GetWindowLongW(h, GWL_EXSTYLE);
+            SetWindowLongW(h, GWL_EXSTYLE, ex & !(WS_EX_LAYERED.0 as i32));
         }
     }
 }
