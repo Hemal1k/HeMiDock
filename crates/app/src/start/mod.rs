@@ -2423,6 +2423,7 @@ impl Handler for Start {
                 self.typed();
             }
             Event::Key(k, m) => self.key(k, m),
+            Event::Active(false) if self.window.focus_lost_early() => return,
             Event::Active(false) if !self.menu.shown() => return self.close(),
             Event::Close => return self.close(),
             Event::Down(Button::Left, x, y) if self.press_grip(x, y) => return,

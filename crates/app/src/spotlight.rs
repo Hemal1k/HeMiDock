@@ -509,6 +509,7 @@ impl Handler for Spotlight {
                 self.replace()
             }
             Event::Key(k, m) => self.key(k, m),
+            Event::Active(false) if self.window.focus_lost_early() => Ok(()),
             Event::Active(false) | Event::Close => {
                 self.window.hide();
                 Ok(())

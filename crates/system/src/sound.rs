@@ -32,6 +32,67 @@ impl IAudioEndpointVolumeCallback_Impl for Listener_Impl {
     }
 }
 
+/// Told by Windows when another device becomes the default or a device comes or goes: read at once (the slider of
+/// the microphone kept the level of the device before, 1.13.0 of the original).
+#[implement(IMMNotificationClient)]
+struct DeviceWatch(Sender<Ask>);
+
+impl IMMNotificationClient_Impl for DeviceWatch_Impl {
+    fn OnDeviceStateChanged(&self, _: &windows_core::PCWSTR, _: DEVICE_STATE) -> Result<()> {
+        let _ = self.0.send(Ask::Read);
+        Ok(())
+    }
+
+    fn OnDeviceAdded(&self, _: &windows_core::PCWSTR) -> Result<()> {
+        let _ = self.0.send(Ask::Read);
+        Ok(())
+    }
+
+    fn OnDeviceRemoved(&self, _: &windows_core::PCWSTR) -> Result<()> {
+        let _ = self.0.send(Ask::Read);
+        Ok(())
+    }
+
+    fn OnDefaultDeviceChanged(
+        &self,
+        _: EDataFlow,
+        _: ERole,
+        _: &windows_core::PCWSTR,
+    ) -> Result<()> {
+        let _ = self.0.send(Ask::Read);
+        Ok(())
+    }
+
+    fn OnPropertyValueChanged(
+        &self,
+        _: &windows_core::PCWSTR,
+        _: &windows::Win32::Foundation::PROPERTYKEY,
+    ) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// The changes of the devices are told while the returned value is kept.
+pub(crate) struct DevicesWatched(IMMDeviceEnumerator, IMMNotificationClient);
+
+impl Drop for DevicesWatched {
+    fn drop(&mut self) {
+        // SAFETY: the client registered by `watch_devices`.
+        let _ = unsafe { self.0.UnregisterEndpointNotificationCallback(&self.1) };
+    }
+}
+
+pub(crate) fn watch_devices(changed: Sender<Ask>) -> Option<DevicesWatched> {
+    let client: IMMNotificationClient = DeviceWatch(changed).into();
+    // SAFETY: COM calls; the client stays registered as long as the value lives.
+    unsafe {
+        let all: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+        all.RegisterEndpointNotificationCallback(&client).ok()?;
+        Some(DevicesWatched(all, client))
+    }
+}
+
 fn device(kind: Kind) -> Result<IMMDevice> {
     // SAFETY: COM calls on live objects.
     unsafe {

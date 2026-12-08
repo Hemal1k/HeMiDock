@@ -1285,10 +1285,25 @@ impl Dock {
     }
 
     /// A setting changed here (a shortcut): the dock takes it at once; written only into the test copy.
+    fn read_icons_again(&self) -> Result<()> {
+        let old = self.look();
+        let (_, scale) = monitor_work_area(self.monitor());
+        let new = Look::new(old.settings.clone(), old.entries.clone(), scale, None);
+        *self.look.borrow_mut() = Rc::new(new);
+        for d in self.seconds.borrow().iter() {
+            d.forget_icons();
+        }
+        crate::diag::write("Dock", "the icons read again a minute after the start");
+        self.build()
+    }
+
     fn change_settings(&self, change: impl FnOnce(&mut Settings)) -> Result<()> {
         let old = self.look();
         let mut s = old.settings.clone();
         change(&mut s);
+        if s.language != old.settings.language {
+            crate::language::changed(s.language);
+        }
         crate::diag::settings_changed(&old.settings, &s);
         crate::diag::apply(s.debug_mode, self.save.as_deref());
         if let Some(folder) = &self.save
@@ -4572,6 +4587,17 @@ impl Dock {
                 self.tick_weather();
                 self.start
                     .watch_clipboard(self.look().settings.search_clipboard);
+                // right after sign-in Windows may give a wrong icon for a while (File Explorer as a plain window
+                // picture), kept until a restart: the icons are read again once, a minute after the start (1.2.0)
+                if tick == 60 {
+                    self.read_icons_again()?;
+                }
+                // another HeMi app changed the shared language: the texts follow at once
+                if let Some(l) = crate::language::poll()
+                    && l != self.look().settings.language
+                {
+                    self.change_settings(|s| s.language = l)?;
+                }
                 // Start drawn in advance once its list of apps is read: its first opening is quick
                 if !self.start_warm.get() && tick >= 2 {
                     let settings = self.look().settings.clone();

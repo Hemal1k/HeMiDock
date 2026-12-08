@@ -267,6 +267,7 @@ fn read_again(
     let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     let mut output = sound::Endpoint::new(sound::Kind::Output, wake.clone());
     let mut input = sound::Endpoint::new(sound::Kind::Input, wake.clone());
+    let _devices = sound::watch_devices(wake.clone());
     loop {
         let new = Status {
             network: Network::now(),

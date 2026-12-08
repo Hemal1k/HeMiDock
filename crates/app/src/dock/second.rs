@@ -91,6 +91,11 @@ impl SecondDock {
         self.bar.forget();
     }
 
+    /// The icons are read again (a minute after the start).
+    pub fn forget_icons(&self) {
+        self.icons.borrow_mut().clear();
+    }
+
     /// Away while an app is full screen on its monitor (not while a popup of the dock is open), as the main dock.
     pub fn check_full_screen(&self, popup: bool) -> Result<()> {
         let mut check = self.full_screen.borrow_mut();

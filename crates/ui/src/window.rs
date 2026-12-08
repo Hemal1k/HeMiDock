@@ -14,6 +14,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::System::WinRT::Composition::{ICompositorDesktopInterop, ICompositorInterop};
 use windows::Win32::System::WinRT::{
     CreateDispatcherQueueController, DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT, DispatcherQueueOptions,
@@ -250,6 +251,9 @@ pub struct Window {
     home: Cell<RECT>,
     /// The window comes in (`show_coming`): moved by (x, y) pixels at first and transparent, since, for milliseconds.
     coming: Cell<Option<Coming>>,
+    /// When the pop-up opened, and whether it already took the focus back once (`focus_lost_early`).
+    opened: Cell<Option<std::time::Instant>>,
+    bounced: Cell<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -281,6 +285,8 @@ type TimerOf = (isize, usize);
 
 /// The message of a frame: the timer in `wParam`.
 const FRAME: u32 = WM_APP + 2;
+/// The pop-up takes the focus back (`focus_lost_early`).
+const TAKE_FOCUS: u32 = WM_APP + 3;
 
 fn frames() -> &'static Frames {
     static FRAMES: OnceLock<Frames> = OnceLock::new();
@@ -493,6 +499,8 @@ impl Window {
                 shadow: Cell::new(false),
                 home: Cell::default(),
                 coming: Cell::new(None),
+                opened: Cell::new(None),
+                bounced: Cell::new(false),
                 scale: Cell::new(GetDpiForWindow(hwnd) as f32 / 96.0),
                 content,
                 back,
@@ -734,6 +742,8 @@ impl Window {
     /// without taking the keyboard. Placed by `place` before.
     pub fn show_coming(&self, from: (f32, f32), length: f32, quiet: bool) {
         let layered = matches!(self.kind, WindowKind::Popup | WindowKind::Menu);
+        self.opened.set(Some(std::time::Instant::now()));
+        self.bounced.set(false);
         if layered && length > 0.0 {
             self.coming.set(Some(Coming {
                 from,
@@ -890,9 +900,55 @@ impl Window {
     }
 
     /// In front, also when it does not take the keyboard by itself.
+    /// To the front with the keyboard, also when the dock did not get the last input (Start by the Win key over a
+    /// game): as `Fg.Force` of the original, joined to the input of the window in front, else a short Alt.
     pub fn activate(&self) {
-        // SAFETY: a call on the own window.
-        let _ = unsafe { SetForegroundWindow(self.hwnd) };
+        // SAFETY: plain calls; the threads are always separated again.
+        unsafe {
+            let (me, front) = (
+                GetCurrentThreadId(),
+                GetWindowThreadProcessId(GetForegroundWindow(), None),
+            );
+            let attached =
+                front != 0 && front != me && AttachThreadInput(me, front, true).as_bool();
+            let _ = BringWindowToTop(self.hwnd);
+            let _ = SetForegroundWindow(self.hwnd);
+            if attached {
+                let _ = AttachThreadInput(me, front, false);
+            }
+            if GetForegroundWindow() != self.hwnd {
+                // with a key that means nothing between: Alt alone would open the menu bar of the window in front
+                let key = |k: u8, flags: KEYBD_EVENT_FLAGS| keybd_event(k, 0, flags, 0);
+                key(VK_MENU.0 as u8, KEYBD_EVENT_FLAGS(0));
+                key(0xE8, KEYBD_EVENT_FLAGS(0));
+                key(0xE8, KEYEVENTF_KEYUP);
+                let _ = SetForegroundWindow(self.hwnd);
+                key(VK_MENU.0 as u8, KEYEVENTF_KEYUP);
+            }
+        }
+    }
+
+    /// The pop-up lost the focus: true when the window in front took it back right after the opening (a full-screen
+    /// game, or another app a moment after the dock let go of its input): then it is taken back once, the pop-up stays
+    /// open (1.17.0 of the original: Start by the Win key closed at once, unseen). A click elsewhere is no such case.
+    pub fn focus_lost_early(&self) -> bool {
+        // SAFETY: plain calls.
+        let clicked = unsafe {
+            (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0
+                || (GetAsyncKeyState(VK_RBUTTON.0 as i32) as u16 & 0x8000) != 0
+        };
+        let early = self
+            .opened
+            .get()
+            .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(400));
+        if self.bounced.get() || clicked || !early || !self.visible() {
+            return false;
+        }
+        self.bounced.set(true);
+        // after the message of the change: taken back from the queue
+        // SAFETY: a message to the own window.
+        let _ = unsafe { PostMessageW(Some(self.hwnd), TAKE_FOCUS, WPARAM(0), LPARAM(0)) };
+        true
     }
 
     /// The shape of the mouse pointer over the window from now on (at once when it is over it).
@@ -1081,6 +1137,7 @@ impl Window {
             WM_DISPLAYCHANGE => self.send(Event::Screens),
             _ if m == explorer_started() => self.send(Event::Explorer),
             WM_TIMER if wp.0 == COMING_TIMER => self.coming_step(),
+            TAKE_FOCUS if self.visible() => self.activate(),
             FRAME if !frame_came(self.hwnd, wp.0) => {}
             FRAME if wp.0 == COMING_TIMER => self.coming_step(),
             FRAME => self.send(Event::Timer(wp.0)),

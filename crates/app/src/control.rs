@@ -1184,6 +1184,8 @@ pub struct Control {
     /// The brightness to set when the slider settles.
     light_wish: Cell<Option<u8>>,
     media_came: Arc<Mutex<Option<Option<system::media::Media>>>>,
+    /// Seconds while the window is open, for reading what plays again.
+    media_ticks: Cell<u32>,
     /// The app of the player the user picked; else the current one of Windows.
     chosen: RefCell<Option<String>>,
     power_came: Arc<Mutex<Option<Option<PowerMode>>>>,
@@ -1257,6 +1259,7 @@ impl Control {
             light_came: Arc::default(),
             light_wish: Cell::default(),
             media_came: Arc::default(),
+            media_ticks: Cell::default(),
             chosen: RefCell::default(),
             power_came: Arc::default(),
             page: RefCell::default(),
@@ -1383,7 +1386,20 @@ impl Control {
             }
         });
         let mut st = self.state.borrow_mut();
-        let changed = st.media.as_ref().map(|p| &p.media) != playing.as_ref().map(|p| &p.media);
+        // the position goes on by itself (drawn every second): a change is another song, picture or player
+        let key = |m: &system::media::Media| {
+            (
+                m.title.clone(),
+                m.artist.clone(),
+                m.app.clone(),
+                m.playing,
+                m.picture.clone(),
+                m.players.clone(),
+                m.timeline.map(|t| (t.length.round() as i64, t.can_seek)),
+            )
+        };
+        let changed =
+            st.media.as_ref().map(|p| key(&p.media)) != playing.as_ref().map(|p| key(&p.media));
         st.media = playing;
         changed
     }
@@ -3239,6 +3255,15 @@ pub(crate) fn paint_slider(p: &Painter, r: Rect, level: f32, c: &Palette) {
 
 impl Handler for Control {
     fn event(&self, e: Event) {
+        // what plays is read again every 2 s while the window is open: another song, or its picture that the player
+        // sends a moment after the title (the original follows the events of the player)
+        if matches!(e, Event::Timer(SECOND_TIMER)) {
+            let tick = self.media_ticks.get().wrapping_add(1);
+            self.media_ticks.set(tick);
+            if tick.is_multiple_of(2) {
+                self.read_media();
+            }
+        }
         match e {
             Event::Key(VK_ESCAPE, _) if self.editing.get() => {
                 self.editing.set(false);
@@ -3278,6 +3303,7 @@ impl Handler for Control {
                 return;
             }
             Event::Key(VK_ESCAPE, _) | Event::Close => return self.close(),
+            Event::Active(false) if self.window.focus_lost_early() => return,
             Event::Active(false) => return self.close(),
             Event::Move(x, y) => {
                 self.mouse.set((x, y));

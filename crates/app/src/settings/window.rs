@@ -156,6 +156,8 @@ pub struct SettingsWindow {
     pages: RefCell<Vec<Page>>,
     page: Cell<usize>,
     more_open: Cell<bool>,
+    /// The row of a setting found by the search: lit for a moment in the theme colour (`FLASH_TIMER`).
+    flashed: Cell<Option<usize>>,
     scroll: Cell<f32>,
     hot: Cell<Option<Spot>>,
     /// The highlight under the mouse comes and goes gradually (WinUI: 83 ms).
@@ -198,6 +200,8 @@ pub struct SettingsWindow {
 const CITY_TIMER: usize = 41;
 /// Draws again while a highlight or a switch moves.
 const FADE_TIMER: usize = 42;
+/// The end of the light of a setting found (`flashed`), 1.6 s as the original.
+const FLASH_TIMER: usize = 43;
 
 impl SettingsWindow {
     pub fn new(ui: &Rc<Ui>) -> Result<Rc<SettingsWindow>> {
@@ -214,6 +218,7 @@ impl SettingsWindow {
             pages: RefCell::default(),
             page: Cell::default(),
             more_open: Cell::default(),
+            flashed: Cell::default(),
             scroll: Cell::default(),
             hot: Cell::default(),
             fade: Fade::default(),
@@ -625,6 +630,7 @@ impl SettingsWindow {
         self.stop_recording();
         self.note.take();
         self.page.set(n);
+        self.flashed.set(None);
         self.scroll.set(0.0);
         self.more_open.set(false);
         self.leave_field();
@@ -943,6 +949,9 @@ impl SettingsWindow {
                 _ => {}
             }
             card(r);
+            if self.flashed.get() == Some(placed.item) {
+                p.outline_width(r, 8.0, 2.0, c.accent);
+            }
             let control = placed.control;
             let title = Rect::new(
                 r.x + 18.0,
@@ -1906,6 +1915,9 @@ impl SettingsWindow {
         let view = self.view(self.window.ui().gfx(), w);
         if let Some(placed) = view.rows.iter().find(|p| p.item == i) {
             self.scroll.set((placed.card.y - (h - TOP) * 0.3).max(0.0));
+            // it lights up for a moment, so it is seen at once on its page
+            self.flashed.set(Some(i));
+            self.window.timer(FLASH_TIMER, 1600);
         }
     }
 
@@ -2204,6 +2216,11 @@ impl SettingsWindow {
                 self.redraw()?;
             }
             Event::Timer(FADE_TIMER) => self.redraw()?,
+            Event::Timer(FLASH_TIMER) => {
+                self.window.stop_timer(FLASH_TIMER);
+                self.flashed.set(None);
+                self.redraw()?;
+            }
             Event::Timer(CITY_TIMER) => {
                 self.window.stop_timer(CITY_TIMER);
                 self.find_cities();
