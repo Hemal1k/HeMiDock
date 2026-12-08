@@ -28,6 +28,7 @@ pub mod wifi;
 
 pub use network::Network;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -188,6 +189,8 @@ pub(crate) enum Ask {
 pub struct Watch {
     last: Arc<Mutex<Status>>,
     again: Sender<Ask>,
+    /// The state was read once: before it `last` is empty.
+    read: Arc<AtomicBool>,
 }
 
 impl Watch {
@@ -196,7 +199,9 @@ impl Watch {
         let last = Arc::new(Mutex::default());
         let (again, asked) = channel();
         let (store, wake) = (last.clone(), again.clone());
-        std::thread::spawn(move || read_again(&store, &asked, &wake, changed));
+        let read = Arc::new(AtomicBool::new(false));
+        let first = read.clone();
+        std::thread::spawn(move || read_again(&store, &first, &asked, &wake, changed));
         // a new notification: the state is read at once, not with the next round of 5 s (the badge at the clock came
         // late; an app without a package gets no event of Windows for it, so only the list is asked, once a second)
         let notes = again.clone();
@@ -215,7 +220,12 @@ impl Watch {
                 }
             }
         });
-        Watch { last, again }
+        Watch { last, again, read }
+    }
+
+    /// True once the state was read the first time.
+    pub fn ready(&self) -> bool {
+        self.read.load(Ordering::Acquire)
     }
 
     pub fn last(&self) -> Status {
@@ -259,6 +269,7 @@ impl Watch {
 /// As long as the program runs.
 fn read_again(
     store: &Mutex<Status>,
+    read: &AtomicBool,
     asked: &Receiver<Ask>,
     wake: &Sender<Ask>,
     changed: impl Fn(),
@@ -299,7 +310,8 @@ fn read_again(
         let other = *last != new;
         *last = new;
         drop(last);
-        if other {
+        let first = !read.swap(true, Ordering::AcqRel);
+        if other || first {
             changed();
         }
         let mut wait = Duration::from_secs(5);

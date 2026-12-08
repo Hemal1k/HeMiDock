@@ -92,6 +92,40 @@ pub fn soften_scale_with(v: &Visual, length: f32, linear: bool) -> Result<()> {
     v.SetImplicitAnimations(&all)
 }
 
+/// From now on the place of the visual changes gradually (the icons making room for a dragged one), besides what else
+/// already changes gradually.
+pub fn soften_offset(v: &Visual, length: f32) -> Result<()> {
+    let c = v.Compositor()?;
+    let a = c.CreateVector3KeyFrameAnimation()?;
+    a.SetTarget(h!("Offset"))?;
+    a.InsertExpressionKeyFrameWithEasingFunction(1.0, h!("this.FinalValue"), &ease(&c)?)?;
+    a.SetDuration(ms(length.max(1.0)))?;
+    let all = match v.ImplicitAnimations() {
+        Ok(all) => all,
+        Err(_) => c.CreateImplicitAnimationCollection()?,
+    };
+    all.Insert(h!("Offset"), &a.cast::<ICompositionAnimationBase>()?)?;
+    v.SetImplicitAnimations(&all)
+}
+
+/// Slides from `from` to its place `to` (pixels): a dragged icon let go. Without animations (length 0) at once.
+pub fn slide(v: &Visual, from: Vector2, to: Vector2, length: f32) -> Result<()> {
+    if length <= 0.0 {
+        return Ok(());
+    }
+    let c = v.Compositor()?;
+    let at = |p: Vector2| Vector3 {
+        X: p.X,
+        Y: p.Y,
+        Z: 0.0,
+    };
+    let a = c.CreateVector3KeyFrameAnimation()?;
+    a.InsertKeyFrame(0.0, at(from))?;
+    a.InsertKeyFrameWithEasingFunction(1.0, at(to), &ease(&c)?)?;
+    a.SetDuration(ms(length))?;
+    v.StartAnimation(h!("Offset"), &a)
+}
+
 /// From now on the opacity of the visual changes gradually (the highlight under the mouse: WinUI 83 ms).
 pub fn soften_opacity(v: &Visual, length: f32) -> Result<()> {
     let c = v.Compositor()?;

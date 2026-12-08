@@ -100,7 +100,8 @@ pub(super) fn target(
 }
 
 impl Dock {
-    /// The pressed icon follows the mouse: the arrow shows up, a line marks the place.
+    /// The pressed icon follows the mouse (lifted a little), the other icons glide aside where it goes; over the arrow
+    /// they close up (it goes under the arrow).
     pub(super) fn tray_drag_to(&self, along: f32, over_arrow: bool) -> Result<bool> {
         let Some(mut d) = self.tray_drag.get() else {
             return Ok(false);
@@ -112,6 +113,7 @@ impl Dock {
             d.moving = true;
             self.tray_drag.set(Some(d));
             self.tip.hide();
+            self.tray_shift.borrow_mut().clear();
             // the arrow comes, the places move
             self.build()?;
         }
@@ -121,41 +123,95 @@ impl Dock {
         let Some(l) = self.layers() else {
             return Ok(true);
         };
-        let p = &l.places;
-        self.show_ghost(&l, d.icon, along)?;
-        let target = self.tray_target(along, over_arrow, &icon);
-        let icons = p.lying(&p.tray);
-        let at = match &target {
-            Some(Target::Before(Some(b))) => self
-                .items()
-                .pinned
+        if let Some(item) = self.items().pinned.get(d.icon) {
+            self.show_ghost(&l, item, l.places.tray.get(d.icon).copied(), along, 1.0)?;
+        }
+        let items = self.items();
+        let others: Vec<String> = (items.pinned.iter().enumerate())
+            .filter(|(i, _)| *i != d.icon)
+            .map(|(_, i)| i.icon.identifier())
+            .collect();
+        let slot = match self.tray_target(along, over_arrow, &icon) {
+            Some(Target::Before(Some(b))) => others
                 .iter()
-                .zip(&icons)
-                .find(|(i, _)| i.icon.identifier() == b.identifier())
-                .map(|(_, r)| (r.x - 1.0, r.y)),
-            Some(Target::Before(None)) => icons.last().map(|r| (r.x + r.w, r.y)),
-            _ => None,
+                .position(|o| *o == b.identifier())
+                .unwrap_or(others.len()),
+            Some(Target::Before(None) | Target::Arrow) => others.len(),
+            // away from the area: back to its place
+            None => d.icon,
         };
-        match at {
-            Some((along, across)) => {
-                if p.vertical {
-                    l.line.place(across, along)?;
-                } else {
-                    l.line.place(along, across)?;
-                }
-                l.line.visual()?.SetOpacity(1.0)?;
-            }
-            None => l.line.visual()?.SetOpacity(0.0)?,
+        let lying = l.places.lying(&l.places.tray);
+        let goals: Vec<f32> = (0..lying.len())
+            .map(|i| crate::apps::drag_shift(&lying, d.icon, slot, i))
+            .collect();
+        let arrow_changed = self.tray_on_arrow.replace(over_arrow) != over_arrow;
+        let gliding = self.tray_shift.borrow().iter().any(|s| s.0 != s.1);
+        self.glide_tray_to(goals)?;
+        if arrow_changed && !gliding {
+            self.draw_tray()?;
         }
         Ok(true)
     }
 
-    /// The picture of the dragged icon at the mouse along the dock, a little see-through.
-    fn show_ghost(&self, l: &super::Layers, icon: usize, along: f32) -> Result<()> {
-        let (Some(item), Some(cell)) = (
-            self.items().pinned.get(icon).cloned(),
-            l.places.tray.get(icon).copied(),
-        ) else {
+    /// The tray icons glide to these shifts along the dock.
+    fn glide_tray_to(&self, goals: Vec<f32>) -> Result<()> {
+        {
+            let mut shift = self.tray_shift.borrow_mut();
+            if shift.len() != goals.len() {
+                *shift = goals.iter().map(|_| (0.0, 0.0)).collect();
+            }
+            if shift.iter().map(|s| s.1).eq(goals.iter().copied()) {
+                return Ok(());
+            }
+            for (s, g) in shift.iter_mut().zip(goals) {
+                s.1 = g;
+            }
+        }
+        if self.window.ui().speed() <= 0.0 {
+            for s in self.tray_shift.borrow_mut().iter_mut() {
+                s.0 = s.1;
+            }
+            return self.draw_tray();
+        }
+        self.window.timer(super::TRAY_GLIDE, ui::fade::FRAME_MS);
+        self.tray_glide()
+    }
+
+    /// A frame of the glide: each icon a part of its way (eased, about `TRAY_GLIDE_MS` in all).
+    pub(super) fn tray_glide(&self) -> Result<()> {
+        let length = super::TRAY_GLIDE_MS * self.window.ui().speed();
+        // the part of the rest gone in one frame: the rest falls under 2 % in the length of the glide
+        let part = 1.0 - (0.02f32).powf(ui::fade::FRAME_MS as f32 / length.max(1.0));
+        let done = {
+            let mut shift = self.tray_shift.borrow_mut();
+            for s in shift.iter_mut() {
+                s.0 += (s.1 - s.0) * part;
+                if (s.1 - s.0).abs() < 0.3 {
+                    s.0 = s.1;
+                }
+            }
+            shift.iter().all(|s| s.0 == s.1)
+        };
+        if done {
+            self.window.stop_timer(super::TRAY_GLIDE);
+        }
+        self.draw_tray()
+    }
+
+    /// The picture of a dragged icon at the mouse along the dock, lifted a little; `cell` is its place across the dock
+    /// (else the middle of the tray icons).
+    fn show_ghost(
+        &self,
+        l: &super::Layers,
+        item: &crate::tray::Item,
+        cell: Option<Rect>,
+        along: f32,
+        opacity: f32,
+    ) -> Result<()> {
+        let Some(cell) = cell
+            .or_else(|| l.places.tray.first().copied())
+            .or(l.places.arrow)
+        else {
             return Ok(());
         };
         let size = self.look().sizes.tray_icon;
@@ -171,7 +227,92 @@ impl Dock {
             (along - side / 2.0, cell.y + (cell.h - side) / 2.0)
         };
         l.ghost.place(x, y)?;
-        l.ghost.visual()?.SetOpacity(0.8)
+        l.ghost.set_scale(1.1)?;
+        l.ghost.visual()?.SetOpacity(opacity)
+    }
+
+    /// An icon dragged in the window of the hidden icons, now at `at` on the screen (none: let go or given up): over the
+    /// dock its picture goes with the mouse and a mark shows where among the tray icons it lands.
+    pub(super) fn hidden_icon_over(&self, icon: &TrayIcon, at: Option<POINT>) -> Result<()> {
+        let Some(l) = self.layers() else {
+            return Ok(());
+        };
+        let hide = || -> Result<()> {
+            l.ghost.visual()?.SetOpacity(0.0)?;
+            l.tray_mark.visual()?.SetOpacity(0.0)
+        };
+        let Some((x, y)) = at.and_then(|at| self.near_dock(at)) else {
+            return hide();
+        };
+        let target = if self.under(x, y) == Some(Part::Arrow) {
+            Some(Target::Before(
+                self.items().pinned.first().map(|i| i.icon.clone()),
+            ))
+        } else {
+            self.tray_target(self.along(x, y), false, icon)
+        };
+        let Some(Target::Before(before)) = target else {
+            return hide();
+        };
+        let items = self.items();
+        let Some(item) = items
+            .hidden
+            .iter()
+            .find(|i| i.icon.identifier() == icon.identifier())
+        else {
+            return hide();
+        };
+        let p = &l.places;
+        let icons = p.lying(&p.tray);
+        // between two icons: in the middle of the gap before `before`, or after the last one
+        let mark = match before {
+            Some(b) => (items.pinned.iter().zip(&icons))
+                .find(|(i, _)| i.icon.identifier() == b.identifier())
+                .map(|(_, r)| (r.x - 1.5, *r)),
+            None => icons.last().map(|r| (r.x + r.w + 0.5, *r)),
+        };
+        let mark = mark.or_else(|| p.arrow.map(|a| p.lying(&[a])[0]).map(|r| (r.x - 2.0, r)));
+        let Some((along, cell)) = mark else {
+            return hide();
+        };
+        let side = self.look().sizes.tray_icon + 10.0;
+        let across = cell.y + (cell.h - side) / 2.0;
+        let v = l.tray_mark.visual()?;
+        // it comes where it is first shown, it glides from there
+        if v.Opacity()? == 0.0 {
+            v.SetImplicitAnimations(None)?;
+        }
+        if p.vertical {
+            l.tray_mark.place(across, along)?;
+        } else {
+            l.tray_mark.place(along, across)?;
+        }
+        if v.Opacity()? == 0.0 {
+            ui::motion::soften_offset(&v, super::TRAY_GLIDE_MS * self.window.ui().speed())?;
+        }
+        v.SetOpacity(1.0)?;
+        // see-through: the mark under it stays visible
+        self.show_ghost(&l, item, None, self.along(x, y), 0.7)
+    }
+
+    /// A point of the screen in the dock or a little around it, in points of the dock.
+    fn near_dock(&self, at: POINT) -> Option<(f32, f32)> {
+        let mut r = RECT::default();
+        // SAFETY: the window of the dock.
+        unsafe { GetWindowRect(self.window.hwnd(), &mut r).ok()? };
+        // a little room around the dock
+        let room = (30.0 * self.window.scale()) as i32;
+        let near = at.x >= r.left - room
+            && at.x < r.right + room
+            && at.y >= r.top - room
+            && at.y < r.bottom + room;
+        let scale = self.window.scale();
+        near.then(|| {
+            (
+                (at.x - r.left) as f32 / scale,
+                (at.y - r.top) as f32 / scale,
+            )
+        })
     }
 
     /// True when a drag of an icon of the area ended here: no click then.
@@ -180,9 +321,13 @@ impl Dock {
             return Ok(false);
         };
         self.window.release_capture();
+        self.window.stop_timer(super::TRAY_GLIDE);
+        self.tray_shift.borrow_mut().clear();
+        self.tray_on_arrow.set(false);
         if let Some(l) = self.layers() {
             l.line.visual()?.SetOpacity(0.0)?;
             l.ghost.visual()?.SetOpacity(0.0)?;
+            l.ghost.set_scale(1.0)?;
         }
         if !d.moving {
             return Ok(false);
@@ -221,6 +366,7 @@ impl Dock {
     /// From the window of the hidden icons: Ctrl + click (`at` none) keeps it at the end of the area, a drag let go at a
     /// point of the screen over the dock puts it there.
     pub(super) fn hidden_icon_out(&self, icon: &TrayIcon, at: Option<POINT>) -> Result<()> {
+        self.hidden_icon_over(icon, None)?;
         let Some(at) = at else {
             return self.keep_tray_icon(icon, None, true);
         };
@@ -231,24 +377,9 @@ impl Dock {
         {
             return Ok(());
         }
-        let mut r = RECT::default();
-        // SAFETY: the window of the dock.
-        unsafe { GetWindowRect(self.window.hwnd(), &mut r)? };
-        let inside = at.x >= r.left && at.x < r.right && at.y >= r.top && at.y < r.bottom;
-        // a little room around the dock
-        let room = (30.0 * self.window.scale()) as i32;
-        let near = at.x >= r.left - room
-            && at.x < r.right + room
-            && at.y >= r.top - room
-            && at.y < r.bottom + room;
-        if !inside && !near {
+        let Some((x, y)) = self.near_dock(at) else {
             return Ok(());
-        }
-        let scale = self.window.scale();
-        let (x, y) = (
-            (at.x - r.left) as f32 / scale,
-            (at.y - r.top) as f32 / scale,
-        );
+        };
         // over the arrow it goes before the first icon (it is hidden already)
         let target = if self.under(x, y) == Some(Part::Arrow) {
             Some(Target::Before(

@@ -179,6 +179,8 @@ pub struct Overflow {
     press: Cell<Option<(usize, f32, f32, bool)>>,
     /// An icon dragged out of the window (the point of the screen it was let go at), or Ctrl + clicked (none).
     on_out: RefCell<Option<OnOut>>,
+    /// An icon being dragged out of the window: where the mouse is on the screen (none: let go or given up).
+    on_drag: RefCell<Option<OnOut>>,
 }
 
 type OnOut = Box<dyn Fn(TrayIcon, Option<POINT>)>;
@@ -209,6 +211,7 @@ impl Overflow {
             hold_until: Cell::default(),
             press: Cell::default(),
             on_out: RefCell::default(),
+            on_drag: RefCell::default(),
         });
         let weak: Weak<Overflow> = Rc::downgrade(&o);
         o.window.set_handler(weak);
@@ -217,6 +220,16 @@ impl Overflow {
 
     pub fn set_on_out(&self, out: impl Fn(TrayIcon, Option<POINT>) + 'static) {
         *self.on_out.borrow_mut() = Some(Box::new(out));
+    }
+
+    pub fn set_on_drag(&self, drag: impl Fn(TrayIcon, Option<POINT>) + 'static) {
+        *self.on_drag.borrow_mut() = Some(Box::new(drag));
+    }
+
+    fn dragged(&self, i: usize, at: Option<POINT>) {
+        if let (Some(icon), Some(drag)) = (self.icon(i), &*self.on_drag.borrow()) {
+            drag(icon, at);
+        }
     }
 
     fn out(&self, icon: TrayIcon, at: Option<POINT>) {
@@ -283,6 +296,11 @@ impl Overflow {
     }
 
     fn close(&self) {
+        // a drag given up (Esc, another window in front): its picture over the dock goes
+        if let Some((i, ..)) = self.press.take() {
+            self.window.release_capture();
+            self.dragged(i, None);
+        }
         self.tip.hide();
         self.hold_until.set(None);
         self.window.stop_timer(HOLD);
@@ -374,6 +392,10 @@ impl Handler for Overflow {
                         self.press.set(Some((i, fx, fy, true)));
                         self.tip.hide();
                     }
+                    // the dock shows where it would land
+                    if self.press.get().is_some_and(|p| p.3) {
+                        self.dragged(i, Some(cursor()));
+                    }
                     return;
                 }
                 self.point(self.under(x, y));
@@ -407,8 +429,11 @@ impl Handler for Overflow {
                 }
             }
             Event::Up(b, x, y) => {
-                if b == Button::Left && self.press.take().is_some() {
+                if b == Button::Left
+                    && let Some((i, ..)) = self.press.take()
+                {
                     self.window.release_capture();
+                    self.dragged(i, None);
                 }
                 let Some((i, icon)) = self.under(x, y).and_then(|i| Some((i, self.icon(i)?)))
                 else {

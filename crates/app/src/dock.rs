@@ -39,6 +39,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetForegroundWindow, GetWindowRect, IsIconic, WindowFromPoint,
 };
 use windows::core::Result;
+use windows_numerics::Vector2;
 
 /// When the notifications were looked at last, as the original keeps it: .NET ticks (100 ns since the year 1).
 mod drops;
@@ -216,10 +217,22 @@ impl Look {
             sizes,
             time: RefCell::default(),
             badge: Cell::default(),
-            moon: Cell::new(old.is_some_and(|o| o.moon.get())),
+            moon: Cell::default(),
         };
+        if let Some(o) = old {
+            look.keep_marks(o);
+        }
         look.tick();
         look
+    }
+
+    /// The badge and the moon of the clock of `old`: a new look (a setting, an app) starts with them, so the dock is
+    /// not built first without them and a moment later again, longer.
+    pub fn keep_marks(&self, old: &Look) {
+        let count = old.badge.get();
+        self.badge
+            .set(count.filter(|_| self.settings.show_notification_count));
+        self.set_moon(old.moon.get());
     }
 
     /// True when the clock shows something else now.
@@ -611,10 +624,16 @@ struct Drag {
     moving: bool,
     /// A part of the dock moved in edit mode instead of a pin.
     part: Option<&'static str>,
+    /// The slot the other icons made room at (`apps::drag_place`).
+    slot: Option<usize>,
 }
 
 /// The mouse moves this far before an icon is dragged.
 const DRAG_START: f32 = 6.0;
+/// A dragged icon is this much bigger (held above the others).
+const DRAG_LIFT: f32 = 1.1;
+/// The other icons glide aside, and the one let go to its place, in this many ms (× the speed of the animations).
+const DRAG_GLIDE: f32 = 180.0;
 
 /// An item of the menu of the Start button: its text, glyph and what it does.
 type Tool = (&'static str, char, Box<dyn Fn()>);
@@ -643,6 +662,8 @@ struct Layers {
     line: Layer,
     /// A dragged icon of the notification area, with the mouse (the drag image of the original).
     ghost: Layer,
+    /// Where an icon dragged out of the window of the hidden icons goes among the tray icons.
+    tray_mark: Layer,
     /// The tray icons and the arrow.
     tray: Layer,
     status: Option<Layer>,
@@ -758,6 +779,10 @@ pub struct Dock {
     drag: Cell<Option<Drag>>,
     /// An icon of the notification area pressed or dragged.
     tray_drag: Cell<Option<tray_drag::TrayDrag>>,
+    /// While an icon of the area is dragged: how far each icon is moved along now and where it goes (they glide).
+    tray_shift: RefCell<Vec<(f32, f32)>>,
+    /// A dragged tray icon is over the arrow (it goes under it): the arrow is highlighted.
+    tray_on_arrow: Cell<bool>,
     /// Edit mode: a grip or an empty place of the dock held.
     sizing: Cell<Option<sizing::Sizing>>,
     /// Icons of web pins that came from their sites: the shortcut and its picture.
@@ -786,6 +811,11 @@ pub struct Dock {
     away_full: Cell<bool>,
     /// Auto-hide: away, and how long the mouse has been away from it.
     away_hidden: Cell<bool>,
+    /// Shown for the first time (see `FIRST`).
+    first_shown: Cell<bool>,
+    /// When it was made and when its place changed last: for the first showing.
+    made: Instant,
+    resized: Cell<Instant>,
     /// The monitors changed: the next of the later placings (`SETTLE_MS`).
     settle: Cell<usize>,
     mouse_away: Cell<u32>,
@@ -806,6 +836,15 @@ const FADE_TIMER: usize = 9;
 const WORKSPACE: usize = 6;
 /// Many changes come at once: they are shown together.
 const SOON: usize = 2;
+/// Looks whether the dock can be shown for the first time: once the state was read and its size stayed the same for
+/// `FIRST_STILL`, at the latest after `FIRST_LATEST` (the tray icons come one by one after the start).
+const FIRST: usize = 12;
+/// A frame of the tray icons gliding aside for a dragged one.
+const TRAY_GLIDE: usize = 13;
+/// How long they glide (× the speed of the animations).
+const TRAY_GLIDE_MS: f32 = 160.0;
+const FIRST_STILL: Duration = Duration::from_millis(600);
+const FIRST_LATEST: Duration = Duration::from_millis(2500);
 /// The mouse rests on an icon.
 const PREVIEW: usize = 3;
 /// The mouse left the icon of the preview.
@@ -913,6 +952,8 @@ impl Dock {
             tip_quiet: Cell::default(),
             drag: Cell::default(),
             tray_drag: Cell::default(),
+            tray_shift: RefCell::default(),
+            tray_on_arrow: Cell::default(),
             sizing: Cell::default(),
             web_icons: Default::default(),
             running_order: RefCell::default(),
@@ -929,6 +970,9 @@ impl Dock {
             full_screen: RefCell::default(),
             away_full: Cell::default(),
             away_hidden: Cell::default(),
+            first_shown: Cell::default(),
+            made: Instant::now(),
+            resized: Cell::new(Instant::now()),
             settle: Cell::default(),
             mouse_away: Cell::default(),
         });
@@ -1111,8 +1155,10 @@ impl Dock {
         dock.apply_look();
         dock.apply_zones();
         dock.theme.apply(&dock.look().settings);
+        // shown once the state was read (the badge at the clock, the status icons) and the tray icons came: not drawn
+        // first shorter and a moment later longer (see `FIRST`)
         dock.build()?;
-        dock.window.show();
+        dock.window.timer(FIRST, 100);
         dock.window.timer(TICK, 1000);
         crate::diag::watch_ui(dock.window.hwnd().0 as isize);
         Ok(dock)
@@ -1133,6 +1179,12 @@ impl Dock {
         if let Some(t) = self.tray() {
             t.overflow.set_on_out(move |icon, at| {
                 if let Some(Err(e)) = me.upgrade().map(|d| d.hidden_icon_out(&icon, at)) {
+                    crate::diag::error("tray", &e.to_string());
+                }
+            });
+            let me = self.me.get().cloned().unwrap_or_default();
+            t.overflow.set_on_drag(move |icon, at| {
+                if let Some(Err(e)) = me.upgrade().map(|d| d.hidden_icon_over(&icon, at)) {
                     crate::diag::error("tray", &e.to_string());
                 }
             });
@@ -1289,6 +1341,7 @@ impl Dock {
         let old = self.look();
         let (_, scale) = monitor_work_area(self.monitor());
         let new = Look::new(old.settings.clone(), old.entries.clone(), scale, None);
+        new.keep_marks(&old);
         *self.look.borrow_mut() = Rc::new(new);
         for d in self.seconds.borrow().iter() {
             d.forget_icons();
@@ -1943,12 +1996,30 @@ impl Dock {
         let (colors, size) = (ui.palette(), self.look().sizes.tray_icon);
         // the arrow points to where the hidden icons open: down from a dock at the top
         let edge = self.look().settings.dock_position;
+        // a dragged icon is with the mouse (the ghost), the others moved aside for it
+        let dragged = self.tray_drag.get().filter(|d| d.moving).map(|d| d.icon);
+        let on_arrow = dragged.is_some() && self.tray_on_arrow.get();
+        let shift = self.tray_shift.borrow();
+        let vertical = l.places.vertical;
         l.tray.draw(ui, |p| {
             for (i, (r, item)) in l.places.tray.iter().zip(&items.pinned).enumerate() {
-                item.paint(p, *r, size, hot.level(Part::Tray(i)), &colors);
+                if dragged == Some(i) {
+                    continue;
+                }
+                let by = shift.get(i).map_or(0.0, |s| s.0);
+                let r = if vertical {
+                    Rect::new(r.x, r.y + by, r.w, r.h)
+                } else {
+                    Rect::new(r.x + by, r.y, r.w, r.h)
+                };
+                item.paint(p, r, size, hot.level(Part::Tray(i)), &colors);
             }
             if let Some(r) = l.places.arrow {
-                hot.fill(p, Part::Arrow, r, 4.0, colors.hover);
+                if on_arrow {
+                    p.fill(r, 4.0, colors.hover);
+                } else {
+                    hot.fill(p, Part::Arrow, r, 4.0, colors.hover);
+                }
                 crate::tray::paint_arrow(p, r, edge, colors.text);
             }
         })
@@ -2133,6 +2204,18 @@ impl Dock {
             ),
             (false, true) => (area.left + (area.right - area.left - w) / 2, area.top + gap),
         };
+        if crate::diag::on() {
+            // what the size is made of (a change of a setting that has nothing to do with the dock changed its size)
+            let parts: Vec<String> = places
+                .parts
+                .iter()
+                .map(|(id, r)| format!("{id} {:.0}", if side { r.h } else { r.w }))
+                .collect();
+            crate::diag::changed(
+                "Dock size",
+                &format!("{w}x{h} at {left},{y}: {}", parts.join(", ")),
+            );
+        }
         self.move_to(
             RECT {
                 left,
@@ -2213,10 +2296,21 @@ impl Dock {
         };
         // over all the rest
         let cell = look.sizes.tray_icon + 10.0;
+        let mark = if side {
+            Rect::new(0.0, 0.0, cell, 3.0)
+        } else {
+            Rect::new(0.0, 0.0, 3.0, cell)
+        };
+        let tray_mark = add(mark)?;
+        tray_mark.draw(ui, |p| p.fill(mark, 1.5, ui.palette().accent))?;
+        let v = tray_mark.visual()?;
+        v.SetOpacity(0.0)?;
+        motion::soften_offset(&v, TRAY_GLIDE_MS * ui.speed())?;
         let ghost = add(Rect::new(0.0, 0.0, cell, cell))?;
         ghost.visual()?.SetOpacity(0.0)?;
         *self.layers.borrow_mut() = Some(Rc::new(Layers {
             ghost,
+            tray_mark,
             desks,
             monitor,
             keys,
@@ -3918,6 +4012,9 @@ impl Dock {
             now.top == to.top && now.bottom - now.top == to.bottom - to.top
         };
         let speed = self.window.ui().speed();
+        if self.shown_rect.get() != Some(to) {
+            self.resized.set(Instant::now());
+        }
         let animate = self.shown_rect.get().is_some()
             && self.window.visible()
             && length_only
@@ -4191,24 +4288,45 @@ impl Dock {
         }
         let look = self.look();
         let lying = p.lying(&p.apps);
-        let r = lying[d.entry];
-        let ends = (0.0, p.width - r.w);
-        let along = (x - r.w / 2.0).clamp(ends.0, ends.1);
-        if side {
-            l.apps[d.entry].place(r.y, along)?;
-        } else {
-            l.apps[d.entry].place(along, r.y)?;
-        }
-        let place = match d.pin {
-            Some(pin) => apps::drop_place(&look.entries, &lying, pin, x),
-            None => apps::running_place(&look.entries, &lying, x),
+        let Some(&r) = lying.get(d.entry) else {
+            return Ok(true);
         };
-        if let Some((_, at)) = place {
-            put(at - 1.0, r.y)?;
+        let place = |i: usize, along: f32| {
+            let r = lying[i];
+            if side {
+                l.apps[i].place(r.y, along)
+            } else {
+                l.apps[i].place(along, r.y)
+            }
+        };
+        // the dragged icon follows the mouse, over the others and a little bigger (lifted)
+        let ends = (0.0, p.width - r.w);
+        place(d.entry, (x - r.w / 2.0).clamp(ends.0, ends.1))?;
+        let slot = apps::drag_place(&look.entries, &lying, d.entry, x).map(|(_, slot)| slot);
+        if d.slot.is_none() {
+            let dragged = l.apps[d.entry].visual()?;
+            self.window.to_top(&dragged)?;
+            l.apps[d.entry].set_scale(DRAG_LIFT)?;
+            // the others glide aside (the line of the original marked the place)
+            let length = DRAG_GLIDE * self.window.ui().speed();
+            for (i, a) in l.apps.iter().enumerate() {
+                if i != d.entry {
+                    motion::soften_offset(&a.visual()?, length)?;
+                }
+            }
+            l.line.visual()?.SetOpacity(0.0)?;
         }
-        l.line
-            .visual()?
-            .SetOpacity(if place.is_some() { 1.0 } else { 0.0 })?;
+        // the others make room where it goes (only when that changes: the glide is not started again)
+        let at = slot.unwrap_or(d.entry);
+        if d.slot != Some(at) {
+            for i in (0..l.apps.len().min(lying.len())).filter(|&i| i != d.entry) {
+                place(i, lying[i].x + apps::drag_shift(&lying, d.entry, at, i))?;
+            }
+            self.drag.set(Some(Drag {
+                slot: Some(at),
+                ..d
+            }));
+        }
         Ok(true)
     }
 
@@ -4252,41 +4370,119 @@ impl Dock {
             return Ok(true);
         }
         let (look, l) = (self.look(), self.layers());
-        let place = l.as_ref().and_then(|l| {
-            let lying = l.places.lying(&l.places.apps);
-            match d.pin {
-                Some(pin) => apps::drop_place(&look.entries, &lying, pin, x),
-                None => apps::running_place(&look.entries, &lying, x),
-            }
+        // where the dragged icon is now (pixels), to slide from there to its new place
+        let held = l.as_ref().and_then(|l| {
+            let v = l.apps.get(d.entry)?.visual().ok()?;
+            let o = v.Offset().ok()?;
+            Some(Vector2 { X: o.X, Y: o.Y })
         });
-        match (place, d.pin) {
-            (Some((to, _)), Some(pin)) if to != pin => self.change_pins(|pins| {
-                let moved = pins.remove(pin);
-                pins.insert(to.min(pins.len()), moved);
-            })?,
-            (Some((to, _)), None) => {
-                // among the running apps that are not pinned, for this run
-                let shown: Vec<String> = look
-                    .entries
-                    .iter()
-                    .filter(|e| e.pin.is_none() && e.kind == Kind::App)
-                    .filter_map(|e| e.program.clone())
-                    .collect();
-                if let Some(program) = look.entries.get(d.entry).and_then(|e| e.program.clone()) {
-                    *self.running_order.borrow_mut() = apps::moved_running(&shown, &program, to);
+        let to = l.as_ref().and_then(|l| {
+            let lying = l.places.lying(&l.places.apps);
+            apps::drag_place(&look.entries, &lying, d.entry, x).map(|(to, _)| to)
+        });
+        drop(l);
+        let moved = look.entries.get(d.entry).cloned();
+        drop(look);
+        self.put_dragged(d.entry, d.pin, to)?;
+        // the icons go to their new places (or back), the dragged one slides there
+        self.build()?;
+        if let (Some(e), Some(held)) = (moved, held) {
+            self.slide_in(&e, held)?;
+        }
+        Ok(true)
+    }
+
+    /// The dragged app `entry` (the pin `pin`) let go: moved among the pins, pinned, or moved among the running apps.
+    /// Shared with the docks of the other monitors.
+    pub fn put_dragged(
+        &self,
+        entry: usize,
+        pin: Option<usize>,
+        to: Option<apps::DragTo>,
+    ) -> Result<()> {
+        let look = self.look();
+        let Some(e) = look.entries.get(entry).cloned() else {
+            return Ok(());
+        };
+        let shown: Vec<String> = look
+            .entries
+            .iter()
+            .filter(|e| e.pin.is_none() && e.kind == Kind::App)
+            .filter_map(|e| e.program.clone())
+            .collect();
+        drop(look);
+        match (to, pin) {
+            (Some(apps::DragTo::Pin(to)), Some(pin)) if to != pin => {
+                let known = self.pins.borrow().get(pin).cloned();
+                self.change_pins(|pins| {
+                    if pins.get(pin) == known.as_ref() {
+                        let moved = pins.remove(pin);
+                        pins.insert(to.min(pins.len()), moved);
+                    }
+                })
+            }
+            // a running app let go among the pins: pinned there (as "Pin to taskbar" of its menu)
+            (Some(apps::DragTo::Pin(to)), None) => {
+                let Some(program) = e.program.clone() else {
+                    return Ok(());
+                };
+                let new = Pin {
+                    path: Some(program),
+                    name: Some(e.name.clone()),
+                    ..Default::default()
+                };
+                self.change_pins(|pins| pins.insert(to.min(pins.len()), new))
+            }
+            // among the running apps that are not pinned, for this run
+            (Some(apps::DragTo::Running(to)), None) => {
+                if let Some(program) = &e.program {
+                    *self.running_order.borrow_mut() = apps::moved_running(&shown, program, to);
                     self.update_apps()?;
                 }
+                Ok(())
             }
-            _ => {}
+            _ => Ok(()),
         }
-        // the icons go back to their places, or to the new ones
-        self.build()?;
-        Ok(true)
+    }
+
+    /// The icon of a dragged app let go slides from `held` (pixels, where it was let go) to its new place.
+    fn slide_in(&self, moved: &Entry, held: Vector2) -> Result<()> {
+        let speed = self.window.ui().speed();
+        let (look, Some(l)) = (self.look(), self.layers()) else {
+            return Ok(());
+        };
+        // an app by its program (a space or a line has none: it is simply in its place)
+        if moved.kind != Kind::App || moved.program.is_none() {
+            return Ok(());
+        }
+        let same = |e: &Entry| e.kind == Kind::App && e.program == moved.program;
+        let Some(i) = look.entries.iter().position(same) else {
+            return Ok(());
+        };
+        let Some(layer) = l.apps.get(i) else {
+            return Ok(());
+        };
+        let v = layer.visual()?;
+        let o = v.Offset()?;
+        let to = Vector2 { X: o.X, Y: o.Y };
+        self.window.to_top(&v)?;
+        motion::slide(&v, held, to, DRAG_GLIDE * speed)
+    }
+
+    /// The first showing of the dock, with all it shows already read.
+    fn show_first(&self) -> Result<()> {
+        self.window.stop_timer(FIRST);
+        if self.first_shown.replace(true) {
+            return Ok(());
+        }
+        let ms = self.made.elapsed().as_millis();
+        crate::diag::write("Dock", &format!("shown {ms} ms after the start"));
+        self.apply_visible()
     }
 
     /// Shown unless an app is full screen or auto-hide took it away.
     fn apply_visible(&self) -> Result<()> {
-        let show = !self.away_full.get() && !self.away_hidden.get();
+        let show = self.first_shown.get() && !self.away_full.get() && !self.away_hidden.get();
         if show == self.window.visible() {
             return Ok(());
         }
@@ -4457,6 +4653,7 @@ impl Dock {
                         from: self.along(x, y),
                         moving: false,
                         part: None,
+                        slot: None,
                     }));
                     self.window.capture();
                 } else if let Some(part) = self.part_at(b, x, y) {
@@ -4466,6 +4663,7 @@ impl Dock {
                         from: self.along(x, y),
                         moving: false,
                         part: Some(part),
+                        slot: None,
                     }));
                     self.window.capture();
                 }
@@ -4556,6 +4754,14 @@ impl Dock {
                 self.update_status()?;
                 self.update_tray()
             }
+            Event::Timer(TRAY_GLIDE) => self.tray_glide(),
+            Event::Timer(FIRST) => {
+                let ready = self.watch.ready() && self.resized.get().elapsed() >= FIRST_STILL;
+                if ready || self.made.elapsed() >= FIRST_LATEST {
+                    self.show_first()?;
+                }
+                Ok(())
+            }
             Event::Timer(CYCLE) => self.cycle_step(),
             Event::Timer(TICK) => {
                 // a copy: Windows can end the session in the middle of the check
@@ -4641,6 +4847,7 @@ impl Dock {
                 let old = self.look();
                 let (s, entries) = (old.settings.clone(), old.entries.clone());
                 let new = Look::new(s, entries, scale, None);
+                new.keep_marks(&old);
                 *self.look.borrow_mut() = Rc::new(new);
                 self.read_tray(scale);
                 self.build()

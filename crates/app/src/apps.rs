@@ -275,68 +275,89 @@ pub fn entries(pins: &[Pin], windows: Vec<TaskWindow>, all: &dyn Programs) -> Ve
     list
 }
 
-/// Where a dragged pin goes when let go at `x`: its new index among the pins, and where the line between icons is drawn.
-/// `places` are the icons of `entries`; the pins are left of the other apps.
-pub fn drop_place(
+/// Where a dragged app goes when let go.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DragTo {
+    /// Its index among the pins (the pins without it): a pin moves there, a running app is pinned there.
+    Pin(usize),
+    /// Its index among the running apps that are not pinned (without it).
+    Running(usize),
+}
+
+/// Where the dragged entry goes when let go at `x`, and its slot: before which of the other entries (the entries without
+/// it, in their order) it is put. `places` are the icons of `entries` lying along the dock; the pins are left of the
+/// other apps. A pin stays among the pins; a running app goes among the running ones or, let go among the pins, is
+/// pinned there (`PinPlace` of the original, which only moved it among the running ones).
+pub fn drag_place(
     entries: &[Entry],
     places: &[ui::Rect],
-    moved: usize,
+    dragged: usize,
     x: f32,
-) -> Option<(usize, f32)> {
-    let others: Vec<(usize, &ui::Rect)> = entries
-        .iter()
-        .zip(places)
-        .filter_map(|(e, r)| e.pin.filter(|&p| p != moved).map(|p| (p, r)))
+) -> Option<(DragTo, usize)> {
+    let moved = entries.get(dragged)?;
+    let others: Vec<usize> = (0..entries.len().min(places.len()))
+        .filter(|&i| i != dragged)
         .collect();
-    let (_, last) = others.last()?;
-    // the pins after the moved one move one place to the left
-    let index = |p: usize| if p > moved { p - 1 } else { p };
-    let gap = |r: &ui::Rect| {
-        places
-            .iter()
-            .find(|o| o.x > r.x)
-            .map_or(0.0, |o| (o.x - r.x - r.w) / 2.0)
-    };
-    Some(match others.iter().find(|(_, r)| r.x + r.w / 2.0 > x) {
-        Some((p, r)) => (index(*p), r.x - gap(last)),
-        None => (others.len(), last.x + last.w + gap(last)),
-    })
+    let pins = others.iter().filter(|&&i| entries[i].pin.is_some()).count();
+    let slot = others
+        .iter()
+        .position(|&i| places[i].x + places[i].w / 2.0 > x)
+        .unwrap_or(others.len());
+    if moved.pin.is_some() {
+        let slot = slot.min(pins);
+        return Some((DragTo::Pin(slot), slot));
+    }
+    moved.program.as_ref()?;
+    // right after the last pin it stays a running app (the place looks the same): pinned only among the pins
+    if slot < pins {
+        return Some((DragTo::Pin(slot), slot));
+    }
+    let running = others[pins..slot]
+        .iter()
+        .filter(|&&i| entries[i].kind == Kind::App && entries[i].program.is_some())
+        .count();
+    Some((DragTo::Running(running), slot))
 }
 
-/// Where a dragged running app that is not pinned goes among those (`PinPlace` with `pinned: false`): how many of them
-/// are before the mouse (itself counted, as the original), and where the line goes.
-pub fn running_place(entries: &[Entry], places: &[ui::Rect], x: f32) -> Option<(usize, f32)> {
-    let running: Vec<&ui::Rect> = entries
-        .iter()
-        .zip(places)
-        .filter(|(e, _)| e.pin.is_none() && e.kind == Kind::App && e.program.is_some())
-        .map(|(_, r)| r)
-        .collect();
-    let last = running.last()?;
-    let gap = |r: &ui::Rect| {
-        places
-            .iter()
-            .find(|o| o.x > r.x)
-            .map_or(0.0, |o| (o.x - r.x - r.w) / 2.0)
+/// How far the entry `i` moves along the dock while `dragged` is held over `slot` (see `drag_place`): the entries after
+/// the dragged one close its place, those from the slot on open a gap for it.
+pub fn drag_shift(places: &[ui::Rect], dragged: usize, slot: usize, i: usize) -> f32 {
+    let (Some(d), Some(_)) = (places.get(dragged), places.get(i)) else {
+        return 0.0;
     };
-    Some(match running.iter().position(|r| r.x + r.w / 2.0 > x) {
-        Some(i) => (i, running[i].x - gap(last)),
-        None => (running.len(), last.x + last.w + gap(last)),
-    })
+    if i == dragged {
+        return 0.0;
+    }
+    // its own width and the gap after it (before it when it is the last)
+    let gap = match (
+        places.get(dragged + 1),
+        dragged.checked_sub(1).and_then(|p| places.get(p)),
+    ) {
+        (Some(n), _) => n.x - d.x - d.w,
+        (None, Some(p)) => d.x - p.x - p.w,
+        _ => 0.0,
+    };
+    let step = d.w + gap.max(0.0);
+    // its index among the others
+    let at = if i > dragged { i - 1 } else { i };
+    let mut shift = 0.0;
+    if i > dragged {
+        shift -= step;
+    }
+    if at >= slot {
+        shift += step;
+    }
+    shift
 }
 
-/// The new order of the running apps that are not pinned (`MoveRunning`): `shown` are their programs now.
+/// The new order of the running apps that are not pinned: `shown` are their programs now, `program` is put at `index`
+/// among the others.
 pub fn moved_running(shown: &[String], program: &str, index: usize) -> Vec<String> {
     let mut order: Vec<String> = shown
         .iter()
         .filter(|p| !p.eq_ignore_ascii_case(program))
         .cloned()
         .collect();
-    let from = shown.iter().position(|p| p.eq_ignore_ascii_case(program));
-    let index = match from {
-        Some(f) if f < index => index - 1,
-        _ => index,
-    };
     order.insert(index.min(order.len()), program.to_string());
     order
 }
@@ -365,9 +386,9 @@ mod tests {
     #[test]
     fn running_apps_move() {
         let shown = ["a", "b", "c"].map(String::from);
-        assert_eq!(moved_running(&shown, "a", 3), ["b", "c", "a"]);
+        assert_eq!(moved_running(&shown, "a", 2), ["b", "c", "a"]);
         assert_eq!(moved_running(&shown, "c", 0), ["c", "a", "b"]);
-        assert_eq!(moved_running(&shown, "b", 2), ["a", "b", "c"]);
+        assert_eq!(moved_running(&shown, "b", 1), ["a", "b", "c"]);
         let app = |p: &str, pin| Entry {
             program: Some(p.into()),
             pin,
@@ -382,31 +403,58 @@ mod tests {
         order_running(&mut list, &["c".into(), "a".into()]);
         let names: Vec<_> = list.iter().map(|e| e.program.clone().unwrap()).collect();
         assert_eq!(names, ["p", "c", "a", "b"]);
-        let places: Vec<ui::Rect> = (0..4)
-            .map(|i| ui::Rect::new(i as f32 * 50.0, 0.0, 40.0, 40.0))
-            .collect();
-        assert_eq!(running_place(&list, &places, 0.0).map(|p| p.0), Some(0));
-        assert_eq!(running_place(&list, &places, 125.0).map(|p| p.0), Some(2));
-        assert_eq!(running_place(&list, &places, 999.0), Some((3, 190.0)));
     }
 
     #[test]
-    fn a_pin_moves() {
-        let pin = |p| Entry {
-            pin: Some(p),
-            ..Entry::default()
+    fn a_dragged_app_finds_its_place() {
+        let app = |pin| Entry {
+            program: Some("x".into()),
+            pin,
+            ..Default::default()
         };
-        let entries = [pin(0), pin(1), pin(2), Entry::default()];
+        // two pins, two running apps, 50 apart
+        let entries = [app(Some(0)), app(Some(1)), app(None), app(None)];
         let places: Vec<ui::Rect> = (0..4)
             .map(|i| ui::Rect::new(i as f32 * 50.0, 0.0, 40.0, 40.0))
             .collect();
-        // the first one after the second
-        assert_eq!(drop_place(&entries, &places, 0, 90.0), Some((1, 95.0)));
-        // the last one to the front
-        assert_eq!(drop_place(&entries, &places, 2, 5.0), Some((0, -5.0)));
-        // to the end, past the running app
-        assert_eq!(drop_place(&entries, &places, 0, 300.0), Some((2, 145.0)));
-        assert_eq!(drop_place(&entries[..1], &places, 0, 5.0), None);
+        // the first pin after the second
+        assert_eq!(
+            drag_place(&entries, &places, 0, 90.0),
+            Some((DragTo::Pin(1), 1))
+        );
+        // a pin stays among the pins
+        assert_eq!(
+            drag_place(&entries, &places, 0, 300.0),
+            Some((DragTo::Pin(1), 1))
+        );
+        // a running app among the pins: pinned there
+        assert_eq!(
+            drag_place(&entries, &places, 3, 5.0),
+            Some((DragTo::Pin(0), 0))
+        );
+        assert_eq!(
+            drag_place(&entries, &places, 3, 30.0),
+            Some((DragTo::Pin(1), 1))
+        );
+        // right after the pins it stays running, first
+        assert_eq!(
+            drag_place(&entries, &places, 3, 80.0),
+            Some((DragTo::Running(0), 2))
+        );
+        // the first running app to the end
+        assert_eq!(
+            drag_place(&entries, &places, 2, 999.0),
+            Some((DragTo::Running(1), 3))
+        );
+        // the others make room: the last one held over the front
+        let shifts: Vec<f32> = (0..4).map(|i| drag_shift(&places, 3, 0, i)).collect();
+        assert_eq!(shifts, [50.0, 50.0, 50.0, 0.0]);
+        // the first one held over the end
+        let shifts: Vec<f32> = (0..4).map(|i| drag_shift(&places, 0, 3, i)).collect();
+        assert_eq!(shifts, [0.0, -50.0, -50.0, -50.0]);
+        // held over its own place: nothing moves
+        let shifts: Vec<f32> = (0..4).map(|i| drag_shift(&places, 1, 1, i)).collect();
+        assert_eq!(shifts, [0.0; 4]);
     }
 
     struct Fake;

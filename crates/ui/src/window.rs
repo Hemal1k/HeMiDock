@@ -645,6 +645,13 @@ impl Window {
         self.content.Children()?.InsertAtTop(v)
     }
 
+    /// Over all the others (a dragged icon).
+    pub fn to_top(&self, v: &Visual) -> Result<()> {
+        let all = self.content.Children()?;
+        all.Remove(v)?;
+        all.InsertAtTop(v)
+    }
+
     pub fn clear(&self) -> Result<()> {
         self.content.Children()?.RemoveAll()
     }

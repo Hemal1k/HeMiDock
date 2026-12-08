@@ -344,40 +344,43 @@ impl SecondDock {
                 .map(|(x, y)| if places.vertical { y } else { x });
             let zoom =
                 |r: &Rect| along.map_or(1.0, |a| look.sizes.magnified(a - places.middle(*r)));
-            let dragged = self.drag.get().filter(|d| d.3);
+            // the dragged icon follows the mouse, the others make room where it goes (as on the main dock)
+            let dragged = self.drag.get().filter(|d| d.3).zip(self.mouse.get());
+            let lying = places.lying(&places.apps);
+            let held = dragged.map(|((entry, _, _, _), (mx, my))| {
+                let along = if places.vertical { my } else { mx };
+                let slot = crate::apps::drag_place(&look.entries, &lying, entry, along);
+                (entry, along, slot.map_or(entry, |(_, slot)| slot))
+            });
+            let moved = |r: &Rect, along: f32| {
+                if places.vertical {
+                    Rect::new(r.x, along, r.w, r.h)
+                } else {
+                    Rect::new(along, r.y, r.w, r.h)
+                }
+            };
             for (i, r) in places.apps.iter().enumerate() {
-                // the dragged pin follows the mouse, a line shows where it goes
-                if let (Some((entry, pin, _, _)), Some((mx, my))) = (dragged, self.mouse.get())
-                    && entry == i
-                {
-                    let along = if places.vertical { my } else { mx };
-                    let lying = places.lying(&places.apps);
-                    let l = lying[i];
-                    let at = (along - l.w / 2.0).clamp(0.0, places.width - l.w);
-                    let moved = if places.vertical {
-                        Rect::new(r.x, at, r.w, r.h)
-                    } else {
-                        Rect::new(at, r.y, r.w, r.h)
-                    };
-                    p.at(moved.x, moved.y, |p| match &own {
+                let r = match held {
+                    Some((entry, _, _)) if entry == i => continue,
+                    Some((entry, _, slot)) => moved(
+                        r,
+                        lying[i].x + crate::apps::drag_shift(&lying, entry, slot, i),
+                    ),
+                    None => *r,
+                };
+                p.zoomed(zoom(&r), r.x + r.w / 2.0, r.y + r.h / 2.0, |p| {
+                    p.at(r.x, r.y, |p| match &own {
                         Some(icons) => look.app_with(p, i, r.w, r.h, &c, icons[i].as_ref()),
                         None => look.app(p, i, r.w, r.h, &c),
                     });
-                    let target = match pin {
-                        Some(pin) => crate::apps::drop_place(&look.entries, &lying, pin, along),
-                        None => crate::apps::running_place(&look.entries, &lying, along),
-                    };
-                    if let Some((_, line)) = target {
-                        let mark = if places.vertical {
-                            Rect::new(l.y, line - 1.0, look.sizes.slot, 2.0)
-                        } else {
-                            Rect::new(line - 1.0, l.y, 2.0, look.sizes.slot)
-                        };
-                        p.fill(mark, 1.0, c.accent);
-                    }
-                    continue;
-                }
-                p.zoomed(zoom(r), r.x + r.w / 2.0, r.y + r.h / 2.0, |p| {
+                });
+            }
+            if let Some((i, along, _)) = held
+                && let (Some(r), Some(l)) = (places.apps.get(i), lying.get(i))
+            {
+                let at = (along - l.w / 2.0).clamp(0.0, places.width - l.w);
+                let r = moved(r, at);
+                p.zoomed(1.1, r.x + r.w / 2.0, r.y + r.h / 2.0, |p| {
                     p.at(r.x, r.y, |p| match &own {
                         Some(icons) => look.app_with(p, i, r.w, r.h, &c, icons[i].as_ref()),
                         None => look.app(p, i, r.w, r.h, &c),
@@ -408,18 +411,45 @@ impl SecondDock {
             let items = d.items();
             let size = look.sizes.tray_icon;
             let dragged = self.tray_drag.get().filter(|t| t.moving);
+            let along = self
+                .mouse
+                .get()
+                .map(|(mx, my)| if places.vertical { my } else { mx });
+            // the others make room where the dragged one goes (as on the main dock)
+            let icons = places.lying(&places.tray);
+            let slot = dragged.zip(along).and_then(|(t, along)| {
+                let item = items.pinned.get(t.icon)?;
+                let others: Vec<String> = (items.pinned.iter().enumerate())
+                    .filter(|(i, _)| *i != t.icon)
+                    .map(|(_, i)| i.icon.identifier())
+                    .collect();
+                Some(match tray_drag::target(places, &items, along, &item.icon) {
+                    Some(Target::Before(Some(b))) => others
+                        .iter()
+                        .position(|o| *o == b.identifier())
+                        .unwrap_or(others.len()),
+                    Some(Target::Before(None) | Target::Arrow) => others.len(),
+                    None => t.icon,
+                })
+            });
             for (i, (r, item)) in places.tray.iter().zip(&items.pinned).enumerate() {
-                if dragged.is_some_and(|t| t.icon == i) {
-                    continue;
-                }
-                item.paint(p, *r, size, hot.level(Part::Tray(i)), c);
+                let by = match (dragged, slot) {
+                    (Some(t), _) if t.icon == i => continue,
+                    (Some(t), Some(slot)) => crate::apps::drag_shift(&icons, t.icon, slot, i),
+                    _ => 0.0,
+                };
+                let r = if places.vertical {
+                    Rect::new(r.x, r.y + by, r.w, r.h)
+                } else {
+                    Rect::new(r.x + by, r.y, r.w, r.h)
+                };
+                item.paint(p, r, size, hot.level(Part::Tray(i)), c);
             }
-            // the dragged icon at the mouse, a line where it goes
-            if let (Some(t), Some((mx, my))) = (dragged, self.mouse.get())
+            // the dragged icon at the mouse, a little bigger
+            if let (Some(t), Some(along)) = (dragged, along)
                 && let (Some(item), Some(cell)) =
                     (items.pinned.get(t.icon), places.tray.get(t.icon))
             {
-                let along = if places.vertical { my } else { mx };
                 let side = size + 10.0;
                 let ghost = if places.vertical {
                     Rect::new(
@@ -436,28 +466,11 @@ impl SecondDock {
                         side,
                     )
                 };
-                p.at(ghost.x, ghost.y, |p| {
-                    item.paint(p, Rect::new(0.0, 0.0, side, side), size, 0.0, c);
+                p.zoomed(1.1, ghost.x + side / 2.0, ghost.y + side / 2.0, |p| {
+                    p.at(ghost.x, ghost.y, |p| {
+                        item.paint(p, Rect::new(0.0, 0.0, side, side), size, 0.0, c);
+                    });
                 });
-                let icons = places.lying(&places.tray);
-                let line = match tray_drag::target(places, &items, along, &item.icon) {
-                    Some(Target::Before(Some(b))) => items
-                        .pinned
-                        .iter()
-                        .zip(&icons)
-                        .find(|(i, _)| i.icon.identifier() == b.identifier())
-                        .map(|(_, r)| (r.x - 1.0, r.y, r.h)),
-                    Some(Target::Before(None)) => icons.last().map(|r| (r.x + r.w, r.y, r.h)),
-                    _ => None,
-                };
-                if let Some((x, y, h)) = line {
-                    let mark = if places.vertical {
-                        Rect::new(y, x, h, 2.0)
-                    } else {
-                        Rect::new(x, y, 2.0, h)
-                    };
-                    p.fill(mark, 1.0, c.accent);
-                }
             }
             if let Some(r) = places.arrow {
                 crate::tray::paint_arrow(p, r, look.settings.dock_position, c.text);
@@ -817,16 +830,15 @@ impl SecondDock {
                 let on_bin = self.under(x, y) == Some(Part::Extra(Extra::Bin));
                 if let Some(d) = self.dock() {
                     let look = d.look();
-                    let place = self.places.borrow().as_ref().and_then(|p| {
+                    let to = self.places.borrow().as_ref().and_then(|p| {
                         let lying = p.lying(&p.apps);
-                        match pin {
-                            Some(pin) => crate::apps::drop_place(&look.entries, &lying, pin, along),
-                            None => crate::apps::running_place(&look.entries, &lying, along),
-                        }
+                        crate::apps::drag_place(&look.entries, &lying, entry, along)
+                            .map(|(to, _)| to)
                     });
-                    match (pin, place) {
+                    drop(look);
+                    match pin {
                         // onto the Recycle Bin: unpinned
-                        (Some(pin), _) if on_bin => {
+                        Some(pin) if on_bin => {
                             let known = d.pins.borrow().get(pin).cloned();
                             d.change_pins(|pins| {
                                 if pins.get(pin) == known.as_ref() {
@@ -834,29 +846,8 @@ impl SecondDock {
                                 }
                             })?;
                         }
-                        (Some(pin), Some((to, _))) if to != pin => d.change_pins(|pins| {
-                            let moved = pins.remove(pin);
-                            pins.insert(to.min(pins.len()), moved);
-                        })?,
-                        // among the running apps that are not pinned, for this run
-                        (None, Some((to, _))) => {
-                            let shown: Vec<String> = look
-                                .entries
-                                .iter()
-                                .filter(|e| e.pin.is_none() && e.kind == crate::apps::Kind::App)
-                                .filter_map(|e| e.program.clone())
-                                .collect();
-                            if let Some(program) =
-                                look.entries.get(entry).and_then(|e| e.program.clone())
-                            {
-                                *d.running_order.borrow_mut() =
-                                    crate::apps::moved_running(&shown, &program, to);
-                                d.update_apps()?;
-                            }
-                        }
-                        _ => {}
+                        _ => d.put_dragged(entry, pin, to)?,
                     }
-                    drop(look);
                     // all docks drawn again with the new order (or the pin back in its place)
                     d.build()?;
                 }
