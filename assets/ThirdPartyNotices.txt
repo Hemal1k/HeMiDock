@@ -1,8 +1,8 @@
 HeMiDock – third party notices
 
 HeMiDock uses the components below. Their licenses are kept by their authors. The Rust crates are used under the MIT
-license (the one offered for crates licensed "MIT OR Apache-2.0" or "Unlicense OR MIT") and foldhash under the zlib
-license; their copyright notices and both license texts follow the list. The license of ManagedShell, on whose code
+license (the one offered for crates licensed "MIT OR Apache-2.0" or "Unlicense OR MIT"), the others under their own
+license; their copyright notices and the license texts follow the list. The license of ManagedShell, on whose code
 parts of HeMiDock are based, is printed in full at the end of this file.
 
 - ManagedShell – the notification area, the windows of apps and the app bar follow its code
@@ -51,17 +51,24 @@ Rust crates in HeMiDock.exe:
 Rust crates – copyright notices
 ==================================================================================================================
 
-equivalent: Copyright (c) 2016--2023 the indexmap-rs developers
+equivalent: Copyright (c) 2016--2023 the equivalent developers
+foldhash: Copyright (c) 2024 Orson Peters
 hashbrown: Copyright (c) 2016 Amanieu d'Antras
-indexmap: Copyright (c) 2016--2017 the indexmap-rs developers
+indexmap: Copyright (c) 2016--2017 the indexmap developers
 itoa: Copyright (c) David Tolnay
 memchr: Copyright (c) 2015 Andrew Gallant
 serde_core: Copyright (c) Erick Tryzelaar and David Tolnay
 serde_json: Copyright (c) the serde_json developers
-windows, windows-collections, windows-core, windows-future, windows-link, windows-numerics, windows-result,
-windows-strings, windows-threading: Copyright (c) Microsoft Corporation.
+windows: Copyright (c) Microsoft Corporation.
+windows-collections: Copyright (c) Microsoft Corporation.
+windows-core: Copyright (c) Microsoft Corporation.
+windows-future: Copyright (c) Microsoft Corporation.
+windows-link: Copyright (c) Microsoft Corporation.
+windows-numerics: Copyright (c) Microsoft Corporation.
+windows-result: Copyright (c) Microsoft Corporation.
+windows-strings: Copyright (c) Microsoft Corporation.
+windows-threading: Copyright (c) Microsoft Corporation.
 zmij: Copyright (c) David Tolnay
-foldhash: Copyright (c) 2024 Orson Peters
 
 ==================================================================================================================
 MIT License (all crates above except foldhash)
@@ -81,23 +88,25 @@ COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER I
 OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ==================================================================================================================
-zlib License (foldhash)
+Zlib License (foldhash)
 ==================================================================================================================
-
 Copyright (c) 2024 Orson Peters
 
-This software is provided 'as-is', without any express or implied warranty. In no event will the authors be held liable
-for any damages arising from the use of this software.
+This software is provided 'as-is', without any express or implied warranty. In
+no event will the authors be held liable for any damages arising from the use of
+this software.
 
-Permission is granted to anyone to use this software for any purpose, including commercial applications, and to alter
-it and redistribute it freely, subject to the following restrictions:
+Permission is granted to anyone to use this software for any purpose, including
+commercial applications, and to alter it and redistribute it freely, subject to
+the following restrictions:
 
-1. The origin of this software must not be misrepresented; you must not claim that you wrote the original software. If
-   you use this software in a product, an acknowledgment in the product documentation would be appreciated but is not
-   required.
+1. The origin of this software must not be misrepresented; you must not claim
+    that you wrote the original software. If you use this software in a product,
+    an acknowledgment in the product documentation would be appreciated but is
+    not required.
 
-2. Altered source versions must be plainly marked as such, and must not be misrepresented as being the original
-   software.
+2. Altered source versions must be plainly marked as such, and must not be
+    misrepresented as being the original software.
 
 3. This notice may not be removed or altered from any source distribution.
 
