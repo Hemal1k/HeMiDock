@@ -1,7 +1,9 @@
 HeMiDock – third party notices
 
-HeMiDock uses the components below. Their licenses are kept by their authors; the full texts are linked, and the
-license of ManagedShell, on whose code parts of HeMiDock are based, is printed in full at the end of this file.
+HeMiDock uses the components below. Their licenses are kept by their authors. The Rust crates are used under the MIT
+license (the one offered for crates licensed "MIT OR Apache-2.0" or "Unlicense OR MIT") and foldhash under the zlib
+license; their copyright notices and both license texts follow the list. The license of ManagedShell, on whose code
+parts of HeMiDock are based, is printed in full at the end of this file.
 
 - ManagedShell – the notification area, the windows of apps and the app bar follow its code
   https://github.com/cairoshell/ManagedShell – Apache License 2.0 (notice and full text below)
@@ -44,6 +46,60 @@ Rust crates in HeMiDock.exe:
 - zmij 1.0.23 – MIT
   https://github.com/dtolnay/zmij
 
+
+==================================================================================================================
+Rust crates – copyright notices
+==================================================================================================================
+
+equivalent: Copyright (c) 2016--2023 the indexmap-rs developers
+hashbrown: Copyright (c) 2016 Amanieu d'Antras
+indexmap: Copyright (c) 2016--2017 the indexmap-rs developers
+itoa: Copyright (c) David Tolnay
+memchr: Copyright (c) 2015 Andrew Gallant
+serde_core: Copyright (c) Erick Tryzelaar and David Tolnay
+serde_json: Copyright (c) the serde_json developers
+windows, windows-collections, windows-core, windows-future, windows-link, windows-numerics, windows-result,
+windows-strings, windows-threading: Copyright (c) Microsoft Corporation.
+zmij: Copyright (c) David Tolnay
+foldhash: Copyright (c) 2024 Orson Peters
+
+==================================================================================================================
+MIT License (all crates above except foldhash)
+==================================================================================================================
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
+rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit
+persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+==================================================================================================================
+zlib License (foldhash)
+==================================================================================================================
+
+Copyright (c) 2024 Orson Peters
+
+This software is provided 'as-is', without any express or implied warranty. In no event will the authors be held liable
+for any damages arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose, including commercial applications, and to alter
+it and redistribute it freely, subject to the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not claim that you wrote the original software. If
+   you use this software in a product, an acknowledgment in the product documentation would be appreciated but is not
+   required.
+
+2. Altered source versions must be plainly marked as such, and must not be misrepresented as being the original
+   software.
+
+3. This notice may not be removed or altered from any source distribution.
 
 ==================================================================================================================
 ManagedShell – NOTICE
