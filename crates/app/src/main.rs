@@ -1,4 +1,5 @@
-//! HeMiDock in Rust: a try-out next to the real HeMiDock.
+//! HeMiDock: a replacement of the Windows taskbar – the dock, the top bar, Start, the control center, the calendar and
+//! the window manager.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod apps;
@@ -103,7 +104,10 @@ fn options() -> Option<Options> {
             "--startup" => o.startup = true,
             // started by the installer after an update: like the start at sign-in, nothing when a dock runs already
             "--after-update" => o.startup = true,
+            // tests only: never in a released build
+            #[cfg(not(feature = "production"))]
             "--cycle" => o.cycle = true,
+            #[cfg(not(feature = "production"))]
             "--simulate" => system::simulate(&args.next()?),
             "--measure" | "--timing" => {}
             "--seconds" => o.seconds = Some(args.next()?.parse().ok()?),

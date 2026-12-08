@@ -1,6 +1,6 @@
 //! The start at sign-in and "Pin to Start" in Explorer (`Autostart` and `ExplorerVerb` of the original), under the names
-//! of HeMiDock. Only the production build writes them: the test version would take them away from the original
-//! (docs/06_OTEVRENE_OTAZKY.md, answer of 2026-12-06), so there everything here does nothing.
+//! of HeMiDock. Only the production build writes them: a test build would take them away from the installed dock, so
+//! there everything here does nothing.
 
 use logic::brand::PRODUCTION;
 use windows::Win32::System::Registry::{

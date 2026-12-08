@@ -1,9 +1,14 @@
+/build
 /target
-/testdata/config
-*.bak
-testdata/Backup/
-testdata/config/last-version.txt
-/testdata/baseline
-/testdata/shots
-/testdata/*.txt
 /releases
+*.bak
+# own notes, test data and the scripts of the test runs on this PC (not part of the project)
+docs/
+/testdata
+/tools
+/CLAUDE.md
+/STATUS.md
+/ZADANI.md
+/build.ps1
+/try.ps1
+/test-taskbar.ps1

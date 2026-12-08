@@ -8,7 +8,7 @@ name = "HeMiDock"
 path = "src/main.rs"
 
 [features]
-# the build that replaces the original: its names, data folder, start at sign-in and updates (docs/09_PRECHOD_NA_RUST.md)
+# the build that replaces the original: its names, data folder, start at sign-in and updates
 production = ["logic/production", "config/production"]
 
 [dependencies]

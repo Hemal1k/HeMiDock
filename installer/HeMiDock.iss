@@ -1,27 +1,22 @@
-﻿; HeMiDock installer for the Rust version (Inno Setup 6), drawn from installer\HeMiDock.iss of the original. A DRAFT for step 3
-; of docs\09_PRECHOD_NA_RUST.md: nothing builds or releases it yet. By hand:
-;   .\build.ps1 -Production
-;   ISCC /DAppVersion=2.0.0 installer\HeMiDock.iss
-; The same AppId, folders, registry values and switches as the original, so it installs over it (an update) and the
-; updater of the original finds it. What goes: the checks and downloads of the .NET Runtime and the Windows App Runtime –
-; the Rust dock is one exe without them; the files of the .NET version are deleted before the new ones come.
+﻿; HeMiDock installer (Inno Setup 6), built by release.ps1:
+;   ISCC /DAppVersion=2.0.0 /DAppExe=<HeMiDock.exe> [/DAppExeArm=<HeMiDock.exe for ARM64>] /DOutputDir=<folder>
+; The same AppId, folders, registry values and switches as the earlier .NET versions, so it installs over them (an
+; update) and their updater finds it. The files of the .NET version are deleted before the new ones come.
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
 #endif
-#ifndef SourceDir
-  #define SourceDir "..\build\production\out"
+#ifndef AppExe
+  #define AppExe "..\build\release\HeMiDock.exe"
 #endif
-#ifndef SourceDirArm
-  #define SourceDirArm ""
+#ifndef AppExeArm
+  #define AppExeArm ""
 #endif
 #ifndef OutputDir
-  ; the installers of all versions side by side in releases (the user's wish 2026-12-07; outside git)
-  #define OutputDir "..\releases"
+  #define OutputDir "..\build\dist"
 #endif
-; the name with the version there; a release for GitHub passes /DOutputName=HeMiDock-Setup (the name the updater looks for)
 #ifndef OutputName
-  #define OutputName "HeMiDock-Setup-" + AppVersion
+  #define OutputName "HeMiDock-Setup"
 #endif
 
 [Setup]
@@ -86,12 +81,13 @@ Type: filesandordirs; Name: "{app}\runtimes"
 Type: filesandordirs; Name: "{app}\Microsoft.UI.Xaml"
 
 [Files]
-#if SourceDirArm != ""
-Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Check: not IsArm64
-Source: "{#SourceDirArm}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Check: IsArm64
+#if AppExeArm != ""
+Source: "{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion; Check: not IsArm64
+Source: "{#AppExeArm}"; DestDir: "{app}"; DestName: "HeMiDock.exe"; Flags: ignoreversion; Check: IsArm64
 #else
-Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
 #endif
+Source: "..\assets\ThirdPartyNotices.txt"; DestDir: "{app}\Assets"; Flags: ignoreversion
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked

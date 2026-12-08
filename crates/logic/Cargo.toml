@@ -4,5 +4,5 @@ version.workspace = true
 edition.workspace = true
 
 [features]
-# the names and the data folder of HeMiDock, which this build replaces (docs/09_PRECHOD_NA_RUST.md)
+# the names and the data folder of HeMiDock, which this build replaces
 production = []

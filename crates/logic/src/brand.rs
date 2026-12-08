@@ -1,8 +1,7 @@
-//! The names of the program: HeMiDock everywhere (asked 2026-12-06), in the test build too – it stays apart from the
-//! original by its own folder (`the project folder`, the build in `the build folder`) and its test
-//! data, and the two never run at once (the same mutex lets only one start). With the feature `production` the program
-//! also takes what HeMiDock keeps outside itself: its data folder, the start at sign-in, the verb of Explorer and the
-//! updates (docs/09_PRECHOD_NA_RUST.md, step 2).
+//! The names of the program: HeMiDock everywhere, in the test build too – it stays apart from the installed dock by the
+//! folder of its exe and its test data (`testdata\config`), and the two never run at once (the same mutex lets only one
+//! start). With the feature `production` the program also takes what HeMiDock keeps outside itself: its data folder, the
+//! start at sign-in, the verb of Explorer and the updates.
 
 /// Built to replace the original (`cargo build --features production`).
 pub const PRODUCTION: bool = cfg!(feature = "production");
