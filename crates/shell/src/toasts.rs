@@ -45,25 +45,18 @@ thread_local! {
     static APPS: RefCell<HashMap<isize, Watch>> = RefCell::default();
 }
 
-/// An app moves its notification window back into its corner, also many times in a row while it slides it in or a
-/// notification joins: it is not moved back each time then (the two would fight and the window would flicker), but
-/// once, when the app has left it alone for a moment.
+/// Steam slides its notification window in and out in its own corner, moving it every frame (about 0.3 s, measured
+/// 2026-12-08), also back there after it was moved: moved at once, the window jumped between the clock and the corner.
+/// So the window of an app is left alone while the app moves it, and moved once when it has been still for `STILL`.
 struct Watch {
-    /// The first move of the app in this run of moves, and how many there were.
-    since: std::time::Instant,
-    moves: u8,
     /// The last move of the app.
     last: std::time::Instant,
-    /// Waiting for the app to leave the window alone (`settle`).
-    waiting: bool,
 }
 
-/// Moves of an app within `RUN` that are followed at once; more wait until it has been still for `STILL`.
-const FOLLOWED: u8 = 2;
-const RUN: std::time::Duration = std::time::Duration::from_millis(600);
-const STILL: std::time::Duration = std::time::Duration::from_millis(200);
+/// Steam moves its window every 16 ms while it slides it: this much stillness ends the slide.
+const STILL: std::time::Duration = std::time::Duration::from_millis(70);
 /// How often the waiting windows are looked at (the hook thread).
-const TICK_MS: u32 = 50;
+const TICK_MS: u32 = 15;
 
 /// The place used now (`ToastPlace` of the original): automatic = at the clock of a bottom dock, top right with the top
 /// bar, otherwise where Windows has them; at the clock only where a pop-up fits above or below it.
@@ -193,8 +186,8 @@ unsafe extern "system" fn on_event(
     }
 }
 
-/// The notification window of Steam or Teams was shown or moved: followed at once, unless the app keeps moving it
-/// (then once it is still, `settle`). The own move comes back as an event: nothing to do then.
+/// The notification window of Steam or Teams was shown or moved by the app: it goes to its place once the app leaves it
+/// alone (`settle`). The own move comes back as an event: nothing to do then.
 fn app_moved(h: HWND) {
     let Some((x, y)) = target(h, 0.0) else { return };
     let mut r = RECT::default();
@@ -202,45 +195,29 @@ fn app_moved(h: HWND) {
     if unsafe { GetWindowRect(h, &mut r) }.is_err() || (r.left == x && r.top == y) {
         return;
     }
-    let now = std::time::Instant::now();
-    let follow = APPS.with_borrow_mut(|apps| {
+    let last = std::time::Instant::now();
+    APPS.with_borrow_mut(|apps| {
         if apps.len() > 50 {
             // SAFETY: a plain call; windows that are gone go
             apps.retain(|&w, _| unsafe { IsWindow(Some(HWND(w as _))) }.as_bool());
         }
-        let w = apps.entry(h.0 as isize).or_insert(Watch {
-            since: now,
-            moves: 0,
-            last: now,
-            waiting: false,
-        });
-        if now.duration_since(w.since) > RUN && !w.waiting {
-            w.since = now;
-            w.moves = 0;
-        }
-        w.moves = w.moves.saturating_add(1);
-        w.last = now;
-        w.waiting = w.moves > FOLLOWED;
-        !w.waiting
+        apps.insert(h.0 as isize, Watch { last });
     });
-    if follow {
-        place(h, 0.0);
-    }
 }
 
 /// Every `TICK_MS` on the hook thread: the app windows left alone for `STILL` go to their place now, once.
 fn settle() {
     let now = std::time::Instant::now();
     let ready: Vec<isize> = APPS.with_borrow_mut(|apps| {
-        apps.iter_mut()
-            .filter(|(_, w)| w.waiting && now.duration_since(w.last) >= STILL)
-            .map(|(&h, w)| {
-                w.waiting = false;
-                w.since = now;
-                w.moves = 0;
-                h
-            })
-            .collect()
+        let ready: Vec<isize> = apps
+            .iter()
+            .filter(|(_, w)| now.duration_since(w.last) >= STILL)
+            .map(|(&h, _)| h)
+            .collect();
+        for h in &ready {
+            apps.remove(h);
+        }
+        ready
     });
     for h in ready {
         let h = HWND(h as _);
