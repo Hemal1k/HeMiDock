@@ -345,8 +345,8 @@ settings! {
     app_shortcuts AppShortcuts: bool = false,
     /// Live window thumbnails when hovering a running app.
     show_previews ShowPreviews: bool = true,
-    /// Strength of the shadow under the dock (%).
-    dock_shadow DockShadow: f64 = 35.0 in 0.0..=100.0,
+    /// The shadow around the dock and its windows: 0 = none (the default), more = the small soft shadow of Windows.
+    dock_shadow DockShadow: f64 = 0.0 in 0.0..=100.0,
     /// Thin outline around the dock. The line around the dock and around all windows of Windows (see WindowOutlines).
     dock_outline DockOutline: bool = true,
     /// Room between the ends of the dock and the first / last icon (px).
