@@ -15,6 +15,7 @@ mod dock;
 mod guide;
 mod items;
 mod layout;
+mod outside;
 mod own_picture;
 mod preview;
 mod prompt;

@@ -701,6 +701,8 @@ pub struct Dock {
     menu: Rc<Menu>,
     /// A press on the language or the drives closed their open menu: the click does not open it again.
     menu_closed: Cell<bool>,
+    /// When the dock last got the press of a button itself (the press seen by `outside` is then not needed).
+    last_down: Cell<Option<Instant>>,
     start: Rc<Start>,
     spotlight: Rc<Spotlight>,
     settings_window: Rc<crate::settings::window::SettingsWindow>,
@@ -792,6 +794,8 @@ const ZOOM_SOFT: f32 = 160.0;
 /// While the icons follow the mouse each step is smoothed over this many ms.
 const ZOOM_FOLLOW: f32 = 45.0;
 const TICK: usize = 1;
+/// A press of the mouse seen by `outside` while a pop-up is open.
+const OUTSIDE: usize = 11;
 /// A frame of the animation of the place of the window.
 const MOVE: usize = 10;
 /// Draws the small parts again while their highlight under the mouse changes.
@@ -872,6 +876,7 @@ impl Dock {
             window,
             menu: Menu::new(ui)?,
             menu_closed: Cell::default(),
+            last_down: Cell::default(),
             spotlight: Spotlight::new(ui, start.clone())?,
             theme: crate::theme_schedule::ThemeSchedule::start(),
             settings_window: crate::settings::window::SettingsWindow::new(ui)?,
@@ -4000,12 +4005,55 @@ impl Dock {
         {
             t.overflow.close_now();
         }
-        self.menu_closed.set(false);
         if self.menu.shown() {
             self.menu.hide();
             // the language, the drives or the system menu: their menu was open, the click only closes it
             self.menu_closed.set(keep == Keep::Menu);
         }
+    }
+
+    /// While a pop-up is open the presses of the mouse are watched everywhere (`outside`), else not.
+    fn watch_outside(&self) {
+        let overflow = self.tray().is_some_and(|t| t.overflow.shown());
+        let open = self.control.shown()
+            || self.calendar.shown()
+            || self.start.shown()
+            || self.menu.shown()
+            || overflow;
+        crate::outside::watch(open, self.window.hwnd(), OUTSIDE);
+    }
+
+    /// Presses seen by `outside`: one on the dock whose own message did not come closes the pop-ups as that message
+    /// would; one outside every window of the dock closes them all. The windows of the dock handle their own presses.
+    fn outside_presses(&self) {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GA_ROOT, GetAncestor, GetWindowThreadProcessId, WindowFromPoint,
+        };
+        self.window.stop_timer(OUTSIDE);
+        for (at, button) in crate::outside::take() {
+            // SAFETY: plain calls; they fail for a window that is gone.
+            let root = unsafe { GetAncestor(WindowFromPoint(at), GA_ROOT) };
+            if root == self.window.hwnd() {
+                let came = self
+                    .last_down
+                    .get()
+                    .is_some_and(|t| t.elapsed() < Duration::from_millis(500));
+                if !came {
+                    let (b, s) = (self.window.bounds(), self.window.scale());
+                    let (x, y) = ((at.x - b.left) as f32 / s, (at.y - b.top) as f32 / s);
+                    crate::diag::write("Outside", "a press on the dock without its message");
+                    self.dismiss_popups(button, self.under(x, y));
+                }
+                continue;
+            }
+            let mut process = 0;
+            // SAFETY: a local value.
+            unsafe { GetWindowThreadProcessId(root, Some(&mut process)) };
+            if process != std::process::id() {
+                self.dismiss_except(Keep::Nothing);
+            }
+        }
+        self.watch_outside();
     }
 
     /// The press closed the menu the released part would open: true once.
@@ -4357,6 +4405,7 @@ impl Dock {
             }
             Event::Down(b, x, y) => {
                 self.pressed.set(self.under(x, y));
+                self.last_down.set(Some(Instant::now()));
                 self.dismiss_popups(b, self.under(x, y));
                 // edit mode: a grip, or an empty place to drag the dock to another edge
                 if b == Button::Left && self.press_edit(x, y) {
@@ -4457,6 +4506,10 @@ impl Dock {
                 Ok(())
             }
             Event::Timer(AUTO_HIDE) => self.auto_hide(),
+            Event::Timer(OUTSIDE) => {
+                self.outside_presses();
+                Ok(())
+            }
             Event::Timer(MOVE) => self.move_step(),
             Event::Timer(FADE_TIMER) => self.fade_step(),
             Event::Timer(WORKSPACE) => self.place_pending(),
@@ -4688,6 +4741,8 @@ impl Handler for Dock {
         if let Err(err) = self.handle(e) {
             eprintln!("{e:?}: {err}");
         }
+        // a pop-up opened or closed: the presses outside are watched while one is open
+        self.watch_outside();
     }
 }
 
