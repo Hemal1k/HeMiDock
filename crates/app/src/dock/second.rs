@@ -235,12 +235,9 @@ impl SecondDock {
         let side = places.vertical;
         let full = s.dock_full != 0 && !side;
         let gap = if full { 0 } else { px(s.bottom_margin as f32) };
-        // the corners as set (points) and the outline, drawn by the dock; the shadow ("Shadow"; never drawn by the
-        // original) is the small one of Windows, and none when switched off
+        // the corners as set (points) and the outline, drawn by the dock; the shadow: `apply_look`
         let radius = if full { 0.0 } else { s.rounding as f32 };
-        let _ = self
-            .window
-            .set_shape(radius, s.dock_shadow > 0.0, s.dock_outline);
+        let _ = self.window.set_shape(radius, s.dock_outline);
         let position = s.dock_position;
         let edge = Edge::from_setting(position);
         // auto-hide: the strip is not kept

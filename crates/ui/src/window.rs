@@ -45,6 +45,8 @@ pub struct Ui {
     theme: Cell<(i32, Option<u32>)>,
     /// All windows, to tell them of another look.
     windows: RefCell<Vec<isize>>,
+    /// The windows without a frame cast the small soft shadow of Windows ("Shadow"); else none.
+    shadow: Cell<bool>,
     _queue: DispatcherQueueController,
 }
 
@@ -76,6 +78,7 @@ impl Ui {
                 opacity: Cell::new(30.0),
                 theme: Cell::new((0, None)),
                 windows: RefCell::default(),
+                shadow: Cell::new(true),
                 _queue: queue,
             }))
         }
@@ -138,6 +141,18 @@ impl Ui {
             return;
         }
         self.palette.set(Palette::of(mode, accent));
+        let all = self.windows.borrow().clone();
+        for h in all {
+            // SAFETY: a message without pointers; it fails for a window that is gone.
+            unsafe { SendMessageW(HWND(h as *mut _), WM_SETTINGCHANGE, None, None) };
+        }
+    }
+
+    /// The shadow around the dock, Start, the pop-ups and the menus, on or off; every window takes it at once.
+    pub fn set_shadow(&self, on: bool) {
+        if self.shadow.replace(on) == on {
+            return;
+        }
         let all = self.windows.borrow().clone();
         for h in all {
             // SAFETY: a message without pointers; it fails for a window that is gone.
@@ -211,7 +226,7 @@ pub enum WindowKind {
     Bar,
     /// Takes the keyboard when shown.
     Popup,
-    /// A popup with the small shadow of the menus of Windows (`CS_DROPSHADOW`), not the big one of a window.
+    /// A popup for a menu.
     Menu,
     /// Text next to the mouse.
     Tip,
@@ -249,8 +264,6 @@ pub struct Window {
     half: Cell<Option<u16>>,
     /// The Mica of Windows is behind the content.
     mica: Cell<bool>,
-    /// The shadow of Windows around a window without a frame (`set_shadow`).
-    shadow: Cell<bool>,
     /// Where the window belongs (`place`), while it comes in it is moved from there.
     home: Cell<RECT>,
     /// The window comes in (`show_coming`): moved by (x, y) pixels at first and transparent, since, for milliseconds.
@@ -417,7 +430,6 @@ impl Window {
                     ..Default::default()
                 });
                 RegisterClassW(&WNDCLASSW {
-                    style: CS_DROPSHADOW,
                     lpfnWndProc: Some(procedure),
                     hInstance: instance,
                     lpszClassName: MENU_CLASS,
@@ -468,21 +480,13 @@ impl Window {
                 let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
             }
             let on = BOOL(1);
-            let round = DWMWCP_ROUND;
-            // the dock has no line around it
-            let line = if kind == WindowKind::Bar {
-                DWMWA_COLOR_NONE
-            } else {
-                DWMWA_COLOR_DEFAULT
-            };
+            // the corners, the line and the shadow: `set_shape` below
             let attributes: &[(DWMWINDOWATTRIBUTE, *const core::ffi::c_void)] = if normal {
                 &[]
             } else {
                 &[
                     (DWMWA_USE_HOSTBACKDROPBRUSH, (&raw const on).cast()),
                     (DWMWA_EXCLUDED_FROM_PEEK, (&raw const on).cast()),
-                    (DWMWA_BORDER_COLOR, (&raw const line).cast()),
-                    (DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const round).cast()),
                 ]
             };
             for &(attribute, value) in attributes {
@@ -508,7 +512,6 @@ impl Window {
                 ui: ui.clone(),
                 kind,
                 mica: Cell::new(false),
-                shadow: Cell::new(false),
                 home: Cell::default(),
                 coming: Cell::new(None),
                 opened: Cell::new(None),
@@ -527,9 +530,9 @@ impl Window {
             });
             window.apply_theme()?;
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, Rc::as_ptr(&window) as isize);
-            // the pop-ups have the shadow of Windows, as the windows of WinUI in the original
-            if kind == WindowKind::Popup {
-                window.set_shadow(true);
+            // rounded as the flyouts of Windows 11, with a thin line (not the dock), and the shadow as set
+            if !normal {
+                window.set_shape(8.0, kind != WindowKind::Bar)?;
             }
             ui.windows.borrow_mut().push(hwnd.0 as isize);
             Ok(window)
@@ -614,54 +617,14 @@ impl Window {
     pub fn hwnd(&self) -> HWND {
         self.hwnd
     }
-    /// The corners Windows rounds (`round`: none 0, small 1, normal 2) and the thin line around the window.
+    /// The corners (`round`: none 0, small 1, normal 2) and the thin line around the window (`set_shape`).
     pub fn set_frame(&self, round: u8, line: bool) {
-        let round = match round {
-            0 => DWMWCP_DONOTROUND,
-            1 => DWMWCP_ROUNDSMALL,
-            _ => DWMWCP_ROUND,
+        let radius = match round {
+            0 => 0.0,
+            1 => 4.0,
+            _ => 8.0,
         };
-        let line = if line {
-            DWMWA_COLOR_DEFAULT
-        } else {
-            DWMWA_COLOR_NONE
-        };
-        // SAFETY: plain values that live during the calls; not on every Windows, the window works without them.
-        unsafe {
-            let _ = DwmSetWindowAttribute(
-                self.hwnd,
-                DWMWA_WINDOW_CORNER_PREFERENCE,
-                (&raw const round).cast(),
-                4,
-            );
-            let _ =
-                DwmSetWindowAttribute(self.hwnd, DWMWA_BORDER_COLOR, (&raw const line).cast(), 4);
-        }
-    }
-
-    /// The soft shadow Windows 11 draws around its windows, for a window without a frame: Windows draws it for a
-    /// window with a sizing frame, so the window gets one that takes no room (`WM_NCCALCSIZE`) and cannot be dragged
-    /// (`WM_NCHITTEST`).
-    pub fn set_shadow(&self, on: bool) {
-        if self.kind.framed() || self.shadow.replace(on) == on {
-            return;
-        }
-        // SAFETY: the own window; the frame is measured again at once.
-        unsafe {
-            let style = GetWindowLongPtrW(self.hwnd, GWL_STYLE);
-            let frame = WS_THICKFRAME.0 as isize;
-            let style = if on { style | frame } else { style & !frame };
-            SetWindowLongPtrW(self.hwnd, GWL_STYLE, style);
-            let _ = SetWindowPos(
-                self.hwnd,
-                None,
-                0,
-                0,
-                0,
-                0,
-                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-            );
-        }
+        let _ = self.set_shape(radius, line);
     }
 
     /// The title in the frame and the taskbar.
@@ -702,12 +665,15 @@ impl Window {
         self.size_shape();
     }
 
-    /// The corners and the outline of the dock drawn by the window itself, so its shadow can be switched off:
-    /// Windows 11 puts its big window shadow around every window it rounds, also one without a frame. `radius` in
-    /// points (0: square). With `shadow` Windows rounds the window a little (its small, soft shadow, as its menus);
-    /// without it Windows does not round it and casts no shadow. The outline is drawn here, along the own corners.
-    pub fn set_shape(&self, radius: f32, shadow: bool, line: bool) -> Result<()> {
-        let round = if shadow {
+    /// The corners and the outline drawn by the window itself, so the shadow can be switched off: Windows 11 puts its
+    /// big window shadow around every window it rounds, also one without a frame. `radius` in points (0: square). With
+    /// the shadow on (`Ui::set_shadow`) Windows rounds the window a little, which gives its small, soft shadow (as its
+    /// menus); with it off Windows does not round it and casts no shadow. The outline is drawn here, along the corners.
+    pub fn set_shape(&self, radius: f32, line: bool) -> Result<()> {
+        if self.kind.framed() {
+            return Ok(());
+        }
+        let round = if self.ui.shadow.get() {
             DWMWCP_ROUNDSMALL
         } else {
             DWMWCP_DONOTROUND
@@ -1152,9 +1118,6 @@ impl Window {
             _ => Button::Middle,
         };
         match m {
-            // the sizing frame of the shadow takes no room and does not size the window
-            WM_NCCALCSIZE if self.shadow.get() && wp.0 != 0 => return Some(LRESULT(0)),
-            WM_NCHITTEST if self.shadow.get() => return Some(LRESULT(HTCLIENT as isize)),
             // HTCLIENT: over the content, with the own shape
             WM_SETCURSOR if lp.0 & 0xFFFF == 1 && self.cursor.get() != Cursor::Arrow => {
                 // SAFETY: a system cursor, shared and never freed.
@@ -1238,6 +1201,8 @@ impl Window {
             WM_ACTIVATE => self.send(Event::Active(wp.0 & 0xFFFF != 0)),
             WM_CLOSE => self.send(Event::Close),
             WM_SIZE if self.kind.framed() => self.send(Event::Size),
+            // the own corners and outline take the new size
+            WM_SIZE => self.size_shape(),
             WM_GETMINMAXINFO if self.kind == WindowKind::Normal => {
                 let s = self.scale();
                 // SAFETY: Windows gives the struct with the message.
@@ -1284,6 +1249,15 @@ impl Window {
                 let (mode, accent) = self.ui.theme.get();
                 self.ui.palette.set(Palette::of(mode, accent));
                 let _ = self.apply_theme();
+                // the shadow switched on or off, the colour of the outline
+                let shape = self
+                    .shape
+                    .borrow()
+                    .as_ref()
+                    .map(|s| (s.radius, s.outline.is_some()));
+                if let Some((radius, line)) = shape {
+                    let _ = self.set_shape(radius, line);
+                }
                 self.send(Event::Theme);
             }
             _ => return None,

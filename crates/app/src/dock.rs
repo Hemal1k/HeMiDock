@@ -1474,6 +1474,9 @@ impl Dock {
         self.window
             .ui()
             .set_look(s.glass_mode, lighter, s.background_opacity);
+        // "Shadow" (never drawn by the original): the small soft shadow of Windows around the dock, Start, the pop-ups
+        // and the menus, or none
+        self.window.ui().set_shadow(s.dock_shadow > 0.0);
         self.window.ui().set_theme(s.theme_mode, own_accent(s));
     }
 
@@ -2086,18 +2089,13 @@ impl Dock {
         } else {
             px(look.settings.bottom_margin as f32)
         };
-        // the corners as set (points) and the outline, drawn by the dock; the shadow ("Shadow"; never drawn by the
-        // original) is the small one of Windows, and none when switched off
+        // the corners as set (points) and the outline, drawn by the dock; the shadow: `apply_look`
         let radius = if full {
             0.0
         } else {
             look.settings.rounding as f32
         };
-        let _ = self.window.set_shape(
-            radius,
-            look.settings.dock_shadow > 0.0,
-            look.settings.dock_outline,
-        );
+        let _ = self.window.set_shape(radius, look.settings.dock_outline);
         let position = look.settings.dock_position;
         let top = position == 3;
         let edge = Edge::from_setting(position);
