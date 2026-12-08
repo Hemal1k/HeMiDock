@@ -27,6 +27,10 @@ pub(super) enum Target {
     Before(Option<TrayIcon>),
 }
 
+/// The mouse moves this far along the dock before a tray icon is dragged (more than an app: the dock grows by the arrow,
+/// a click that slipped a little must not do that).
+pub(super) const TRAY_DRAG_START: f32 = 12.0;
+
 pub(crate) fn ctrl() -> bool {
     // SAFETY: a plain call.
     unsafe { GetKeyState(VK_CONTROL.0.into()) < 0 }
@@ -50,10 +54,10 @@ pub(crate) fn moved_pins(
 }
 
 impl Dock {
-    /// The arrow is shown while there are hidden icons. A drag does not bring it (the dock kept changing its length):
-    /// an icon is hidden over the arrow, or dragged off the dock (`hides_tray_icon`).
+    /// The arrow is shown: there are hidden icons, or an icon is being dragged (it can be put under it; the dock glides
+    /// to its new length). An icon is also hidden when dragged off the dock (`hides_tray_icon`).
     pub(super) fn arrow_shown(&self, hidden: bool) -> bool {
-        hidden
+        hidden || self.tray_drag.get().is_some_and(|d| d.moving)
     }
 
     /// The places of the tray icons: one more while an icon from the window of the hidden icons is held over them.
@@ -134,16 +138,16 @@ impl Dock {
             return Ok(false);
         };
         if !d.moving {
-            // along the dock, or straight off it (to hide it)
-            if (along - d.from).abs() < super::DRAG_START && !over_arrow {
+            // along the dock, or straight off it (to hide it); a click that moves a little stays a click
+            if (along - d.from).abs() < TRAY_DRAG_START && !over_arrow {
                 return Ok(true);
             }
             d.moving = true;
             self.tray_drag.set(Some(d));
             self.tip.hide();
             self.tray_shift.borrow_mut().clear();
-            // the dock keeps its length: the icon only leaves its place
-            self.draw_tray()?;
+            // the arrow comes (the dock glides longer), the icon leaves its place
+            self.build()?;
         }
         let Some((icon, _)) = self.tray_icon(d.icon) else {
             return Ok(true);

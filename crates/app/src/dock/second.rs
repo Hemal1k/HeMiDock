@@ -219,7 +219,8 @@ impl SecondDock {
             look.places(
                 ui.gfx(),
                 items.pinned.len(),
-                d.arrow_shown(!items.hidden.is_empty()),
+                d.arrow_shown(!items.hidden.is_empty())
+                    || self.tray_drag.get().is_some_and(|t| t.moving),
                 &d.signs.borrow(),
                 d.texts_width(),
                 d.desks_shown(),
@@ -732,7 +733,8 @@ impl SecondDock {
             Event::Move(x, y) if self.tray_drag.get().is_some() => {
                 self.mouse.set(Some((x, y)));
                 if let Some(mut t) = self.tray_drag.get() {
-                    if !t.moving && (self.along(x, y) - t.from).abs() >= super::DRAG_START {
+                    if !t.moving && (self.along(x, y) - t.from).abs() >= tray_drag::TRAY_DRAG_START
+                    {
                         t.moving = true;
                         self.tray_drag.set(Some(t));
                         self.tip(None);
