@@ -1,10 +1,10 @@
-# <img src="src/Assets/HeMiDock.png" width="40" height="40" alt=""> HeMiDock
+# <img src="assets/HeMiDock.png" width="40" height="40" alt=""> HeMiDock
 
 [![Latest release](https://img.shields.io/github/v/release/Hemal1k/HeMiDock?label=release)](https://github.com/Hemal1k/HeMiDock/releases/latest) [![Downloads](https://img.shields.io/github/downloads/Hemal1k/HeMiDock/total)](https://github.com/Hemal1k/HeMiDock/releases) [![License: MIT](https://img.shields.io/github/license/Hemal1k/HeMiDock)](LICENSE) ![Windows 10 / 11](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4)
 
 A replacement of the Windows taskbar for Windows 10 and 11: a dock with the apps, the notification area, status icons and the
-clock, its own Start menu, a control center, a calendar with the notifications and a window manager. Light
-and dark.
+clock, its own Start menu, a control center, a calendar with the notifications and a window manager. Light and dark.
+Written in Rust: one small exe, fast to start, nothing else to install.
 
 **[Download](https://github.com/Hemal1k/HeMiDock/releases/latest)** · [Project page](https://hemal1k.github.io/hemidock.html) · [Report a problem](https://github.com/Hemal1k/HeMiDock/issues)
 
@@ -16,11 +16,11 @@ and dark.
 
 | File | For |
 |---|---|
-| `HeMiDock-Setup.exe` | The installer – just for you (no administrator) or for all users (Program Files); downloads the .NET 10 Runtime and the Windows App Runtime 2.6 when they are missing. New versions are offered by the app itself (or by [HeMi Launcher](https://github.com/Hemal1k/HeMiLauncher) when it is installed). |
-| `HeMiDock-Portable.zip` | Runs from any folder, nothing to install (everything inside, bigger). Updates by hand – or by HeMi Launcher. |
-| `HeMiDock-Portable-arm64.zip` | The same for Windows on ARM. |
+| `HeMiDock-Setup.exe` | The installer – just for you (no administrator) or for all users (Program Files), x64 or ARM64. It installs over an earlier HeMiDock and keeps its settings. New versions are offered by the app itself (or by [HeMi Launcher](https://github.com/Hemal1k/HeMiLauncher) when it is installed). |
+| `HeMiDock-Portable.exe` | Just the program for x64; run it from any folder. Updates by hand – or by HeMi Launcher. |
+| `HeMiDock-Portable-arm64.exe` | The same for Windows on ARM. |
 
-Requirements: Windows 10 2004 or newer / Windows 11, x64 or ARM64.
+Requirements: Windows 10 2004 or newer / Windows 11, x64 or ARM64. No runtime to install.
 
 ## Features
 
@@ -34,7 +34,9 @@ Requirements: Windows 10 2004 or newer / Windows 11, x64 or ARM64.
 - **Calendar** with the notifications of Windows and the events of Outlook or an internet calendar.
 - **Window manager**: zones, always on top, workspaces, rules for apps.
 - **Keyboard shortcuts** for every action; settings with search, export / import and automatic backups.
-- **English and Czech** – follows the language of Windows, or set it in Settings → General. The installer is in English and Czech too.
+- **English and Czech** – follows the language of Windows, or set it in Settings → General (shared with the other HeMi apps). The installer is in English and Czech too.
+
+Settings are in `%AppData%\HeMi\HeMiDock`.
 
 ## Network
 
@@ -45,55 +47,48 @@ HeMiDock connects to the internet only for these:
 - **Currency conversion** – when you convert a currency in the search: the daily exchange rates of the European Central Bank (`ecb.europa.eu`), at most every 12 hours.
 - **Internet calendar** – only the `.ics` address you enter.
 - **Web pages pinned to the dock** – when you drop a web address on the dock: that page and its icon (`favicon.ico`), for the icon of the pin.
-- **Windows App Runtime** – downloaded from Microsoft when it is missing (asked first).
 
 ## Building
 
-Needs Windows 10 / 11 with the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) and the
-[Windows App Runtime 2.6](https://learn.microsoft.com/windows/apps/windows-app-sdk/downloads) (x64).
+Needs [Rust](https://rustup.rs) (stable, MSVC target) on Windows.
 
 ```
-dotnet build HeMiDock.slnx
+cargo build --release
 ```
 
-Everything the build makes goes to `build\`; the app runs from `build\bin\HeMiDock\debug_win-x64\HeMiDock.exe`.
-Stop a running dock first (`HeMiDock.exe --exit`) – it keeps its files open.
+The exe is `build\release\HeMiDock.exe` (`.cargo\config.toml` sets the build folder and puts the C runtime inside the exe, so it
+runs without the Visual C++ Redistributable). Stop a running dock first (`HeMiDock.exe --exit`) – only one runs at a time.
+Such a build is a test build: it keeps its settings in `testdata\config` of the project and leaves the start at sign-in and the
+updates alone. The released program is built with `--features app/production`.
 
-Command line: `--open start|search|control|calendar|settings[:page]`, `--exit`, `--measure` (start times and load into
-`%AppData%\HeMi\HeMiDock\Logs\log-<day>.txt`). Logs are written only in debug mode (Settings → About): one file a day
-(`debug-log-<day>.txt`, a new part after 1 MB), kept for a week. Debug builds only: `--selftest`, `--cycle`, `--simulate battery=34,charging,wifi,bluetooth,cellular`.
+Command line: `--open start|search|control|calendar|settings[:page]`, `--exit`, `--measure` (start times and load into the log).
+Logs are written only in debug mode (Settings → About): `%AppData%\HeMi\HeMiDock\Logs`, one file a day (a new part after 1 MB),
+kept for a week.
 
-## Releases
-
-`release.ps1` builds the downloads into `build\dist` (needs [Inno Setup 6](https://jrsoftware.org/isinfo.php) as well):
-the installer (`installer\HeMiDock.iss`) and the portable zip. A release published on GitHub runs the same script in
-`.github\workflows\release.yml` and gets the files attached. The version is `<Version>` in `src\HeMiDock.csproj`; the app
-looks for newer releases through the GitHub API (`src\Logic\Updater.cs`).
+`release.ps1` builds the downloads into `build\dist` (needs [Inno Setup 6](https://jrsoftware.org/isinfo.php)): the installer
+(`installer\HeMiDock.iss`) and the portable exe files (x64 and ARM64). A release published on GitHub runs the same script in
+`.github\workflows\release.yml` and gets the files attached. The version is in `Cargo.toml`.
 
 ## Project
 
-One project, `src\HeMiDock.csproj` (WinUI 3, Windows App SDK 2.6, .NET 10, unpackaged), in `HeMiDock.slnx`.
+A Cargo workspace; the windows are plain Win32 windows on the compositor of Windows (`Windows.UI.Composition`), drawn with
+Direct2D and DirectWrite.
 
-| Folder | Contents |
+| Crate | Contents |
 |---|---|
-| `src` | Start-up (`Program`, `App`), the dock (`DockWindow` in parts: `.Apps`, `.Drag`, `.Status`, `.Popups`, `.Place`), the top bar, commands of the logic (`HostCommands`). |
-| `src\Popups` | Start menu, quick search, control center, calendar. |
-| `src\Settings` | The settings window and its pages, the setup guide, the zone editor. |
-| `src\Ui` | Shared parts: pop-up window, theme brushes and acrylic, animations, tray icons, status icons (`StatusParts`, one implementation for the dock and the top bar), pictures. |
-| `src\Logic` | Logic without UI: settings, translations (`Loc`), apps and search, windows and zones, shortcuts, sound, network, battery, Bluetooth, updates, diagnostics. |
-| `src\Shell` | The taskbar side of the shell: tray icons and app windows (`ShellHost`), app bar, task list, zones overlay; `Shell\ManagedShell` holds parts of [ManagedShell](https://github.com/cairoshell/ManagedShell) (Apache License 2.0), changed to run without WPF and Windows Forms. |
+| `crates\app` | The program: start-up, the dock, the top bar, Start, quick search, the control center, the calendar, the settings, updates. |
+| `crates\ui` | Windows without a frame, drawing, text, animations synced to the screen, menus and controls. |
+| `crates\shell` | The taskbar side of the shell: tray icons and app windows, app bar, task list, zones. |
+| `crates\system` | The state of the PC for the status icons: network, Bluetooth, sound, battery, media, notifications. |
+| `crates\logic` | Logic without Windows: apps and search, calculations and conversions, texts in two languages. |
+| `crates\config` | The settings files (`settings.json` and the others) and their backups. |
 | `installer` | The Inno Setup script of the installer. |
 
-How the parts work together:
-
-- The logic asks the UI for things through `Host` (`src\Logic\Host.cs`) and hands work back to the UI thread with `Ui.Post`.
-- Pop-ups are `PopupWindow`s in a `PopupHost`; animations run on the compositor (`src\Ui\Motion.cs`).
-- Settings are the properties of `DockSettings` (`src\Logic\Settings.cs`), stored in `%AppData%\HeMi\HeMiDock\settings.json`;
-  texts are English in the code and translated in `src\Logic\Loc.cs`.
+`notices.ps1` writes `assets\ThirdPartyNotices.txt` (Settings → About → Licenses) from the crates in the exe.
 
 Problems and ideas are welcome in [Issues](https://github.com/Hemal1k/HeMiDock/issues).
 
 ## License
 
-[MIT](LICENSE). Parts of `src\Shell\ManagedShell` come from [ManagedShell](https://github.com/cairoshell/ManagedShell)
-(Apache License 2.0, see the LICENSE and NOTICE there).
+[MIT](LICENSE). Parts of `crates\shell` follow [ManagedShell](https://github.com/cairoshell/ManagedShell) (Apache License 2.0,
+see `assets\ManagedShell-LICENSE.txt`).

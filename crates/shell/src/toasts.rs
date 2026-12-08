@@ -1,0 +1,321 @@
+//! Notifications of Windows at the clock or in another corner of the screen (`ToastMover` of the original). Windows
+//! shows them in its own window ("New notification" of ShellExperienceHost) and puts it back into the corner for every
+//! notification: it is watched with window events on a thread of its own and moved at once, to where the calendar
+//! opens. Steam's own notifications are moved too.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicI32, AtomicIsize, AtomicU32, Ordering};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+};
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+/// The clock the notifications go to: its place on the screen (across the dock: the dock itself), the gap in points,
+/// and whether they go below it (the top bar) or above it (a bottom dock).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Anchor {
+    pub rect: RECT,
+    pub gap: f64,
+    pub below: bool,
+}
+
+/// 1 = at the clock, 2 = top right, 3 = top left, 4 = bottom right (where Windows has them), 5 = bottom left.
+static PLACE: AtomicI32 = AtomicI32::new(4);
+static ANCHOR: Mutex<Option<Anchor>> = Mutex::new(None);
+/// The thread of the hooks, 0 = none.
+static THREAD: AtomicU32 = AtomicU32::new(0);
+/// The thread is being started.
+const STARTING: u32 = u32::MAX;
+/// The notification window moved last.
+static TOAST: AtomicIsize = AtomicIsize::new(0);
+
+thread_local! {
+    /// Window → it is the window of the notifications (it lives long); the hook thread only.
+    static KNOWN: RefCell<HashMap<isize, bool>> = RefCell::default();
+}
+
+/// The place used now (`ToastPlace` of the original): automatic = at the clock of a bottom dock, top right with the top
+/// bar, otherwise where Windows has them; at the clock only where a pop-up fits above or below it.
+pub fn place_of(position: i32, top_bar: bool, dock_position: i32) -> i32 {
+    let clock_fits = top_bar || dock_position == 0;
+    match position {
+        0 if top_bar => 2,
+        0 if clock_fits => 1,
+        0 => 4,
+        1 if !clock_fits => 4,
+        p => p,
+    }
+}
+
+/// Every second and when the settings change (the thread of the windows): the place and the clock now. The clock is
+/// kept while the dock is hidden for a moment (pass the last one then).
+pub fn apply(place: i32, anchor: Option<Anchor>) {
+    PLACE.store(place, Ordering::Relaxed);
+    *ANCHOR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = anchor;
+    let running = THREAD.load(Ordering::Relaxed) != 0;
+    if place != 4 && !running {
+        // taken before the thread starts, so the next second does not start another one
+        THREAD.store(STARTING, Ordering::Relaxed);
+        std::thread::Builder::new()
+            .name("Notifications".into())
+            .spawn(run)
+            .ok();
+    } else if place == 4 && running {
+        stop();
+    }
+}
+
+/// Off: the hooks go, and the notification goes back into the corner right away.
+pub fn stop() {
+    let thread = THREAD.swap(0, Ordering::Relaxed);
+    if thread != 0 && thread != STARTING {
+        // SAFETY: a message to the own thread.
+        let _ = unsafe { PostThreadMessageW(thread, WM_QUIT, WPARAM(0), LPARAM(0)) };
+    }
+    let h = HWND(TOAST.swap(0, Ordering::Relaxed) as _);
+    if h.is_invalid() {
+        return;
+    }
+    // SAFETY: plain calls on a window that may be gone: they fail then.
+    unsafe {
+        let mut r = RECT::default();
+        if IsWindowVisible(h).as_bool() && GetWindowRect(h, &mut r).is_ok() {
+            let work = work_of(h);
+            let _ = SetWindowPos(
+                h,
+                None,
+                work.right - (r.right - r.left),
+                work.bottom - (r.bottom - r.top),
+                0,
+                0,
+                MOVE_ONLY,
+            );
+        }
+    }
+}
+
+const MOVE_ONLY: SET_WINDOW_POS_FLAGS =
+    SET_WINDOW_POS_FLAGS(SWP_NOSIZE.0 | SWP_NOZORDER.0 | SWP_NOACTIVATE.0);
+
+/// The thread of the hooks: its own message loop, the events come to it at once.
+fn run() {
+    // SAFETY: hooks of this thread, removed when its loop ends.
+    unsafe {
+        // switched off again before the thread came: nothing to do
+        if THREAD
+            .compare_exchange(
+                STARTING,
+                GetCurrentThreadId(),
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            )
+            .is_err()
+        {
+            return;
+        }
+        let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+        // shown, moved, and uncloaked: the window is shown while still cloaked and uncloaked only later
+        let hooks: Vec<HWINEVENTHOOK> = [
+            EVENT_OBJECT_SHOW,
+            EVENT_OBJECT_LOCATIONCHANGE,
+            EVENT_OBJECT_UNCLOAKED,
+        ]
+        .into_iter()
+        .map(|e| SetWinEventHook(e, e, None, Some(on_event), 0, 0, flags))
+        .filter(|h| !h.is_invalid())
+        .collect();
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {}
+        for h in hooks {
+            let _ = UnhookWinEvent(h);
+        }
+    }
+}
+
+unsafe extern "system" fn on_event(
+    _: HWINEVENTHOOK,
+    event: u32,
+    hwnd: HWND,
+    object: i32,
+    child: i32,
+    _: u32,
+    _: u32,
+) {
+    // only whole windows (not the cursor, carets …)
+    if PLACE.load(Ordering::Relaxed) == 4 || object != 0 || child != 0 || hwnd.is_invalid() {
+        return;
+    }
+    let moved = event == EVENT_OBJECT_LOCATIONCHANGE;
+    if is_toast_window(hwnd, moved) {
+        place(hwnd, 14.0);
+    } else if is_steam_toast(hwnd) {
+        place(hwnd, 0.0);
+    }
+}
+
+fn class_of(h: HWND) -> String {
+    let mut name = [0u16; 64];
+    // SAFETY: the buffer passes its length.
+    let n = unsafe { GetClassNameW(h, &mut name) };
+    String::from_utf16_lossy(&name[..n.max(0) as usize])
+}
+
+fn work_of(h: HWND) -> RECT {
+    // SAFETY: a local structure with its size.
+    unsafe {
+        let monitor = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let _ = GetMonitorInfoW(monitor, &mut info);
+        info.rcWork
+    }
+}
+
+/// The window of the notification banners: a CoreWindow of ShellExperienceHost, always on top, not the full-height
+/// notification center. The window moved before is taken also while cloaked, so it is at the clock before it can be
+/// seen.
+fn is_toast_window(h: HWND, moved: bool) -> bool {
+    let toast = KNOWN.with_borrow_mut(|known| {
+        if let Some(&t) = known.get(&(h.0 as isize)) {
+            return t;
+        }
+        let mut toast = false;
+        if class_of(h) == "Windows.UI.Core.CoreWindow" {
+            let mut pid = 0;
+            // SAFETY: a local out value.
+            unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+            let exe = crate::programs::program(pid)
+                .unwrap_or_default()
+                .to_lowercase();
+            toast = exe.ends_with(r"\shellexperiencehost.exe") || exe.ends_with(r"\shellhost.exe");
+        }
+        if known.len() > 500 {
+            known.clear();
+        }
+        known.insert(h.0 as isize, toast);
+        toast
+    });
+    if !toast {
+        return false;
+    }
+    // SAFETY: plain calls on a window that may be gone: they fail then.
+    unsafe {
+        // always on top is checked every time: Windows creates the window without it
+        let topmost = GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+        let mut r = RECT::default();
+        if !topmost || !IsWindowVisible(h).as_bool() || GetWindowRect(h, &mut r).is_err() {
+            return false;
+        }
+        let mut cloaked = 0u32;
+        let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, (&raw mut cloaked).cast(), 4);
+        if cloaked != 0 && !(moved && h.0 as isize == TOAST.load(Ordering::Relaxed)) {
+            return false;
+        }
+        let work = work_of(h);
+        // the notification center (Win+N) is as high as the screen
+        f64::from(r.bottom - r.top) < f64::from(work.bottom - work.top) * 0.9
+    }
+}
+
+/// Steam draws its notifications itself, in a window named "notificationtoasts_…" (set after the window is created).
+fn is_steam_toast(h: HWND) -> bool {
+    // SAFETY: plain calls on a window that may be gone: they fail then.
+    unsafe {
+        if class_of(h) != "SDL_app" || !IsWindowVisible(h).as_bool() {
+            return false;
+        }
+        let mut text = [0u16; 64];
+        let n = GetWindowTextW(h, &mut text);
+        String::from_utf16_lossy(&text[..n.max(0) as usize])
+            .to_lowercase()
+            .starts_with("notificationtoasts")
+    }
+}
+
+/// In the chosen corner, or at the clock of the bottom dock / the top bar, like the calendar (its shadow room overlaps).
+fn place(h: HWND, shadow_dip: f64) {
+    let mut place = PLACE.load(Ordering::Relaxed);
+    let clock = *ANCHOR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // at the clock, but no clock to keep to: the corner at the bottom right
+    if place == 1 && clock.is_none() {
+        place = 4;
+    }
+    // SAFETY: plain calls on a window that may be gone: they fail then.
+    unsafe {
+        let mut r = RECT::default();
+        if GetWindowRect(h, &mut r).is_err() {
+            return;
+        }
+        let scale = f64::from(GetDpiForWindow(h).max(96)) / 96.0;
+        let work = work_of(h);
+        let (w, ht) = (r.right - r.left, r.bottom - r.top);
+        let shadow = (shadow_dip * scale).round() as i32;
+        let (x, y) = match clock.filter(|_| place == 1) {
+            None => {
+                // 8 points from the edge, without the shadow room of the window
+                let inset = (8.0 * scale).round() as i32 - shadow;
+                let x = if matches!(place, 3 | 5) {
+                    work.left + inset
+                } else {
+                    work.right - w - inset
+                };
+                let y = if matches!(place, 2 | 3) {
+                    work.top + inset
+                } else {
+                    work.bottom - ht - inset
+                };
+                (x, y)
+            }
+            Some(at) => {
+                let gap = (at.gap * scale).round() as i32;
+                let a = at.rect;
+                let x = (a.left + a.right) / 2 - w / 2;
+                let y = if at.below {
+                    a.bottom + gap - shadow
+                } else {
+                    a.top - gap - ht + shadow
+                };
+                let x = x.clamp(
+                    work.left - shadow,
+                    (work.left - shadow).max(work.right - w + shadow),
+                );
+                let y = y.clamp(
+                    work.top - shadow,
+                    (work.top - shadow).max(work.bottom - ht + shadow),
+                );
+                (x, y)
+            }
+        };
+        TOAST.store(h.0 as isize, Ordering::Relaxed);
+        // already there (the own move comes back as an event)
+        if r.left != x || r.top != y {
+            let _ = SetWindowPos(h, None, x, y, 0, 0, MOVE_ONLY);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_place_used() {
+        use super::place_of;
+        assert_eq!(place_of(0, false, 0), 1);
+        assert_eq!(place_of(0, true, 0), 2);
+        assert_eq!(place_of(0, false, 1), 4);
+        assert_eq!(place_of(1, false, 2), 4);
+        assert_eq!(place_of(5, false, 2), 5);
+    }
+}

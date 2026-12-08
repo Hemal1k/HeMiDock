@@ -1,0 +1,1401 @@
+//! Windows of the dock: no frame, on top, transparent, drawn by the compositor.
+
+use crate::{Gfx, Palette, Rect, acrylic, theme};
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
+use std::sync::{Condvar, Mutex, Once, OnceLock, PoisonError};
+use windows::System::DispatcherQueueController;
+use windows::UI::Color as UiColor;
+use windows::UI::Composition::Desktop::DesktopWindowTarget;
+use windows::UI::Composition::{
+    CompositionGraphicsDevice, Compositor, ContainerVisual, SpriteVisual, Visual,
+};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+use windows::Win32::System::WinRT::Composition::{ICompositorDesktopInterop, ICompositorInterop};
+use windows::Win32::System::WinRT::{
+    CreateDispatcherQueueController, DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT, DispatcherQueueOptions,
+};
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Input::Ime::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{BOOL, HSTRING, Interface, PCWSTR, Result, w};
+use windows_numerics::Vector2;
+
+/// What all windows of the thread share.
+pub struct Ui {
+    gfx: Gfx,
+    compositor: Compositor,
+    graphics: CompositionGraphicsDevice,
+    palette: Cell<Palette>,
+    speed: Cell<f32>,
+    /// Frosted glass: 0 = as Windows has its transparency, 1 = always, 2 = never.
+    glass: Cell<i32>,
+    /// Lighter drawing: solid panels and no animations.
+    lighter: Cell<bool>,
+    /// How solid the frosted glass is (`BackgroundOpacity`, 10 – 100; 30 is the acrylic of Windows).
+    opacity: Cell<f64>,
+    /// `ThemeMode` and the own accent colour of the settings.
+    theme: Cell<(i32, Option<u32>)>,
+    /// All windows, to tell them of another look.
+    windows: RefCell<Vec<isize>>,
+    _queue: DispatcherQueueController,
+}
+
+impl Ui {
+    /// Once, on the thread of the interface.
+    pub fn new() -> Result<Rc<Ui>> {
+        // SAFETY: plain calls of Windows; the queue lives as long as the compositor.
+        unsafe {
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            // OLE (single-threaded COM and more): things dropped from other programs
+            windows::Win32::System::Ole::OleInitialize(None)?;
+            let queue = CreateDispatcherQueueController(DispatcherQueueOptions {
+                dwSize: size_of::<DispatcherQueueOptions>() as u32,
+                threadType: DQTYPE_THREAD_CURRENT,
+                apartmentType: DQTAT_COM_NONE,
+            })?;
+            let compositor = Compositor::new()?;
+            let gfx = Gfx::new()?;
+            let interop: ICompositorInterop = compositor.cast()?;
+            let graphics = interop.CreateGraphicsDevice(gfx.device())?;
+            Ok(Rc::new(Ui {
+                gfx,
+                compositor,
+                graphics,
+                palette: Cell::new(Palette::of_windows()),
+                speed: Cell::new(1.0),
+                glass: Cell::new(0),
+                lighter: Cell::new(false),
+                opacity: Cell::new(30.0),
+                theme: Cell::new((0, None)),
+                windows: RefCell::default(),
+                _queue: queue,
+            }))
+        }
+    }
+
+    pub fn gfx(&self) -> &Gfx {
+        &self.gfx
+    }
+    pub fn compositor(&self) -> &Compositor {
+        &self.compositor
+    }
+    pub(crate) fn graphics(&self) -> &CompositionGraphicsDevice {
+        &self.graphics
+    }
+    /// How many times longer the animations take; 0 = no animations (also with the lighter drawing).
+    pub fn speed(&self) -> f32 {
+        if self.lighter.get() {
+            0.0
+        } else {
+            self.speed.get()
+        }
+    }
+
+    /// Frosted glass behind the windows now.
+    pub fn glass(&self) -> bool {
+        !self.lighter.get()
+            && match self.glass.get() {
+                1 => true,
+                2 => false,
+                _ => theme::windows_transparency(),
+            }
+    }
+
+    pub fn lighter(&self) -> bool {
+        self.lighter.get()
+    }
+
+    /// The frosted glass (`GlassMode`) and the lighter drawing; every window takes them as another theme.
+    pub fn set_look(&self, glass: i32, lighter: bool, opacity: f64) {
+        let opacity = opacity.clamp(10.0, 100.0);
+        let old = (
+            self.glass.replace(glass),
+            self.lighter.replace(lighter),
+            self.opacity.replace(opacity),
+        );
+        crate::fade::set_speed(self.speed());
+        if old == (glass, lighter, opacity) {
+            return;
+        }
+        let all = self.windows.borrow().clone();
+        for h in all {
+            // SAFETY: a message without pointers; it fails for a window that is gone.
+            unsafe { SendMessageW(HWND(h as *mut _), WM_SETTINGCHANGE, None, None) };
+        }
+    }
+    /// Light or dark as the settings say and their own accent colour (0xRRGGBB); every window takes them as another
+    /// theme.
+    pub fn set_theme(&self, mode: i32, accent: Option<u32>) {
+        if self.theme.replace((mode, accent)) == (mode, accent) {
+            return;
+        }
+        self.palette.set(Palette::of(mode, accent));
+        let all = self.windows.borrow().clone();
+        for h in all {
+            // SAFETY: a message without pointers; it fails for a window that is gone.
+            unsafe { SendMessageW(HWND(h as *mut _), WM_SETTINGCHANGE, None, None) };
+        }
+    }
+
+    pub fn set_speed(&self, speed: f32) {
+        self.speed.set(speed);
+        crate::fade::set_speed(self.speed());
+    }
+    pub fn palette(&self) -> Palette {
+        self.palette.get()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Button {
+    Left,
+    Right,
+    Middle,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Mods {
+    pub shift: bool,
+    pub ctrl: bool,
+}
+
+/// Places are in points from the top left corner of the window.
+#[derive(Clone, Copy, Debug)]
+pub enum Event {
+    Move(f32, f32),
+    Leave,
+    Down(Button, f32, f32),
+    Up(Button, f32, f32),
+    /// Up is more than 0.
+    Wheel(f32),
+    Key(VIRTUAL_KEY, Mods),
+    Char(char),
+    /// The window became active (or not).
+    Active(bool),
+    Timer(usize),
+    /// Another scale of the monitor.
+    Scale,
+    /// Light / dark or another accent colour.
+    Theme,
+    /// Windows or `close_window` asks to close it.
+    Close,
+    /// The user signs out or the PC goes down: the program may end right after this.
+    EndSession,
+    /// Other monitors.
+    Screens,
+    /// Explorer started (again).
+    Explorer,
+    /// From another thread, see `Waker`.
+    Wake,
+    /// A second start of the program asks for something, see `ask_window`.
+    Request(usize),
+    /// An ordinary window got another size.
+    Size,
+}
+
+pub trait Handler {
+    fn event(&self, event: Event);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WindowKind {
+    /// Never takes the keyboard.
+    Bar,
+    /// Takes the keyboard when shown.
+    Popup,
+    /// A popup with the small shadow of the menus of Windows (`CS_DROPSHADOW`), not the big one of a window.
+    Menu,
+    /// Text next to the mouse.
+    Tip,
+    /// An ordinary window with a frame and a title, in the taskbar: the settings.
+    Normal,
+    /// A small window with a title, on top, of a size of its own: a question.
+    Dialog,
+}
+
+impl WindowKind {
+    /// With the frame and the title of Windows.
+    fn framed(self) -> bool {
+        matches!(self, WindowKind::Normal | WindowKind::Dialog)
+    }
+}
+
+pub struct Window {
+    hwnd: HWND,
+    ui: Rc<Ui>,
+    kind: WindowKind,
+    scale: Cell<f32>,
+    content: ContainerVisual,
+    back: SpriteVisual,
+    _target: DesktopWindowTarget,
+    handler: RefCell<Option<Weak<dyn Handler>>>,
+    tracking: Cell<bool>,
+    /// Leaves taken back since the last move (the mouse was still over the window).
+    false_leaves: Cell<u8>,
+    /// The shape of the mouse pointer over the window.
+    cursor: Cell<Cursor>,
+    /// The first half of a character outside the basic plane (an emoji).
+    half: Cell<Option<u16>>,
+    /// The Mica of Windows is behind the content.
+    mica: Cell<bool>,
+    /// The shadow of Windows around a window without a frame (`set_shadow`).
+    shadow: Cell<bool>,
+    /// Where the window belongs (`place`), while it comes in it is moved from there.
+    home: Cell<RECT>,
+    /// The window comes in (`show_coming`): moved by (x, y) pixels at first and transparent, since, for milliseconds.
+    coming: Cell<Option<Coming>>,
+    /// When the pop-up opened, and whether it already took the focus back once (`focus_lost_early`).
+    opened: Cell<Option<std::time::Instant>>,
+    bounced: Cell<bool>,
+}
+
+#[derive(Clone, Copy)]
+struct Coming {
+    from: (f32, f32),
+    since: std::time::Instant,
+    length: f32,
+}
+
+/// The timer of the coming in (`show_coming`), handled by the window itself.
+const COMING_TIMER: usize = 0x4843_4F4D;
+
+/// How often a window draws again while something moves: a timer this short (or up to twice) comes with each frame of
+/// the screen instead (`Frames`).
+pub const FRAME_MS: u32 = 10;
+
+/// The frames of the screen for the animations: a thread waits for each frame Windows shows (`DwmFlush`) and tells the
+/// windows whose animation runs, so each step comes with a frame. The timers of Windows came unevenly (every 2 to 27 ms
+/// measured), the steps of an animation jumped. A window told once handles the message before it is told again: a
+/// busy window does not get a queue of them.
+struct Frames {
+    /// (window, timer) running; and those told and not handled yet.
+    all: Mutex<(Vec<TimerOf>, Vec<TimerOf>)>,
+    wake: Condvar,
+}
+
+/// A timer of a window: (the window, the timer).
+type TimerOf = (isize, usize);
+
+/// The message of a frame: the timer in `wParam`.
+const FRAME: u32 = WM_APP + 2;
+/// The pop-up takes the focus back (`focus_lost_early`).
+const TAKE_FOCUS: u32 = WM_APP + 3;
+
+fn frames() -> &'static Frames {
+    static FRAMES: OnceLock<Frames> = OnceLock::new();
+    FRAMES.get_or_init(|| {
+        std::thread::spawn(frame_loop);
+        Frames {
+            all: Mutex::new((Vec::new(), Vec::new())),
+            wake: Condvar::new(),
+        }
+    })
+}
+
+fn frame_loop() {
+    let f = frames();
+    loop {
+        {
+            let mut all = f.all.lock().unwrap_or_else(PoisonError::into_inner);
+            while all.0.is_empty() {
+                all = f.wake.wait(all).unwrap_or_else(PoisonError::into_inner);
+            }
+        }
+        let at = std::time::Instant::now();
+        // SAFETY: a plain call; it waits for the next frame of the screen.
+        let flushed = unsafe { DwmFlush() }.is_ok();
+        // nothing to show (or no composition): it came back at once, so the frame is waited for here
+        if !flushed || at.elapsed() < std::time::Duration::from_millis(3) {
+            std::thread::sleep(std::time::Duration::from_millis(FRAME_MS as u64 / 2 + 3));
+        }
+        let mut all = f.all.lock().unwrap_or_else(PoisonError::into_inner);
+        let (running, told) = &mut *all;
+        running.retain(|&(window, id)| {
+            if told.contains(&(window, id)) {
+                return true;
+            }
+            // SAFETY: a message to a window of this program; it fails for one that is gone.
+            let sent =
+                unsafe { PostMessageW(Some(HWND(window as *mut _)), FRAME, WPARAM(id), LPARAM(0)) };
+            if sent.is_ok() {
+                told.push((window, id));
+            }
+            sent.is_ok()
+        });
+    }
+}
+
+/// An animation timer of a window on or off.
+fn frame_timer(window: HWND, id: usize, on: bool) {
+    let f = frames();
+    let key = (window.0 as isize, id);
+    let mut all = f.all.lock().unwrap_or_else(PoisonError::into_inner);
+    if on {
+        if !all.0.contains(&key) {
+            all.0.push(key);
+        }
+        f.wake.notify_one();
+    } else {
+        all.0.retain(|k| *k != key);
+    }
+}
+
+/// The window handled the frame of the timer: true when the timer still runs.
+fn frame_came(window: HWND, id: usize) -> bool {
+    let key = (window.0 as isize, id);
+    let mut all = frames().all.lock().unwrap_or_else(PoisonError::into_inner);
+    all.1.retain(|k| *k != key);
+    all.0.contains(&key)
+}
+
+fn ease_out(t: f32) -> f32 {
+    1.0 - (1.0 - t).powi(3)
+}
+
+/// Shapes of the mouse pointer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Cursor {
+    #[default]
+    Arrow,
+    Cross,
+    SizeWestEast,
+    SizeNorthSouth,
+    /// Slanted: the corner at the top left or bottom right, and the other two.
+    SizeNwse,
+    SizeNesw,
+}
+
+/// Sends `Event::Wake` to a window, from any thread.
+#[derive(Clone, Copy, Debug)]
+pub struct Waker(isize);
+
+impl Waker {
+    pub fn wake(&self) {
+        // SAFETY: a message without pointers; it fails for a window that is gone.
+        let _ = unsafe { PostMessageW(Some(HWND(self.0 as *mut _)), WM_APP, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+const CLASS: PCWSTR = w!("HeMiDock");
+/// The class of the menus: the same with the small shadow of Windows.
+const MENU_CLASS: PCWSTR = w!("HeMiDock.Menu");
+
+impl Window {
+    pub fn new(ui: &Rc<Ui>, title: &str, kind: WindowKind) -> Result<Rc<Window>> {
+        static REGISTER: Once = Once::new();
+        // SAFETY: plain calls of Windows. The window procedure finds the Window only while the pointer is stored, which Drop
+        // takes away before the memory goes.
+        unsafe {
+            let instance: HINSTANCE = GetModuleHandleW(None)?.into();
+            REGISTER.call_once(|| {
+                RegisterClassW(&WNDCLASSW {
+                    lpfnWndProc: Some(procedure),
+                    hInstance: instance,
+                    lpszClassName: CLASS,
+                    hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+                    // the icon of the exe (resource 1): the title bar, Alt + Tab and the taskbar
+                    hIcon: LoadIconW(Some(instance), PCWSTR(1 as _)).unwrap_or_default(),
+                    ..Default::default()
+                });
+                RegisterClassW(&WNDCLASSW {
+                    style: CS_DROPSHADOW,
+                    lpfnWndProc: Some(procedure),
+                    hInstance: instance,
+                    lpszClassName: MENU_CLASS,
+                    hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+                    ..Default::default()
+                });
+            });
+            let normal = kind.framed();
+            let (ex, style) = match kind {
+                WindowKind::Normal => (
+                    WS_EX_APPWINDOW | WS_EX_NOREDIRECTIONBITMAP,
+                    WS_OVERLAPPEDWINDOW,
+                ),
+                WindowKind::Dialog => (
+                    WS_EX_TOPMOST | WS_EX_DLGMODALFRAME | WS_EX_NOREDIRECTIONBITMAP,
+                    WS_CAPTION | WS_SYSMENU,
+                ),
+                // layered: the whole window with its frame and shadow fades in (`show_coming`)
+                WindowKind::Popup | WindowKind::Menu => (
+                    WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED,
+                    WS_POPUP,
+                ),
+                _ => (
+                    WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP | WS_EX_NOACTIVATE,
+                    WS_POPUP,
+                ),
+            };
+            let class = if kind == WindowKind::Menu {
+                MENU_CLASS
+            } else {
+                CLASS
+            };
+            let hwnd = CreateWindowExW(
+                ex,
+                class,
+                &HSTRING::from(title),
+                style,
+                0,
+                0,
+                1,
+                1,
+                None,
+                None,
+                Some(instance),
+                None,
+            )?;
+            if matches!(kind, WindowKind::Popup | WindowKind::Menu) {
+                let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+            }
+            let on = BOOL(1);
+            let round = DWMWCP_ROUND;
+            // the dock has no line around it
+            let line = if kind == WindowKind::Bar {
+                DWMWA_COLOR_NONE
+            } else {
+                DWMWA_COLOR_DEFAULT
+            };
+            let attributes: &[(DWMWINDOWATTRIBUTE, *const core::ffi::c_void)] = if normal {
+                &[]
+            } else {
+                &[
+                    (DWMWA_USE_HOSTBACKDROPBRUSH, (&raw const on).cast()),
+                    (DWMWA_EXCLUDED_FROM_PEEK, (&raw const on).cast()),
+                    (DWMWA_BORDER_COLOR, (&raw const line).cast()),
+                    (DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const round).cast()),
+                ]
+            };
+            for &(attribute, value) in attributes {
+                // not on every Windows: the window works without them
+                let _ = DwmSetWindowAttribute(hwnd, attribute, value, 4);
+            }
+
+            let c = ui.compositor();
+            let interop: ICompositorDesktopInterop = c.cast()?;
+            let target = interop.CreateDesktopWindowTarget(hwnd, false)?;
+            let full = Vector2 { X: 1.0, Y: 1.0 };
+            let root = c.CreateContainerVisual()?;
+            root.SetRelativeSizeAdjustment(full)?;
+            let back = c.CreateSpriteVisual()?;
+            back.SetRelativeSizeAdjustment(full)?;
+            let content = c.CreateContainerVisual()?;
+            content.SetRelativeSizeAdjustment(full)?;
+            root.Children()?.InsertAtTop(&back)?;
+            root.Children()?.InsertAtTop(&content)?;
+            target.SetRoot(&root)?;
+            let window = Rc::new(Window {
+                hwnd,
+                ui: ui.clone(),
+                kind,
+                mica: Cell::new(false),
+                shadow: Cell::new(false),
+                home: Cell::default(),
+                coming: Cell::new(None),
+                opened: Cell::new(None),
+                bounced: Cell::new(false),
+                scale: Cell::new(GetDpiForWindow(hwnd) as f32 / 96.0),
+                content,
+                back,
+                _target: target,
+                handler: RefCell::default(),
+                tracking: Cell::default(),
+                false_leaves: Cell::default(),
+                cursor: Cell::default(),
+                half: Cell::default(),
+            });
+            window.apply_theme()?;
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, Rc::as_ptr(&window) as isize);
+            // the pop-ups have the shadow of Windows, as the windows of WinUI in the original
+            if kind == WindowKind::Popup {
+                window.set_shadow(true);
+            }
+            ui.windows.borrow_mut().push(hwnd.0 as isize);
+            Ok(window)
+        }
+    }
+
+    /// The handler is not kept alive by the window.
+    pub fn set_handler(&self, handler: Weak<dyn Handler>) {
+        *self.handler.borrow_mut() = Some(handler);
+    }
+
+    fn apply_theme(&self) -> Result<()> {
+        let p = self.ui.palette();
+        let dark = BOOL((!p.light) as i32);
+        let value = (&raw const dark).cast();
+        // SAFETY: a local value with its size. It sets the colour of the thin frame Windows draws.
+        let _ =
+            unsafe { DwmSetWindowAttribute(self.hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, value, 4) };
+        let c = self.ui.compositor();
+        // the Mica of Windows shows through
+        if self.mica.get() {
+            let clear = UiColor::default();
+            return self.back.SetBrush(&c.CreateColorBrushWithColor(clear)?);
+        }
+        if !self.kind.framed()
+            && self.ui.glass()
+            && let Ok(glass) = acrylic::brush(c, p.light, self.ui.opacity.get())
+        {
+            return self.back.SetBrush(&glass);
+        }
+        let [a, r, g, b] = p.solid.argb();
+        let solid = UiColor {
+            A: a,
+            R: r,
+            G: g,
+            B: b,
+        };
+        self.back.SetBrush(&c.CreateColorBrushWithColor(solid)?)
+    }
+
+    /// The Mica of Windows 11 behind the content of a window with a frame (`MicaBackdrop` of WinUI): the content
+    /// leaves its background out then. False where Windows has none (before Windows 11 22H2).
+    pub fn use_mica(&self) -> bool {
+        if !self.kind.framed() {
+            return false;
+        }
+        let kind = DWMSBT_MAINWINDOW;
+        // SAFETY: a local value with its size.
+        let set = unsafe {
+            DwmSetWindowAttribute(
+                self.hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE,
+                (&raw const kind).cast(),
+                size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
+            )
+        };
+        if set.is_err() {
+            return false;
+        }
+        let whole = windows::Win32::UI::Controls::MARGINS {
+            cxLeftWidth: -1,
+            cxRightWidth: -1,
+            cyTopHeight: -1,
+            cyBottomHeight: -1,
+        };
+        // SAFETY: the own window.
+        if unsafe { DwmExtendFrameIntoClientArea(self.hwnd, &whole) }.is_err() {
+            return false;
+        }
+        self.mica.set(true);
+        self.apply_theme().is_ok()
+    }
+
+    /// The Mica of Windows is behind the content: it draws no background of its own.
+    pub fn mica(&self) -> bool {
+        self.mica.get()
+    }
+
+    pub fn ui(&self) -> &Rc<Ui> {
+        &self.ui
+    }
+    pub fn hwnd(&self) -> HWND {
+        self.hwnd
+    }
+    /// The corners Windows rounds (`round`: none 0, small 1, normal 2) and the thin line around the window.
+    pub fn set_frame(&self, round: u8, line: bool) {
+        let round = match round {
+            0 => DWMWCP_DONOTROUND,
+            1 => DWMWCP_ROUNDSMALL,
+            _ => DWMWCP_ROUND,
+        };
+        let line = if line {
+            DWMWA_COLOR_DEFAULT
+        } else {
+            DWMWA_COLOR_NONE
+        };
+        // SAFETY: plain values that live during the calls; not on every Windows, the window works without them.
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                self.hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&raw const round).cast(),
+                4,
+            );
+            let _ =
+                DwmSetWindowAttribute(self.hwnd, DWMWA_BORDER_COLOR, (&raw const line).cast(), 4);
+        }
+    }
+
+    /// The soft shadow Windows 11 draws around its windows, for a window without a frame: Windows draws it for a
+    /// window with a sizing frame, so the window gets one that takes no room (`WM_NCCALCSIZE`) and cannot be dragged
+    /// (`WM_NCHITTEST`).
+    pub fn set_shadow(&self, on: bool) {
+        if self.kind.framed() || self.shadow.replace(on) == on {
+            return;
+        }
+        // SAFETY: the own window; the frame is measured again at once.
+        unsafe {
+            let style = GetWindowLongPtrW(self.hwnd, GWL_STYLE);
+            let frame = WS_THICKFRAME.0 as isize;
+            let style = if on { style | frame } else { style & !frame };
+            SetWindowLongPtrW(self.hwnd, GWL_STYLE, style);
+            let _ = SetWindowPos(
+                self.hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+
+    /// The title in the frame and the taskbar.
+    pub fn set_title(&self, title: &str) {
+        // SAFETY: a plain call with a text that lives during it.
+        let _ = unsafe { SetWindowTextW(self.hwnd, &HSTRING::from(title)) };
+    }
+    /// Pixels in a point.
+    pub fn scale(&self) -> f32 {
+        self.scale.get()
+    }
+    /// Where the parts of the window belong.
+    pub fn content(&self) -> &ContainerVisual {
+        &self.content
+    }
+
+    pub fn add(&self, v: &Visual) -> Result<()> {
+        self.content.Children()?.InsertAtTop(v)
+    }
+
+    pub fn clear(&self) -> Result<()> {
+        self.content.Children()?.RemoveAll()
+    }
+
+    /// Moves the window (pixels of the screen). While it comes in (`show_coming`) it stays moved by the rest of the way.
+    pub fn place(&self, r: RECT) {
+        self.home.set(r);
+        let r = self.coming_rect(r);
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        let top = Some(if self.kind == WindowKind::Normal {
+            HWND_TOP
+        } else {
+            HWND_TOPMOST
+        });
+        // SAFETY: a call on the own window.
+        let _ = unsafe { SetWindowPos(self.hwnd, top, r.left, r.top, w, h, SWP_NOACTIVATE) };
+        self.read_scale();
+    }
+
+    fn read_scale(&self) {
+        // SAFETY: a call on the own window.
+        let dpi = unsafe { GetDpiForWindow(self.hwnd) };
+        self.scale.set(dpi as f32 / 96.0);
+    }
+
+    /// The inside of the window in points.
+    pub fn client_size(&self) -> (f32, f32) {
+        let mut r = RECT::default();
+        // SAFETY: a local struct.
+        let _ = unsafe { GetClientRect(self.hwnd, &mut r) };
+        let s = self.scale();
+        ((r.right - r.left) as f32 / s, (r.bottom - r.top) as f32 / s)
+    }
+
+    pub fn bounds(&self) -> RECT {
+        let mut r = RECT::default();
+        // SAFETY: a local struct.
+        let _ = unsafe { GetWindowRect(self.hwnd, &mut r) };
+        r
+    }
+
+    pub fn show(&self) {
+        // SAFETY: calls on the own window.
+        unsafe {
+            if self.kind.framed() {
+                let _ = ShowWindow(self.hwnd, SW_SHOWNORMAL);
+                let _ = SetForegroundWindow(self.hwnd);
+                return;
+            }
+            let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            if matches!(self.kind, WindowKind::Popup | WindowKind::Menu) {
+                let _ = SetForegroundWindow(self.hwnd);
+                let _ = SetFocus(Some(self.hwnd));
+            }
+        }
+    }
+
+    /// Shown without taking the keyboard from the window in front (suggestions under a field).
+    pub fn show_quiet(&self) {
+        // SAFETY: a call on the own window.
+        let _ = unsafe { ShowWindow(self.hwnd, SW_SHOWNOACTIVATE) };
+    }
+
+    pub fn hide(&self) {
+        self.end_coming();
+        // SAFETY: a call on the own window.
+        let _ = unsafe { ShowWindow(self.hwnd, SW_HIDE) };
+    }
+
+    /// Shown as the flyouts of Windows 11 come: the whole window (with its frame and shadow) slides in by `from`
+    /// (pixels) and fades in, for `length` ms; without animations (0) at once. The pop-ups and menus only; `quiet`:
+    /// without taking the keyboard. Placed by `place` before.
+    pub fn show_coming(&self, from: (f32, f32), length: f32, quiet: bool) {
+        let layered = matches!(self.kind, WindowKind::Popup | WindowKind::Menu);
+        self.opened.set(Some(std::time::Instant::now()));
+        self.bounced.set(false);
+        if layered && length > 0.0 {
+            self.coming.set(Some(Coming {
+                from,
+                since: std::time::Instant::now(),
+                length,
+            }));
+            self.coming_step();
+            self.timer(COMING_TIMER, FRAME_MS);
+        }
+        if quiet {
+            self.show_quiet();
+        } else {
+            self.show();
+        }
+        if self.coming.get().is_some() {
+            self.come_from_behind(from);
+        }
+    }
+
+    /// While it comes in, the window is behind the window of this program it comes from (the dock): it slides out
+    /// from behind it, as Start of Windows 11 from behind the taskbar.
+    fn come_from_behind(&self, from: (f32, f32)) {
+        use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, WindowFromPoint};
+        let r = self.home.get();
+        let (mid_x, mid_y) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        let reach = |d: f32| (d.abs() * 0.6).max(4.0) as i32;
+        let at = match from {
+            (_, y) if y > 0.0 => POINT {
+                x: mid_x,
+                y: r.bottom + reach(y),
+            },
+            (_, y) if y < 0.0 => POINT {
+                x: mid_x,
+                y: r.top - reach(y),
+            },
+            (x, _) if x > 0.0 => POINT {
+                x: r.right + reach(x),
+                y: mid_y,
+            },
+            (x, _) => POINT {
+                x: r.left - reach(x),
+                y: mid_y,
+            },
+        };
+        // SAFETY: plain calls; the window found is checked to be of this program.
+        unsafe {
+            let under = GetAncestor(WindowFromPoint(at), GA_ROOT);
+            let mut process = 0;
+            GetWindowThreadProcessId(under, Some(&mut process));
+            if under.is_invalid() || under == self.hwnd || process != std::process::id() {
+                return;
+            }
+            let _ = SetWindowPos(
+                self.hwnd,
+                Some(under),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+
+    /// Where the window is now while it comes in.
+    fn coming_rect(&self, r: RECT) -> RECT {
+        let Some(c) = self.coming.get() else {
+            return r;
+        };
+        let k = 1.0 - ease_out(Self::coming_t(&c));
+        let (dx, dy) = ((c.from.0 * k).round() as i32, (c.from.1 * k).round() as i32);
+        RECT {
+            left: r.left + dx,
+            top: r.top + dy,
+            right: r.right + dx,
+            bottom: r.bottom + dy,
+        }
+    }
+
+    fn coming_t(c: &Coming) -> f32 {
+        (c.since.elapsed().as_secs_f32() * 1000.0 / c.length).clamp(0.0, 1.0)
+    }
+
+    /// One step of the coming in: the place and the opacity.
+    fn coming_step(&self) {
+        let Some(c) = self.coming.get() else {
+            self.stop_timer(COMING_TIMER);
+            return;
+        };
+        let t = Self::coming_t(&c);
+        let r = self.coming_rect(self.home.get());
+        // the fade ends a little before the slide, as in `motion::come_in`
+        let alpha = (ease_out((t / 0.75).min(1.0)) * 255.0).round() as u8;
+        // SAFETY: calls on the own window.
+        unsafe {
+            let _ = SetWindowPos(
+                self.hwnd,
+                None,
+                r.left,
+                r.top,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            let _ = SetLayeredWindowAttributes(self.hwnd, COLORREF(0), alpha, LWA_ALPHA);
+        }
+        if t >= 1.0 {
+            self.end_coming();
+        }
+    }
+
+    /// The coming in ends at once: at its place, opaque, in front again.
+    fn end_coming(&self) {
+        if self.coming.take().is_none() {
+            return;
+        }
+        self.stop_timer(COMING_TIMER);
+        let r = self.home.get();
+        // SAFETY: calls on the own window.
+        unsafe {
+            let _ = SetWindowPos(
+                self.hwnd,
+                Some(HWND_TOPMOST),
+                r.left,
+                r.top,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+            let _ = SetLayeredWindowAttributes(self.hwnd, COLORREF(0), 255, LWA_ALPHA);
+        }
+    }
+
+    pub fn visible(&self) -> bool {
+        // SAFETY: a call on the own window.
+        unsafe { IsWindowVisible(self.hwnd) }.as_bool()
+    }
+
+    /// A part of the window (points) on the screen.
+    pub fn to_screen(&self, r: Rect) -> RECT {
+        let (b, s) = (self.bounds(), self.scale());
+        let px = |v: f32| (v * s).round() as i32;
+        RECT {
+            left: b.left + px(r.x),
+            top: b.top + px(r.y),
+            right: b.left + px(r.x + r.w),
+            bottom: b.top + px(r.y + r.h),
+        }
+    }
+
+    pub fn active(&self) -> bool {
+        // SAFETY: a plain call.
+        unsafe { GetForegroundWindow() == self.hwnd }
+    }
+
+    /// In front, also when it does not take the keyboard by itself.
+    /// To the front with the keyboard, also when the dock did not get the last input (Start by the Win key over a
+    /// game): as `Fg.Force` of the original, joined to the input of the window in front, else a short Alt.
+    pub fn activate(&self) {
+        // SAFETY: plain calls; the threads are always separated again.
+        unsafe {
+            let (me, front) = (
+                GetCurrentThreadId(),
+                GetWindowThreadProcessId(GetForegroundWindow(), None),
+            );
+            let attached =
+                front != 0 && front != me && AttachThreadInput(me, front, true).as_bool();
+            let _ = BringWindowToTop(self.hwnd);
+            let _ = SetForegroundWindow(self.hwnd);
+            if attached {
+                let _ = AttachThreadInput(me, front, false);
+            }
+            if GetForegroundWindow() != self.hwnd {
+                // with a key that means nothing between: Alt alone would open the menu bar of the window in front
+                let key = |k: u8, flags: KEYBD_EVENT_FLAGS| keybd_event(k, 0, flags, 0);
+                key(VK_MENU.0 as u8, KEYBD_EVENT_FLAGS(0));
+                key(0xE8, KEYBD_EVENT_FLAGS(0));
+                key(0xE8, KEYEVENTF_KEYUP);
+                let _ = SetForegroundWindow(self.hwnd);
+                key(VK_MENU.0 as u8, KEYEVENTF_KEYUP);
+            }
+        }
+    }
+
+    /// The pop-up lost the focus: true when the window in front took it back right after the opening (a full-screen
+    /// game, or another app a moment after the dock let go of its input): then it is taken back once, the pop-up stays
+    /// open (1.17.0 of the original: Start by the Win key closed at once, unseen). A click elsewhere is no such case.
+    pub fn focus_lost_early(&self) -> bool {
+        // SAFETY: plain calls.
+        let clicked = unsafe {
+            (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0
+                || (GetAsyncKeyState(VK_RBUTTON.0 as i32) as u16 & 0x8000) != 0
+        };
+        let early = self
+            .opened
+            .get()
+            .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(400));
+        if self.bounced.get() || clicked || !early || !self.visible() {
+            return false;
+        }
+        self.bounced.set(true);
+        // after the message of the change: taken back from the queue
+        // SAFETY: a message to the own window.
+        let _ = unsafe { PostMessageW(Some(self.hwnd), TAKE_FOCUS, WPARAM(0), LPARAM(0)) };
+        true
+    }
+
+    /// The shape of the mouse pointer over the window from now on (at once when it is over it).
+    pub fn set_cursor(&self, cursor: Cursor) {
+        if self.cursor.replace(cursor) != cursor {
+            // SAFETY: a system cursor, shared and never freed.
+            unsafe {
+                if let Ok(c) = LoadCursorW(None, cursor_id(cursor)) {
+                    SetCursor(Some(c));
+                }
+            }
+        }
+    }
+
+    /// The mouse goes on coming here when it leaves the window.
+    pub fn capture(&self) {
+        // SAFETY: a plain call.
+        unsafe { SetCapture(self.hwnd) };
+    }
+
+    pub fn release_capture(&self) {
+        // SAFETY: a plain call.
+        let _ = unsafe { ReleaseCapture() };
+    }
+
+    pub fn waker(&self) -> Waker {
+        Waker(self.hwnd.0 as isize)
+    }
+
+    pub fn stop_timer(&self, id: usize) {
+        frame_timer(self.hwnd, id, false);
+        // SAFETY: a call on the own window.
+        let _ = unsafe { KillTimer(Some(self.hwnd), id) };
+    }
+
+    /// A timer of the window; one of an animation (at most `FRAME_MS` * 2) comes with each frame of the screen.
+    pub fn timer(&self, id: usize, ms: u32) {
+        if ms <= FRAME_MS * 2 {
+            // SAFETY: a call on the own window.
+            let _ = unsafe { KillTimer(Some(self.hwnd), id) };
+            frame_timer(self.hwnd, id, true);
+            return;
+        }
+        // SAFETY: a call on the own window; the timer ends with it.
+        unsafe { SetTimer(Some(self.hwnd), id, ms, None) };
+    }
+
+    /// The window of an input method (Chinese, Japanese …) opens at the caret (points).
+    pub fn caret(&self, x: f32, y: f32) {
+        let s = self.scale();
+        let form = COMPOSITIONFORM {
+            dwStyle: CFS_POINT,
+            ptCurrentPos: POINT {
+                x: (x * s) as i32,
+                y: (y * s) as i32,
+            },
+            ..Default::default()
+        };
+        // SAFETY: the context is released after its use.
+        unsafe {
+            let ime = ImmGetContext(self.hwnd);
+            if !ime.is_invalid() {
+                let _ = ImmSetCompositionWindow(ime, &form);
+                let _ = ImmReleaseContext(self.hwnd, ime);
+            }
+        }
+    }
+
+    fn send(&self, e: Event) {
+        // the borrow ends before the handler runs: it may set another handler
+        let handler = self.handler.borrow().as_ref().and_then(Weak::upgrade);
+        if let Some(h) = handler {
+            h.event(e);
+        }
+    }
+
+    /// A message of the window; None = Windows handles it.
+    fn message(&self, m: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+        let s = self.scale();
+        let (x, y) = (lp.0 as i16 as f32 / s, (lp.0 >> 16) as i16 as f32 / s);
+        let button = match m {
+            WM_LBUTTONDOWN | WM_LBUTTONUP => Button::Left,
+            WM_RBUTTONDOWN | WM_RBUTTONUP => Button::Right,
+            _ => Button::Middle,
+        };
+        match m {
+            // the sizing frame of the shadow takes no room and does not size the window
+            WM_NCCALCSIZE if self.shadow.get() && wp.0 != 0 => return Some(LRESULT(0)),
+            WM_NCHITTEST if self.shadow.get() => return Some(LRESULT(HTCLIENT as isize)),
+            // HTCLIENT: over the content, with the own shape
+            WM_SETCURSOR if lp.0 & 0xFFFF == 1 && self.cursor.get() != Cursor::Arrow => {
+                // SAFETY: a system cursor, shared and never freed.
+                unsafe {
+                    if let Ok(c) = LoadCursorW(None, cursor_id(self.cursor.get())) {
+                        SetCursor(Some(c));
+                    }
+                }
+                return Some(LRESULT(1));
+            }
+            WM_MOUSEMOVE => {
+                self.false_leaves.set(0);
+                if !self.tracking.replace(true) {
+                    let mut t = TRACKMOUSEEVENT {
+                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: self.hwnd,
+                        ..Default::default()
+                    };
+                    // SAFETY: a local struct with its size.
+                    let _ = unsafe { TrackMouseEvent(&mut t) };
+                }
+                self.send(Event::Move(x, y));
+            }
+            WM_MOUSELEAVE => {
+                self.tracking.set(false);
+                // Windows also says so when another window of the app hides (a preview): the mouse is still here
+                let mut at = POINT::default();
+                // SAFETY: plain calls.
+                let here =
+                    unsafe { GetCursorPos(&mut at).is_ok() && WindowFromPoint(at) == self.hwnd };
+                if here && self.false_leaves.get() < 3 {
+                    self.false_leaves.set(self.false_leaves.get() + 1);
+                    let mut t = TRACKMOUSEEVENT {
+                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: self.hwnd,
+                        ..Default::default()
+                    };
+                    // SAFETY: a local struct with its size.
+                    if unsafe { TrackMouseEvent(&mut t) }.is_ok() {
+                        self.tracking.set(true);
+                        return Some(LRESULT(0));
+                    }
+                }
+                self.send(Event::Leave);
+            }
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
+                self.send(Event::Down(button, x, y));
+            }
+            WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => self.send(Event::Up(button, x, y)),
+            WM_MOUSEACTIVATE
+                if !matches!(
+                    self.kind,
+                    WindowKind::Popup | WindowKind::Menu | WindowKind::Normal | WindowKind::Dialog
+                ) =>
+            {
+                return Some(LRESULT(MA_NOACTIVATE as isize));
+            }
+            WM_KEYDOWN => {
+                // SAFETY: plain calls.
+                let down = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) } < 0;
+                let mods = Mods {
+                    shift: down(VK_SHIFT),
+                    ctrl: down(VK_CONTROL),
+                };
+                self.send(Event::Key(VIRTUAL_KEY(wp.0 as u16), mods));
+            }
+            WM_CHAR => {
+                let unit = wp.0 as u16;
+                if (0xD800..0xDC00).contains(&unit) {
+                    self.half.set(Some(unit));
+                } else {
+                    let units = self.half.take().into_iter().chain([unit]);
+                    let typed = char::decode_utf16(units).flatten();
+                    for c in typed.filter(|c| !c.is_control()) {
+                        self.send(Event::Char(c));
+                    }
+                }
+            }
+            WM_ACTIVATE => self.send(Event::Active(wp.0 & 0xFFFF != 0)),
+            WM_CLOSE => self.send(Event::Close),
+            WM_SIZE if self.kind.framed() => self.send(Event::Size),
+            WM_GETMINMAXINFO if self.kind == WindowKind::Normal => {
+                let s = self.scale();
+                // SAFETY: Windows gives the struct with the message.
+                let info = unsafe { &mut *(lp.0 as *mut MINMAXINFO) };
+                info.ptMinTrackSize = POINT {
+                    x: (520.0 * s) as i32,
+                    y: (400.0 * s) as i32,
+                };
+            }
+            WM_ENDSESSION if wp.0 != 0 => self.send(Event::EndSession),
+            WM_APP => self.send(Event::Wake),
+            REQUEST => self.send(Event::Request(wp.0)),
+            WM_MOUSEWHEEL => self.send(Event::Wheel((wp.0 >> 16) as i16 as f32 / 120.0)),
+            WM_DISPLAYCHANGE => self.send(Event::Screens),
+            _ if m == explorer_started() => self.send(Event::Explorer),
+            WM_TIMER if wp.0 == COMING_TIMER => self.coming_step(),
+            TAKE_FOCUS if self.visible() => self.activate(),
+            FRAME if !frame_came(self.hwnd, wp.0) => {}
+            FRAME if wp.0 == COMING_TIMER => self.coming_step(),
+            FRAME => self.send(Event::Timer(wp.0)),
+            WM_TIMER => self.send(Event::Timer(wp.0)),
+            WM_DPICHANGED => {
+                if self.kind.framed() {
+                    // SAFETY: Windows gives the new place with the message.
+                    let r = unsafe { *(lp.0 as *const RECT) };
+                    let (w, h) = (r.right - r.left, r.bottom - r.top);
+                    // SAFETY: a call on the own window.
+                    let _ = unsafe {
+                        SetWindowPos(
+                            self.hwnd,
+                            None,
+                            r.left,
+                            r.top,
+                            w,
+                            h,
+                            SWP_NOZORDER | SWP_NOACTIVATE,
+                        )
+                    };
+                }
+                self.read_scale();
+                self.send(Event::Scale);
+            }
+            WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => {
+                let (mode, accent) = self.ui.theme.get();
+                self.ui.palette.set(Palette::of(mode, accent));
+                let _ = self.apply_theme();
+                self.send(Event::Theme);
+            }
+            _ => return None,
+        }
+        Some(LRESULT(0))
+    }
+}
+
+/// The message Explorer sends to all windows when its taskbar is ready.
+fn explorer_started() -> u32 {
+    static MESSAGE: OnceLock<u32> = OnceLock::new();
+    // SAFETY: a text constant.
+    *MESSAGE.get_or_init(|| unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) })
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        // SAFETY: the window procedure no longer finds this Window, then the window goes.
+        self.ui
+            .windows
+            .borrow_mut()
+            .retain(|&h| h != self.hwnd.0 as isize);
+        unsafe {
+            SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
+            let _ = DestroyWindow(self.hwnd);
+        }
+    }
+}
+
+fn cursor_id(cursor: Cursor) -> PCWSTR {
+    match cursor {
+        Cursor::Arrow => IDC_ARROW,
+        Cursor::Cross => IDC_CROSS,
+        Cursor::SizeWestEast => IDC_SIZEWE,
+        Cursor::SizeNorthSouth => IDC_SIZENS,
+        Cursor::SizeNwse => IDC_SIZENWSE,
+        Cursor::SizeNesw => IDC_SIZENESW,
+    }
+}
+
+/// Told about a message that held the thread of the interface too long: the title of the window, the message, its
+/// `wParam` (the number of a timer) and how many ms it took.
+pub type SlowHook = fn(&str, u32, usize, u128);
+
+static SLOW: OnceLock<SlowHook> = OnceLock::new();
+
+/// A message handled in more than this many ms counts as slow (the user would feel it: more than six frames).
+pub const SLOW_MS: u128 = 100;
+
+/// Where slow messages are told (the debug log of the program); set once.
+pub fn on_slow_message(hook: SlowHook) {
+    let _ = SLOW.set(hook);
+}
+
+/// Messages that wait for the user on purpose (moving or sizing a window, its system menu): never slow.
+fn waits_for_user(m: u32) -> bool {
+    matches!(
+        m,
+        WM_SYSCOMMAND | WM_NCLBUTTONDOWN | WM_ENTERSIZEMOVE | WM_EXITSIZEMOVE | WM_ENTERMENULOOP
+    )
+}
+
+extern "system" fn procedure(hwnd: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // SAFETY: the stored pointer comes from an Rc that is alive (Drop clears it). Its count is raised, so the Window stays
+    // while its message is handled even when the handler lets it go.
+    unsafe {
+        let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Window;
+        if !p.is_null() {
+            Rc::increment_strong_count(p);
+            let window = Rc::from_raw(p);
+            let started = SLOW.get().map(|_| std::time::Instant::now());
+            let r = window.message(m, wp, lp);
+            if let (Some(hook), Some(at)) = (SLOW.get(), started) {
+                let ms = at.elapsed().as_millis();
+                if ms >= SLOW_MS && !waits_for_user(m) {
+                    let mut text = [0u16; 64];
+                    let n = GetWindowTextW(hwnd, &mut text);
+                    hook(
+                        &String::from_utf16_lossy(&text[..n.max(0) as usize]),
+                        m,
+                        wp.0,
+                        ms,
+                    );
+                }
+            }
+            if let Some(r) = r {
+                return r;
+            }
+        }
+        DefWindowProcW(hwnd, m, wp, lp)
+    }
+}
+
+/// The part of a monitor (the one with the point, or the main one) not taken by the taskbar, in pixels, and its scale.
+pub fn monitor_work_area(at: Option<POINT>) -> (RECT, f32) {
+    let (info, scale) = monitor(at);
+    (info.rcWork, scale)
+}
+
+/// The sizes of the monitors in pixels, the main one first.
+pub fn monitor_sizes() -> Vec<(i32, i32)> {
+    monitors()
+        .into_iter()
+        .map(|r| (r.right - r.left, r.bottom - r.top))
+        .collect()
+}
+
+/// The middle of each monitor, in the order of the settings.
+pub fn monitor_points() -> Vec<POINT> {
+    monitors()
+        .into_iter()
+        .map(|r| POINT {
+            x: (r.left + r.right) / 2,
+            y: (r.top + r.bottom) / 2,
+        })
+        .collect()
+}
+
+/// The monitors: the main one first, the others from the left (as `Monitors.All` of the original).
+fn monitors() -> Vec<RECT> {
+    unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, list: LPARAM) -> BOOL {
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: the list is the Vec given below, alive during the call; a local struct with its size.
+        unsafe {
+            if GetMonitorInfoW(m, &mut info).as_bool() {
+                let list = &mut *(list.0 as *mut Vec<(bool, RECT)>);
+                list.push((info.dwFlags & MONITORINFOF_PRIMARY != 0, info.rcMonitor));
+            }
+        }
+        BOOL(1)
+    }
+    let mut list: Vec<(bool, RECT)> = vec![];
+    // SAFETY: the callback gets the pointer to the local list only while this runs.
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(each), LPARAM(&raw mut list as isize));
+    }
+    list.sort_by_key(|m| (!m.0, m.1.left));
+    list.into_iter().map(|(_, r)| r).collect()
+}
+
+/// The name of a key on the keyboard of the user ("Page Down", "Ů").
+pub fn key_name(vk: u32) -> String {
+    // SAFETY: plain calls with a local buffer.
+    unsafe {
+        let scan = MapVirtualKeyW(vk, MAPVK_VK_TO_VSC);
+        // arrows, Insert / Delete, Home / End, Page Up / Down are "extended": without it they get the numpad names
+        let extended = if (0x21..=0x2E).contains(&vk) {
+            1 << 24
+        } else {
+            0
+        };
+        let mut buffer = [0u16; 64];
+        let n = GetKeyNameTextW(((scan << 16) | extended) as i32, &mut buffer);
+        if scan != 0 && n > 0 {
+            return String::from_utf16_lossy(&buffer[..n as usize]);
+        }
+    }
+    format!("0x{vk:02X}")
+}
+
+/// The whole monitor.
+pub fn monitor_bounds(at: Option<POINT>) -> (RECT, f32) {
+    let (info, scale) = monitor(at);
+    (info.rcMonitor, scale)
+}
+
+fn monitor(at: Option<POINT>) -> (MONITORINFO, f32) {
+    // SAFETY: local structs with their sizes.
+    unsafe {
+        let m = MonitorFromPoint(at.unwrap_or_default(), MONITOR_DEFAULTTOPRIMARY);
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let _ = GetMonitorInfoW(m, &mut info);
+        let (mut dx, mut dy) = (96, 96);
+        let _ = GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+        (info, dx as f32 / 96.0)
+    }
+}
+
+/// The loop of messages, until `quit`.
+pub fn run() {
+    let mut m = MSG::default();
+    // SAFETY: the usual loop with a local struct.
+    unsafe {
+        while GetMessageW(&mut m, None, 0, 0).0 > 0 {
+            let _ = TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+    }
+}
+
+pub fn quit() {
+    // SAFETY: a plain call.
+    unsafe { PostQuitMessage(0) };
+}
+
+/// Ends `run` after some time.
+pub fn quit_after(ms: u32) {
+    extern "system" fn end(_: HWND, _: u32, _: usize, _: u32) {
+        quit();
+    }
+    // SAFETY: the function lives as long as the program.
+    unsafe { SetTimer(None, 0, ms, Some(end)) };
+}
+
+/// Asks the window of a running copy to close.
+const REQUEST: u32 = WM_APP + 1;
+
+/// Asks the window of this title (another process) for something; false when there is none.
+pub fn ask_window(title: &str, what: usize) -> bool {
+    // SAFETY: a message without any pointer.
+    unsafe {
+        match FindWindowW(CLASS, &HSTRING::from(title)) {
+            Ok(w) => PostMessageW(Some(w), REQUEST, WPARAM(what), LPARAM(0)).is_ok(),
+            Err(_) => false,
+        }
+    }
+}
+
+pub fn close_window(title: &str) {
+    // SAFETY: a message without any pointer.
+    unsafe {
+        if let Ok(w) = FindWindowW(CLASS, &HSTRING::from(title)) {
+            let _ = PostMessageW(Some(w), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    }
+}

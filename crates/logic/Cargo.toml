@@ -1,0 +1,8 @@
+[package]
+name = "logic"
+version.workspace = true
+edition.workspace = true
+
+[features]
+# the names and the data folder of HeMiDock, which this build replaces
+production = []

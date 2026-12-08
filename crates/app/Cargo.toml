@@ -1,0 +1,40 @@
+[package]
+name = "app"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "HeMiDock"
+path = "src/main.rs"
+
+[features]
+# the build that replaces the original: its names, data folder, start at sign-in and updates
+production = ["logic/production", "config/production"]
+
+[dependencies]
+config.workspace = true
+logic.workspace = true
+shell.workspace = true
+system.workspace = true
+serde_json.workspace = true
+ui.workspace = true
+windows-numerics.workspace = true
+
+[dependencies.windows]
+workspace = true
+features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Security",
+    "Win32_Security_Authentication_Identity",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[build-dependencies]
+winresource = "0.1.34"
