@@ -1,7 +1,7 @@
 //! Notifications of Windows at the clock or in another corner of the screen (`ToastMover` of the original). Windows
 //! shows them in its own window ("New notification" of ShellExperienceHost) and puts it back into the corner for every
 //! notification: it is watched with window events on a thread of its own and moved at once, to where the calendar
-//! opens. Steam's own notifications are moved too.
+//! opens. The notifications Steam and Teams draw themselves are moved too.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -39,7 +39,31 @@ static TOAST: AtomicIsize = AtomicIsize::new(0);
 thread_local! {
     /// Window → it is the window of the notifications (it lives long); the hook thread only.
     static KNOWN: RefCell<HashMap<isize, bool>> = RefCell::default();
+    /// Window → it belongs to Teams (its process, read once); the hook thread only.
+    static TEAMS: RefCell<HashMap<isize, bool>> = RefCell::default();
+    /// The notification windows of apps that move them themselves (Steam, Teams); the hook thread only.
+    static APPS: RefCell<HashMap<isize, Watch>> = RefCell::default();
 }
+
+/// An app moves its notification window back into its corner, also many times in a row while it slides it in or a
+/// notification joins: it is not moved back each time then (the two would fight and the window would flicker), but
+/// once, when the app has left it alone for a moment.
+struct Watch {
+    /// The first move of the app in this run of moves, and how many there were.
+    since: std::time::Instant,
+    moves: u8,
+    /// The last move of the app.
+    last: std::time::Instant,
+    /// Waiting for the app to leave the window alone (`settle`).
+    waiting: bool,
+}
+
+/// Moves of an app within `RUN` that are followed at once; more wait until it has been still for `STILL`.
+const FOLLOWED: u8 = 2;
+const RUN: std::time::Duration = std::time::Duration::from_millis(600);
+const STILL: std::time::Duration = std::time::Duration::from_millis(200);
+/// How often the waiting windows are looked at (the hook thread).
+const TICK_MS: u32 = 50;
 
 /// The place used now (`ToastPlace` of the original): automatic = at the clock of a bottom dock, top right with the top
 /// bar, otherwise where Windows has them; at the clock only where a pop-up fits above or below it.
@@ -133,8 +157,15 @@ fn run() {
         .map(|e| SetWinEventHook(e, e, None, Some(on_event), 0, 0, flags))
         .filter(|h| !h.is_invalid())
         .collect();
+        let tick = SetTimer(None, 0, TICK_MS, None);
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {}
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            if msg.message == WM_TIMER {
+                settle();
+            }
+        }
+        let _ = KillTimer(None, tick);
+        APPS.with_borrow_mut(HashMap::clear);
         for h in hooks {
             let _ = UnhookWinEvent(h);
         }
@@ -157,8 +188,66 @@ unsafe extern "system" fn on_event(
     let moved = event == EVENT_OBJECT_LOCATIONCHANGE;
     if is_toast_window(hwnd, moved) {
         place(hwnd, 14.0);
-    } else if is_steam_toast(hwnd) {
-        place(hwnd, 0.0);
+    } else if is_steam_toast(hwnd) || is_teams_toast(hwnd) {
+        app_moved(hwnd);
+    }
+}
+
+/// The notification window of Steam or Teams was shown or moved: followed at once, unless the app keeps moving it
+/// (then once it is still, `settle`). The own move comes back as an event: nothing to do then.
+fn app_moved(h: HWND) {
+    let Some((x, y)) = target(h, 0.0) else { return };
+    let mut r = RECT::default();
+    // SAFETY: a local out value; the window may be gone, the call fails then.
+    if unsafe { GetWindowRect(h, &mut r) }.is_err() || (r.left == x && r.top == y) {
+        return;
+    }
+    let now = std::time::Instant::now();
+    let follow = APPS.with_borrow_mut(|apps| {
+        if apps.len() > 50 {
+            // SAFETY: a plain call; windows that are gone go
+            apps.retain(|&w, _| unsafe { IsWindow(Some(HWND(w as _))) }.as_bool());
+        }
+        let w = apps.entry(h.0 as isize).or_insert(Watch {
+            since: now,
+            moves: 0,
+            last: now,
+            waiting: false,
+        });
+        if now.duration_since(w.since) > RUN && !w.waiting {
+            w.since = now;
+            w.moves = 0;
+        }
+        w.moves = w.moves.saturating_add(1);
+        w.last = now;
+        w.waiting = w.moves > FOLLOWED;
+        !w.waiting
+    });
+    if follow {
+        place(h, 0.0);
+    }
+}
+
+/// Every `TICK_MS` on the hook thread: the app windows left alone for `STILL` go to their place now, once.
+fn settle() {
+    let now = std::time::Instant::now();
+    let ready: Vec<isize> = APPS.with_borrow_mut(|apps| {
+        apps.iter_mut()
+            .filter(|(_, w)| w.waiting && now.duration_since(w.last) >= STILL)
+            .map(|(&h, w)| {
+                w.waiting = false;
+                w.since = now;
+                w.moves = 0;
+                h
+            })
+            .collect()
+    });
+    for h in ready {
+        let h = HWND(h as _);
+        // SAFETY: a plain call on a window that may be gone.
+        if unsafe { IsWindowVisible(h) }.as_bool() {
+            place(h, 0.0);
+        }
     }
 }
 
@@ -243,8 +332,66 @@ fn is_steam_toast(h: HWND) -> bool {
     }
 }
 
+/// Teams (with its own notifications, not those of Windows) shows them in a small window of its own, always on top,
+/// in a corner of the screen.
+fn is_teams_toast(h: HWND) -> bool {
+    let teams = TEAMS.with_borrow_mut(|known| {
+        if let Some(&t) = known.get(&(h.0 as isize)) {
+            return t;
+        }
+        let mut pid = 0;
+        // SAFETY: a local out value.
+        unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+        let exe = crate::programs::program(pid)
+            .unwrap_or_default()
+            .to_lowercase();
+        let t = exe.ends_with(r"\ms-teams.exe") || exe.ends_with(r"\teams.exe");
+        if known.len() > 500 {
+            known.clear();
+        }
+        known.insert(h.0 as isize, t);
+        t
+    });
+    if !teams {
+        return false;
+    }
+    // SAFETY: plain calls on a window that may be gone: they fail then.
+    unsafe {
+        let topmost = GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+        let mut r = RECT::default();
+        if !topmost || !IsWindowVisible(h).as_bool() || GetWindowRect(h, &mut r).is_err() {
+            return false;
+        }
+        let (w, ht) = (r.right - r.left, r.bottom - r.top);
+        let scale = f64::from(GetDpiForWindow(h).max(96)) / 96.0;
+        let small = f64::from(w) < 600.0 * scale && f64::from(ht) < 700.0 * scale && ht > 20;
+        // near a corner (the place of its notifications), not a window of the app the user placed
+        let work = work_of(h);
+        let near = (120.0 * scale) as i32;
+        let side = r.left - work.left < near || work.right - r.right < near;
+        let edge = r.top - work.top < near || work.bottom - r.bottom < near;
+        small && side && edge
+    }
+}
+
 /// In the chosen corner, or at the clock of the bottom dock / the top bar, like the calendar (its shadow room overlaps).
 fn place(h: HWND, shadow_dip: f64) {
+    let Some((x, y)) = target(h, shadow_dip) else {
+        return;
+    };
+    TOAST.store(h.0 as isize, Ordering::Relaxed);
+    let mut r = RECT::default();
+    // SAFETY: plain calls on a window that may be gone: they fail then.
+    unsafe {
+        // already there (the own move comes back as an event)
+        if GetWindowRect(h, &mut r).is_ok() && (r.left != x || r.top != y) {
+            let _ = SetWindowPos(h, None, x, y, 0, 0, MOVE_ONLY);
+        }
+    }
+}
+
+/// Where the window belongs now (pixels of the screen).
+fn target(h: HWND, shadow_dip: f64) -> Option<(i32, i32)> {
     let mut place = PLACE.load(Ordering::Relaxed);
     let clock = *ANCHOR
         .lock()
@@ -257,7 +404,7 @@ fn place(h: HWND, shadow_dip: f64) {
     unsafe {
         let mut r = RECT::default();
         if GetWindowRect(h, &mut r).is_err() {
-            return;
+            return None;
         }
         let scale = f64::from(GetDpiForWindow(h).max(96)) / 96.0;
         let work = work_of(h);
@@ -299,11 +446,7 @@ fn place(h: HWND, shadow_dip: f64) {
                 (x, y)
             }
         };
-        TOAST.store(h.0 as isize, Ordering::Relaxed);
-        // already there (the own move comes back as an event)
-        if r.left != x || r.top != y {
-            let _ = SetWindowPos(h, None, x, y, 0, 0, MOVE_ONLY);
-        }
+        Some((x, y))
     }
 }
 
