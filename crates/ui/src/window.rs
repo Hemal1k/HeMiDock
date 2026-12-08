@@ -8,7 +8,8 @@ use windows::System::DispatcherQueueController;
 use windows::UI::Color as UiColor;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{
-    CompositionGraphicsDevice, Compositor, ContainerVisual, SpriteVisual, Visual,
+    CompositionClip, CompositionGraphicsDevice, CompositionRoundedRectangleGeometry,
+    CompositionShape, Compositor, ContainerVisual, ShapeVisual, SpriteVisual, Visual,
 };
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
@@ -232,8 +233,11 @@ pub struct Window {
     ui: Rc<Ui>,
     kind: WindowKind,
     scale: Cell<f32>,
+    root: ContainerVisual,
     content: ContainerVisual,
     back: SpriteVisual,
+    /// The own rounded corners and outline (`set_shape`), sized with the window.
+    shape: RefCell<Option<Shape>>,
     _target: DesktopWindowTarget,
     handler: RefCell<Option<Weak<dyn Handler>>>,
     tracking: Cell<bool>,
@@ -254,6 +258,14 @@ pub struct Window {
     /// When the pop-up opened, and whether it already took the focus back once (`focus_lost_early`).
     opened: Cell<Option<std::time::Instant>>,
     bounced: Cell<bool>,
+}
+
+/// The corners the window rounds itself (points) and its outline, which follow the size of the window.
+struct Shape {
+    radius: f32,
+    light: bool,
+    clip: CompositionRoundedRectangleGeometry,
+    outline: Option<(ShapeVisual, CompositionRoundedRectangleGeometry)>,
 }
 
 #[derive(Clone, Copy)]
@@ -502,8 +514,10 @@ impl Window {
                 opened: Cell::new(None),
                 bounced: Cell::new(false),
                 scale: Cell::new(GetDpiForWindow(hwnd) as f32 / 96.0),
+                root,
                 content,
                 back,
+                shape: RefCell::default(),
                 _target: target,
                 handler: RefCell::default(),
                 tracking: Cell::default(),
@@ -685,6 +699,109 @@ impl Window {
         // SAFETY: a call on the own window.
         let _ = unsafe { SetWindowPos(self.hwnd, top, r.left, r.top, w, h, SWP_NOACTIVATE) };
         self.read_scale();
+        self.size_shape();
+    }
+
+    /// The corners and the outline of the dock drawn by the window itself, so its shadow can be switched off:
+    /// Windows 11 puts its big window shadow around every window it rounds, also one without a frame. `radius` in
+    /// points (0: square). With `shadow` Windows rounds the window a little (its small, soft shadow, as its menus);
+    /// without it Windows does not round it and casts no shadow. The outline is drawn here, along the own corners.
+    pub fn set_shape(&self, radius: f32, shadow: bool, line: bool) -> Result<()> {
+        let round = if shadow {
+            DWMWCP_ROUNDSMALL
+        } else {
+            DWMWCP_DONOTROUND
+        };
+        let none = DWMWA_COLOR_NONE;
+        // SAFETY: plain values that live during the calls; not on every Windows, the window works without them.
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                self.hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&raw const round).cast(),
+                4,
+            );
+            let _ =
+                DwmSetWindowAttribute(self.hwnd, DWMWA_BORDER_COLOR, (&raw const none).cast(), 4);
+        }
+        let same = self.shape.borrow().as_ref().is_some_and(|s| {
+            s.radius == radius && s.outline.is_some() == line && s.light == self.ui.palette().light
+        });
+        if same {
+            self.size_shape();
+            return Ok(());
+        }
+        if let Some(old) = self.shape.take()
+            && let Some((visual, _)) = old.outline
+        {
+            self.root.Children()?.Remove(&visual)?;
+        }
+        let c = self.ui.compositor();
+        let clip = c.CreateRoundedRectangleGeometry()?;
+        self.root.SetClip(
+            &c.CreateGeometricClipWithGeometry(&clip)?
+                .cast::<CompositionClip>()?,
+        )?;
+        let light = self.ui.palette().light;
+        let outline = if line {
+            let geometry = c.CreateRoundedRectangleGeometry()?;
+            let stroke = c.CreateSpriteShapeWithGeometry(&geometry)?;
+            let [a, r, g, b] = if light { 0x2600_0000u32 } else { 0x26FF_FFFF }.to_be_bytes();
+            let color = UiColor {
+                A: a,
+                R: r,
+                G: g,
+                B: b,
+            };
+            stroke.SetStrokeBrush(&c.CreateColorBrushWithColor(color)?)?;
+            stroke.SetStrokeThickness(1.0)?;
+            let visual = c.CreateShapeVisual()?;
+            visual.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
+            visual
+                .Shapes()?
+                .Append(&stroke.cast::<CompositionShape>()?)?;
+            self.root.Children()?.InsertAtTop(&visual)?;
+            Some((visual, geometry))
+        } else {
+            None
+        };
+        *self.shape.borrow_mut() = Some(Shape {
+            radius,
+            light,
+            clip,
+            outline,
+        });
+        self.size_shape();
+        Ok(())
+    }
+
+    /// The own corners and outline take the size of the window (pixels, as the visuals).
+    fn size_shape(&self) {
+        let shape = self.shape.borrow();
+        let Some(s) = shape.as_ref() else { return };
+        let mut r = RECT::default();
+        // SAFETY: a local struct.
+        let _ = unsafe { GetClientRect(self.hwnd, &mut r) };
+        let (w, h) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
+        let radius = (s.radius * self.scale.get())
+            .min(w / 2.0)
+            .min(h / 2.0)
+            .max(0.0);
+        let _ = s.clip.SetSize(Vector2 { X: w, Y: h });
+        let _ = s.clip.SetCornerRadius(Vector2 {
+            X: radius,
+            Y: radius,
+        });
+        if let Some((_, g)) = &s.outline {
+            // the line of 1 pixel inside the edge
+            let _ = g.SetOffset(Vector2 { X: 0.5, Y: 0.5 });
+            let _ = g.SetSize(Vector2 {
+                X: (w - 1.0).max(0.0),
+                Y: (h - 1.0).max(0.0),
+            });
+            let inner = (radius - 0.5).max(0.0);
+            let _ = g.SetCornerRadius(Vector2 { X: inner, Y: inner });
+        }
     }
 
     fn read_scale(&self) {

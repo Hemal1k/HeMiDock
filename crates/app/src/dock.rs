@@ -2086,16 +2086,18 @@ impl Dock {
         } else {
             px(look.settings.bottom_margin as f32)
         };
-        // corners: Windows rounds the glass itself (none, small, normal)
-        let round = match look.settings.rounding {
-            _ if full => 0,
-            r if r < 2.0 => 0,
-            r if r < 6.0 => 1,
-            _ => 2,
+        // the corners as set (points) and the outline, drawn by the dock; the shadow ("Shadow"; never drawn by the
+        // original) is the small one of Windows, and none when switched off
+        let radius = if full {
+            0.0
+        } else {
+            look.settings.rounding as f32
         };
-        self.window.set_frame(round, look.settings.dock_outline);
-        // the shadow of Windows under the dock ("Shadow"; never drawn by the original)
-        self.window.set_shadow(look.settings.dock_shadow > 0.0);
+        let _ = self.window.set_shape(
+            radius,
+            look.settings.dock_shadow > 0.0,
+            look.settings.dock_outline,
+        );
         let position = look.settings.dock_position;
         let top = position == 3;
         let edge = Edge::from_setting(position);
