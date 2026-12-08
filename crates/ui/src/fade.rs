@@ -8,7 +8,7 @@ use std::time::Instant;
 /// The length of the change at the normal speed of the animations (WinUI: 83 ms).
 pub const LENGTH: f32 = 83.0;
 /// How often a window draws again while a highlight changes.
-pub const FRAME_MS: u32 = 15;
+pub const FRAME_MS: u32 = crate::window::FRAME_MS;
 
 /// The knob of a switch slides to its new side (WinUI `ToggleSwitch`: about 170 ms).
 pub const KNOB: f32 = 170.0;

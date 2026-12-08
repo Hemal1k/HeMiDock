@@ -16,8 +16,7 @@ use ui::*;
 use windows::Win32::Foundation::{POINT, SYSTEMTIME};
 use windows::Win32::Globalization::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
-use windows::core::{HSTRING, Interface, PCWSTR, Result};
-use windows_numerics::Vector2;
+use windows::core::{HSTRING, PCWSTR, Result};
 
 mod grip;
 
@@ -742,10 +741,10 @@ impl Calendar {
         self.load_events();
         self.place()?;
         let ui = self.window.ui();
-        let from = self.side.get().come_from(14.0 * self.window.scale());
-        let content = self.window.content().cast()?;
-        motion::come_in(&content, from, Vector2::default(), 190.0 * ui.speed())?;
-        self.window.show();
+        let from = self.side.get().come_from(24.0 * self.window.scale());
+        // the whole window with its glass, frame and shadow, as the flyouts of Windows 11
+        self.window
+            .show_coming((from.X, from.Y), 220.0 * ui.speed(), false);
         self.window.activate();
         Ok(())
     }

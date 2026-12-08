@@ -694,6 +694,8 @@ pub struct Dock {
     bin: RefCell<(i64, Option<Rc<Pixels>>)>,
     /// Seconds of the timer, for what is looked at every few seconds.
     ticks: Cell<u32>,
+    /// Start was drawn in advance.
+    start_warm: Cell<bool>,
     /// Before the window: it goes first.
     bar: AppBar,
     taskbar: RefCell<Option<Rc<HiddenTaskbar>>>,
@@ -871,6 +873,7 @@ impl Dock {
             info: Info::new(ui)?,
             bin: RefCell::new((-2, None)),
             ticks: Cell::default(),
+            start_warm: Cell::default(),
             bar: AppBar::new(window.hwnd()),
             taskbar: RefCell::new(taskbar.map(Rc::new)),
             window,
@@ -4569,6 +4572,12 @@ impl Dock {
                 self.tick_weather();
                 self.start
                     .watch_clipboard(self.look().settings.search_clipboard);
+                // Start drawn in advance once its list of apps is read: its first opening is quick
+                if !self.start_warm.get() && tick >= 2 {
+                    let settings = self.look().settings.clone();
+                    self.start_warm
+                        .set(self.start.warm(self.start_point(), &settings));
+                }
                 self.watch_launcher()?;
                 self.watch_own_update()?;
                 self.apply_toasts();

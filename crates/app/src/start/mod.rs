@@ -19,8 +19,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use ui::*;
 use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::core::{Interface, Result};
-use windows_numerics::Vector2;
+use windows::core::Result;
 
 const WIDTH: f32 = 560.0;
 const ICON: f32 = 28.0;
@@ -876,6 +875,46 @@ impl Start {
             return Ok(());
         }
         self.use_settings(settings);
+        self.fresh();
+        crate::diag::timed("Start", "reading the recent files", 30, || {
+            self.read_recent(settings)
+        });
+        self.take_loaded();
+        crate::diag::timed("Start", "drawing Start", 30, || self.place(at))?;
+        // the whole window with its glass, frame and shadow, from further than the flyouts, as Start of Windows 11
+        let from = self.side.get().come_from(40.0 * self.window.scale());
+        let ui = self.window.ui();
+        self.window
+            .show_coming((from.X, from.Y), 260.0 * ui.speed(), false);
+        self.window.activate();
+        Ok(())
+    }
+
+    /// Drawn once in advance while hidden (after the dock started): the icons of the apps are read then, so the first
+    /// opening of Start is as quick as the next ones. False while the list of the apps is not read yet.
+    pub fn warm(&self, at: POINT, settings: &Settings) -> bool {
+        if self.window.visible() {
+            return true;
+        }
+        self.take_loaded();
+        if !self.model.borrow().loaded {
+            return false;
+        }
+        // the settings without `use_settings`: nothing is asked from the web before Start opens
+        *self.settings.borrow_mut() = settings.clone();
+        self.model.borrow_mut().find = model::Finding::of(settings);
+        self.fresh();
+        self.read_recent(settings);
+        if let Err(e) =
+            crate::diag::timed("Start", "drawing Start in advance", 0, || self.place(at))
+        {
+            crate::diag::write("Start", &format!("drawing in advance failed: {e}"));
+        }
+        true
+    }
+
+    /// A fresh Start: pinned apps, empty search, nothing selected.
+    fn fresh(&self) {
         self.field.borrow_mut().clear();
         {
             let mut m = self.model.borrow_mut();
@@ -889,17 +928,6 @@ impl Start {
         self.fade.set_speed(self.window.ui().speed());
         self.fade.reset(None);
         self.letters.set(false);
-        self.read_recent(settings);
-        self.take_loaded();
-        self.place(at)?;
-        let scale = self.window.scale();
-        let from = self.side.get().come_from(14.0 * scale);
-        let content = self.window.content().cast()?;
-        let ui = self.window.ui();
-        motion::come_in(&content, from, Vector2::default(), 190.0 * ui.speed())?;
-        self.window.show();
-        self.window.activate();
-        Ok(())
     }
 
     /// The size from the settings, the window over the point, fresh layers.

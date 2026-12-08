@@ -5,8 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::core::{Interface, Result};
-use windows_numerics::Vector2;
+use windows::core::Result;
 
 /// An item, or a line between groups (no entry).
 #[derive(Clone)]
@@ -295,13 +294,9 @@ impl Menu {
         *self.layer.borrow_mut() = Some(layer);
         self.redraw();
         let from = self.side.get().come_from(14.0 * scale);
-        let content = self.window.content().cast()?;
-        motion::come_in(&content, from, Vector2::default(), 190.0 * ui.speed())?;
-        if quiet {
-            self.window.show_quiet();
-        } else {
-            self.window.show();
-        }
+        // the whole menu with its shadow
+        self.window
+            .show_coming((from.X, from.Y), 190.0 * ui.speed(), quiet);
         Ok(())
     }
 

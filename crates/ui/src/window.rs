@@ -3,7 +3,7 @@
 use crate::{Gfx, Palette, Rect, acrylic, theme};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
-use std::sync::{Once, OnceLock};
+use std::sync::{Condvar, Mutex, Once, OnceLock, PoisonError};
 use windows::System::DispatcherQueueController;
 use windows::UI::Color as UiColor;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
@@ -246,6 +246,111 @@ pub struct Window {
     mica: Cell<bool>,
     /// The shadow of Windows around a window without a frame (`set_shadow`).
     shadow: Cell<bool>,
+    /// Where the window belongs (`place`), while it comes in it is moved from there.
+    home: Cell<RECT>,
+    /// The window comes in (`show_coming`): moved by (x, y) pixels at first and transparent, since, for milliseconds.
+    coming: Cell<Option<Coming>>,
+}
+
+#[derive(Clone, Copy)]
+struct Coming {
+    from: (f32, f32),
+    since: std::time::Instant,
+    length: f32,
+}
+
+/// The timer of the coming in (`show_coming`), handled by the window itself.
+const COMING_TIMER: usize = 0x4843_4F4D;
+
+/// How often a window draws again while something moves: a timer this short (or up to twice) comes with each frame of
+/// the screen instead (`Frames`).
+pub const FRAME_MS: u32 = 10;
+
+/// The frames of the screen for the animations: a thread waits for each frame Windows shows (`DwmFlush`) and tells the
+/// windows whose animation runs, so each step comes with a frame. The timers of Windows came unevenly (every 2 to 27 ms
+/// measured), the steps of an animation jumped. A window told once handles the message before it is told again: a
+/// busy window does not get a queue of them.
+struct Frames {
+    /// (window, timer) running; and those told and not handled yet.
+    all: Mutex<(Vec<TimerOf>, Vec<TimerOf>)>,
+    wake: Condvar,
+}
+
+/// A timer of a window: (the window, the timer).
+type TimerOf = (isize, usize);
+
+/// The message of a frame: the timer in `wParam`.
+const FRAME: u32 = WM_APP + 2;
+
+fn frames() -> &'static Frames {
+    static FRAMES: OnceLock<Frames> = OnceLock::new();
+    FRAMES.get_or_init(|| {
+        std::thread::spawn(frame_loop);
+        Frames {
+            all: Mutex::new((Vec::new(), Vec::new())),
+            wake: Condvar::new(),
+        }
+    })
+}
+
+fn frame_loop() {
+    let f = frames();
+    loop {
+        {
+            let mut all = f.all.lock().unwrap_or_else(PoisonError::into_inner);
+            while all.0.is_empty() {
+                all = f.wake.wait(all).unwrap_or_else(PoisonError::into_inner);
+            }
+        }
+        let at = std::time::Instant::now();
+        // SAFETY: a plain call; it waits for the next frame of the screen.
+        let flushed = unsafe { DwmFlush() }.is_ok();
+        // nothing to show (or no composition): it came back at once, so the frame is waited for here
+        if !flushed || at.elapsed() < std::time::Duration::from_millis(3) {
+            std::thread::sleep(std::time::Duration::from_millis(FRAME_MS as u64 / 2 + 3));
+        }
+        let mut all = f.all.lock().unwrap_or_else(PoisonError::into_inner);
+        let (running, told) = &mut *all;
+        running.retain(|&(window, id)| {
+            if told.contains(&(window, id)) {
+                return true;
+            }
+            // SAFETY: a message to a window of this program; it fails for one that is gone.
+            let sent =
+                unsafe { PostMessageW(Some(HWND(window as *mut _)), FRAME, WPARAM(id), LPARAM(0)) };
+            if sent.is_ok() {
+                told.push((window, id));
+            }
+            sent.is_ok()
+        });
+    }
+}
+
+/// An animation timer of a window on or off.
+fn frame_timer(window: HWND, id: usize, on: bool) {
+    let f = frames();
+    let key = (window.0 as isize, id);
+    let mut all = f.all.lock().unwrap_or_else(PoisonError::into_inner);
+    if on {
+        if !all.0.contains(&key) {
+            all.0.push(key);
+        }
+        f.wake.notify_one();
+    } else {
+        all.0.retain(|k| *k != key);
+    }
+}
+
+/// The window handled the frame of the timer: true when the timer still runs.
+fn frame_came(window: HWND, id: usize) -> bool {
+    let key = (window.0 as isize, id);
+    let mut all = frames().all.lock().unwrap_or_else(PoisonError::into_inner);
+    all.1.retain(|k| *k != key);
+    all.0.contains(&key)
+}
+
+fn ease_out(t: f32) -> f32 {
+    1.0 - (1.0 - t).powi(3)
 }
 
 /// Shapes of the mouse pointer.
@@ -312,8 +417,9 @@ impl Window {
                     WS_EX_TOPMOST | WS_EX_DLGMODALFRAME | WS_EX_NOREDIRECTIONBITMAP,
                     WS_CAPTION | WS_SYSMENU,
                 ),
+                // layered: the whole window with its frame and shadow fades in (`show_coming`)
                 WindowKind::Popup | WindowKind::Menu => (
-                    WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP,
+                    WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED,
                     WS_POPUP,
                 ),
                 _ => (
@@ -340,6 +446,9 @@ impl Window {
                 Some(instance),
                 None,
             )?;
+            if matches!(kind, WindowKind::Popup | WindowKind::Menu) {
+                let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+            }
             let on = BOOL(1);
             let round = DWMWCP_ROUND;
             // the dock has no line around it
@@ -382,6 +491,8 @@ impl Window {
                 kind,
                 mica: Cell::new(false),
                 shadow: Cell::new(false),
+                home: Cell::default(),
+                coming: Cell::new(None),
                 scale: Cell::new(GetDpiForWindow(hwnd) as f32 / 96.0),
                 content,
                 back,
@@ -553,8 +664,10 @@ impl Window {
         self.content.Children()?.RemoveAll()
     }
 
-    /// Moves the window (pixels of the screen).
+    /// Moves the window (pixels of the screen). While it comes in (`show_coming`) it stays moved by the rest of the way.
     pub fn place(&self, r: RECT) {
+        self.home.set(r);
+        let r = self.coming_rect(r);
         let (w, h) = (r.right - r.left, r.bottom - r.top);
         let top = Some(if self.kind == WindowKind::Normal {
             HWND_TOP
@@ -611,8 +724,147 @@ impl Window {
     }
 
     pub fn hide(&self) {
+        self.end_coming();
         // SAFETY: a call on the own window.
         let _ = unsafe { ShowWindow(self.hwnd, SW_HIDE) };
+    }
+
+    /// Shown as the flyouts of Windows 11 come: the whole window (with its frame and shadow) slides in by `from`
+    /// (pixels) and fades in, for `length` ms; without animations (0) at once. The pop-ups and menus only; `quiet`:
+    /// without taking the keyboard. Placed by `place` before.
+    pub fn show_coming(&self, from: (f32, f32), length: f32, quiet: bool) {
+        let layered = matches!(self.kind, WindowKind::Popup | WindowKind::Menu);
+        if layered && length > 0.0 {
+            self.coming.set(Some(Coming {
+                from,
+                since: std::time::Instant::now(),
+                length,
+            }));
+            self.coming_step();
+            self.timer(COMING_TIMER, FRAME_MS);
+        }
+        if quiet {
+            self.show_quiet();
+        } else {
+            self.show();
+        }
+        if self.coming.get().is_some() {
+            self.come_from_behind(from);
+        }
+    }
+
+    /// While it comes in, the window is behind the window of this program it comes from (the dock): it slides out
+    /// from behind it, as Start of Windows 11 from behind the taskbar.
+    fn come_from_behind(&self, from: (f32, f32)) {
+        use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, WindowFromPoint};
+        let r = self.home.get();
+        let (mid_x, mid_y) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        let reach = |d: f32| (d.abs() * 0.6).max(4.0) as i32;
+        let at = match from {
+            (_, y) if y > 0.0 => POINT {
+                x: mid_x,
+                y: r.bottom + reach(y),
+            },
+            (_, y) if y < 0.0 => POINT {
+                x: mid_x,
+                y: r.top - reach(y),
+            },
+            (x, _) if x > 0.0 => POINT {
+                x: r.right + reach(x),
+                y: mid_y,
+            },
+            (x, _) => POINT {
+                x: r.left - reach(x),
+                y: mid_y,
+            },
+        };
+        // SAFETY: plain calls; the window found is checked to be of this program.
+        unsafe {
+            let under = GetAncestor(WindowFromPoint(at), GA_ROOT);
+            let mut process = 0;
+            GetWindowThreadProcessId(under, Some(&mut process));
+            if under.is_invalid() || under == self.hwnd || process != std::process::id() {
+                return;
+            }
+            let _ = SetWindowPos(
+                self.hwnd,
+                Some(under),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+
+    /// Where the window is now while it comes in.
+    fn coming_rect(&self, r: RECT) -> RECT {
+        let Some(c) = self.coming.get() else {
+            return r;
+        };
+        let k = 1.0 - ease_out(Self::coming_t(&c));
+        let (dx, dy) = ((c.from.0 * k).round() as i32, (c.from.1 * k).round() as i32);
+        RECT {
+            left: r.left + dx,
+            top: r.top + dy,
+            right: r.right + dx,
+            bottom: r.bottom + dy,
+        }
+    }
+
+    fn coming_t(c: &Coming) -> f32 {
+        (c.since.elapsed().as_secs_f32() * 1000.0 / c.length).clamp(0.0, 1.0)
+    }
+
+    /// One step of the coming in: the place and the opacity.
+    fn coming_step(&self) {
+        let Some(c) = self.coming.get() else {
+            self.stop_timer(COMING_TIMER);
+            return;
+        };
+        let t = Self::coming_t(&c);
+        let r = self.coming_rect(self.home.get());
+        // the fade ends a little before the slide, as in `motion::come_in`
+        let alpha = (ease_out((t / 0.75).min(1.0)) * 255.0).round() as u8;
+        // SAFETY: calls on the own window.
+        unsafe {
+            let _ = SetWindowPos(
+                self.hwnd,
+                None,
+                r.left,
+                r.top,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            let _ = SetLayeredWindowAttributes(self.hwnd, COLORREF(0), alpha, LWA_ALPHA);
+        }
+        if t >= 1.0 {
+            self.end_coming();
+        }
+    }
+
+    /// The coming in ends at once: at its place, opaque, in front again.
+    fn end_coming(&self) {
+        if self.coming.take().is_none() {
+            return;
+        }
+        self.stop_timer(COMING_TIMER);
+        let r = self.home.get();
+        // SAFETY: calls on the own window.
+        unsafe {
+            let _ = SetWindowPos(
+                self.hwnd,
+                Some(HWND_TOPMOST),
+                r.left,
+                r.top,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+            let _ = SetLayeredWindowAttributes(self.hwnd, COLORREF(0), 255, LWA_ALPHA);
+        }
     }
 
     pub fn visible(&self) -> bool {
@@ -671,11 +923,19 @@ impl Window {
     }
 
     pub fn stop_timer(&self, id: usize) {
+        frame_timer(self.hwnd, id, false);
         // SAFETY: a call on the own window.
         let _ = unsafe { KillTimer(Some(self.hwnd), id) };
     }
 
+    /// A timer of the window; one of an animation (at most `FRAME_MS` * 2) comes with each frame of the screen.
     pub fn timer(&self, id: usize, ms: u32) {
+        if ms <= FRAME_MS * 2 {
+            // SAFETY: a call on the own window.
+            let _ = unsafe { KillTimer(Some(self.hwnd), id) };
+            frame_timer(self.hwnd, id, true);
+            return;
+        }
         // SAFETY: a call on the own window; the timer ends with it.
         unsafe { SetTimer(Some(self.hwnd), id, ms, None) };
     }
@@ -820,6 +1080,10 @@ impl Window {
             WM_MOUSEWHEEL => self.send(Event::Wheel((wp.0 >> 16) as i16 as f32 / 120.0)),
             WM_DISPLAYCHANGE => self.send(Event::Screens),
             _ if m == explorer_started() => self.send(Event::Explorer),
+            WM_TIMER if wp.0 == COMING_TIMER => self.coming_step(),
+            FRAME if !frame_came(self.hwnd, wp.0) => {}
+            FRAME if wp.0 == COMING_TIMER => self.coming_step(),
+            FRAME => self.send(Event::Timer(wp.0)),
             WM_TIMER => self.send(Event::Timer(wp.0)),
             WM_DPICHANGED => {
                 if self.kind.framed() {

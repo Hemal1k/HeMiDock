@@ -15,7 +15,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-use windows::core::{Interface, Result};
+use windows::core::Result;
 use windows_numerics::Vector2;
 
 const WIDTH: f32 = 680.0;
@@ -138,9 +138,8 @@ impl Spotlight {
             X: 0.0,
             Y: -10.0 * self.window.scale(),
         };
-        let content = self.window.content().cast()?;
-        motion::come_in(&content, from, Vector2::default(), 190.0 * ui.speed())?;
-        self.window.show();
+        self.window
+            .show_coming((from.X, from.Y), 190.0 * ui.speed(), false);
         self.window.activate();
         Ok(())
     }

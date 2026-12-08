@@ -1458,10 +1458,10 @@ impl Control {
         self.place()?;
         let ui = self.window.ui();
         let scale = self.window.scale();
-        let from = self.side.get().come_from(14.0 * scale);
-        let content = self.window.content().cast()?;
-        motion::come_in(&content, from, Vector2::default(), 190.0 * ui.speed())?;
-        self.window.show();
+        let from = self.side.get().come_from(24.0 * scale);
+        // the whole window with its glass, frame and shadow, as the flyouts of Windows 11
+        self.window
+            .show_coming((from.X, from.Y), 220.0 * ui.speed(), false);
         self.window.activate();
         Ok(())
     }
