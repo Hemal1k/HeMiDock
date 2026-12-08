@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "app"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "config",
  "logic",
@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "config"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "serde_json",
 ]
@@ -60,7 +60,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "logic"
-version = "2.0.0"
+version = "2.0.1"
 
 [[package]]
 name = "memchr"
@@ -141,7 +141,7 @@ dependencies = [
 
 [[package]]
 name = "shell"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "logic",
  "windows",
@@ -171,7 +171,7 @@ dependencies = [
 
 [[package]]
 name = "system"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "shell",
  "windows",
@@ -220,7 +220,7 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "ui"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "windows",
  "windows-core",
