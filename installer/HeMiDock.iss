@@ -66,6 +66,10 @@ cs.LaunchAfter=Spustit HeMiDock
 cs.Updates=Aktualizace:
 cs.UpdateCheck=Automaticky hledat nové verze
 cs.UpdateInstall=Automaticky je instalovat (dok se restartuje)
+en.Startup=Start:
+en.StartAtSignIn=Start HeMiDock when I sign in to Windows
+cs.Startup=Spouštění:
+cs.StartAtSignIn=Spustit HeMiDock při přihlášení do Windows
 
 [InstallDelete]
 ; the .NET / WinUI version over which this one installs: its libraries and runtime files (the settings in Config and the
@@ -90,6 +94,8 @@ Source: "..\assets\ThirdPartyNotices.txt"; DestDir: "{app}\Assets"; Flags: ignor
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+; ticked for a new installation; over an earlier one it shows how it is now (AutostartPage)
+Name: "autostart"; Description: "{cm:StartAtSignIn}"; GroupDescription: "{cm:Startup}"
 Name: "updates"; Description: "{cm:UpdateCheck}"; GroupDescription: "{cm:Updates}"; Check: NotFromLauncher
 Name: "updatesinstall"; Description: "{cm:UpdateInstall}"; GroupDescription: "{cm:Updates}"; Flags: unchecked; Check: NotFromLauncher
 
@@ -99,6 +105,10 @@ Name: "{autodesktop}\HeMiDock"; Filename: "{app}\HeMiDock.exe"; Tasks: desktopic
 
 [Run]
 Filename: "{app}\HeMiDock.exe"; Parameters: "--repair"; Flags: runasoriginaluser nowait runhidden; Check: WasInstalled
+; the start at sign-in as ticked (the task, the Run value, no delay of Windows - as the switch in the settings), for the
+; user who started the installer; a quiet installation (an update, HeMi Launcher) leaves it as it is
+Filename: "{app}\HeMiDock.exe"; Parameters: "--autostart on"; Flags: runasoriginaluser runhidden waituntilterminated; Tasks: autostart; Check: not WizardSilent
+Filename: "{app}\HeMiDock.exe"; Parameters: "--autostart off"; Flags: runasoriginaluser runhidden waituntilterminated; Tasks: not autostart; Check: not WizardSilent
 Filename: "{app}\HeMiDock.exe"; Description: "{cm:LaunchAfter}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 Filename: "{app}\HeMiDock.exe"; Parameters: "--after-update"; Flags: nowait runasoriginaluser; Check: DockWasRunning
 
@@ -131,6 +141,7 @@ var
   OldFolder: String;
   WasRunning: Boolean;
   Upgrade: Boolean;
+  AutostartShown: Boolean;
 
 function NotFromLauncher: Boolean;
 begin
@@ -145,6 +156,28 @@ end;
 function DockWasRunning: Boolean;
 begin
   Result := WizardSilent and (WasRunning or (Pos('/UPDATE', Uppercase(GetCmdTail)) > 0));
+end;
+
+{ the start at sign-in is on now: the Run value is there and not switched off in Task Manager (the first byte odd) }
+function AutostartIsOn: Boolean;
+var
+  Approved: AnsiString;
+begin
+  Result := RegValueExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'HeMiDock');
+  if Result and RegQueryBinaryValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run', 'HeMiDock', Approved)
+    and (Length(Approved) > 0) then
+    Result := (Ord(Approved[1]) and 1) = 0;
+end;
+
+{ over an earlier installation the box shows the start at sign-in as it is now (a new one: ticked) }
+<event('CurPageChanged')>
+procedure AutostartPage(CurPageID: Integer);
+begin
+  if (CurPageID <> wpSelectTasks) or AutostartShown then Exit;
+  AutostartShown := True;
+  if (RegKeyExists(HKLM, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\HeMiDock_is1')
+    or RegKeyExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\HeMiDock_is1')) and not AutostartIsOn then
+    WizardSelectTasks('!autostart');
 end;
 
 function DefaultDir(Param: String): String;

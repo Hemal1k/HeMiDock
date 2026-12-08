@@ -72,6 +72,8 @@ struct Options {
     cycle: bool,
     /// The installer: the start at sign-in and "Pin to Start" of Explorer point to this program (production build).
     repair: bool,
+    /// The installer: the start at sign-in switched on or off, as ticked there (production build).
+    autostart: Option<bool>,
     /// The uninstaller: the dock ends, the start at sign-in and the verb of Explorer go; the settings stay.
     uninstall: bool,
 }
@@ -87,6 +89,13 @@ fn options() -> Option<Options> {
             "--config" => o.config = Some(args.next()?.into()),
             "--exit" => o.exit = true,
             "--repair" => o.repair = true,
+            "--autostart" => {
+                o.autostart = Some(match args.next()?.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => return None,
+                })
+            }
             "--uninstall" => o.uninstall = true,
             "--open" => o.open = Some(open_arg(args.next().as_deref().unwrap_or("settings"))?),
             // the older forms
@@ -355,6 +364,10 @@ fn main() -> ExitCode {
     if logic::brand::PRODUCTION {
         o.hide_taskbar = true;
         o.tray = true;
+    }
+    if let Some(on) = o.autostart {
+        autostart::set(on);
+        return ExitCode::SUCCESS;
     }
     if o.repair {
         let (settings, _) = load(&config::data_folder());
