@@ -34,7 +34,8 @@ DisableDirPage=yes
 DisableProgramGroupPage=yes
 DefaultGroupName=HeMiDock
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog commandline
+PrivilegesRequiredOverridesAllowed=commandline
+UsePreviousPrivileges=no
 ArchitecturesAllowed=x64compatible or arm64
 ArchitecturesInstallIn64BitMode=x64compatible or arm64
 MinVersion=10.0.19041
@@ -61,12 +62,10 @@ en.LaunchAfter=Start HeMiDock
 en.Updates=Updates:
 en.UpdateCheck=Look for new versions automatically
 en.UpdateInstall=Install them automatically (the dock restarts)
-en.DeleteSettings=Delete the settings of HeMiDock too?%n%nKeep them to use them again when you install HeMiDock later.
 cs.LaunchAfter=Spustit HeMiDock
 cs.Updates=Aktualizace:
 cs.UpdateCheck=Automaticky hledat nové verze
 cs.UpdateInstall=Automaticky je instalovat (dok se restartuje)
-cs.DeleteSettings=Smazat i nastavení HeMiDocku?%n%nKdyž ho ponecháte, použije se znovu při pozdější instalaci HeMiDocku.
 
 [InstallDelete]
 ; the .NET / WinUI version over which this one installs: its libraries and runtime files (the settings in Config and the
@@ -122,6 +121,10 @@ Root: HKCU; Subkey: "Software\HeMi\HeMiDock"; ValueType: none; ValueName: "Setup
 Root: HKCU; Subkey: "Software\HeMi\HeMiDock"; ValueType: none; ValueName: "PrevStartupDelay"; Flags: uninsdeletevalue dontcreatekey
 Root: HKCU; Subkey: "Software\HeMi\HeMiDock"; Flags: uninsdeletekeyifempty dontcreatekey
 Root: HKCU; Subkey: "Software\HeMi"; Flags: uninsdeletekeyifempty dontcreatekey
+
+; one window for the whole setup and uninstall, as in all HeMi installers (OneWindow.iss)
+#define SettingsDir "{userappdata}\HeMi\HeMiDock"
+#include "OneWindow.iss"
 
 [Code]
 var
@@ -231,8 +234,8 @@ begin
   if CurUninstallStep <> usPostUninstall then Exit;
   Dir := ExpandConstant('{userappdata}\HeMi\HeMiDock');
   if not DirExists(Dir) then Exit;
-  if UninstallSilent then Exit;
-  if MsgBox(CustomMessage('DeleteSettings'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
+  // the check box on the first page of the uninstall window (a quiet uninstall keeps them)
+  if DeleteWanted then
   begin
     DelTree(Dir, True, True, True);
     RemoveDir(ExpandConstant('{userappdata}\HeMi'));
