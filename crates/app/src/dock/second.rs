@@ -650,6 +650,7 @@ impl SecondDock {
                     .toggle(d.items().hidden.clone(), look.sizes.tray_icon, at)
             }),
             (Button::Left, Part::Status) => d.control.toggle(at, &look.settings),
+            (Button::Left, Part::Lang | Part::Usb) if d.menu_was_closed() => Ok(()),
             (Button::Left, Part::Lang) => d.menu.open(d.language_menu(), at),
             (Button::Left, Part::Usb) => d.menu.open(d.drives_menu(), at),
             (Button::Left, Part::Desk(i)) => {
@@ -779,6 +780,10 @@ impl SecondDock {
                 self.tip(None);
                 let part = self.under(x, y);
                 self.pressed.set(part);
+                // the pop-ups close, as on the main dock
+                if let Some(d) = self.dock() {
+                    d.dismiss_popups(b, part);
+                }
                 // a pin, or a running app that is not pinned, can be dragged to another place, as on the main dock
                 if let (Button::Left, Some(Part::App(i)), Some(d)) = (b, part, self.dock())
                     && let Some(pin) = d.look().entries.get(i).and_then(|e| {

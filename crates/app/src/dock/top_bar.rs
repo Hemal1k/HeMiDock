@@ -476,6 +476,7 @@ impl TopBar {
         let at = self.below(&d, r);
         match hit {
             Hit::System if s.top_bar_system_start => d.start.toggle(at, &s),
+            Hit::System | Hit::Lang if d.menu_was_closed() => Ok(()),
             Hit::System => d.menu.open(d.power_menu(), at),
             Hit::App => {
                 let handle = self.app.borrow().0;
@@ -986,6 +987,24 @@ impl TopBar {
         }
     }
 
+    /// A press closes the pop-ups, as on the dock; the one the pressed part toggles stays.
+    fn dismiss(&self, button: Button, hit: Option<Hit>) {
+        use crate::dock::Keep;
+        let Some(d) = self.dock() else {
+            return;
+        };
+        let start = d.look().settings.top_bar_system_start;
+        let keep = match (button, hit) {
+            (_, Some(Hit::Status)) => Keep::Control,
+            (Button::Left, Some(Hit::Clock)) => Keep::Calendar,
+            (Button::Left, Some(Hit::System)) if start => Keep::Start,
+            (Button::Left, Some(Hit::System | Hit::Lang)) => Keep::Menu,
+            (Button::Left, Some(Hit::Overflow)) => Keep::Overflow,
+            _ => Keep::Nothing,
+        };
+        d.dismiss_except(keep);
+    }
+
     fn press(&self, x: f32, y: f32) {
         self.pressed.set(self.hit(x, y));
         let Some(d) = self.dock() else {
@@ -1155,7 +1174,10 @@ impl TopBar {
                     self.redraw()?;
                 }
             }
-            Event::Down(_, x, y) => self.press(x, y),
+            Event::Down(b, x, y) => {
+                self.dismiss(b, self.hit(x, y));
+                self.press(x, y);
+            }
             Event::Up(button, x, y) => self.release(button, x, y)?,
             // the wheel sets the volume
             Event::Wheel(wheel) => {

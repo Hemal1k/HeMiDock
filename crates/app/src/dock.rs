@@ -587,6 +587,18 @@ fn place_of(p: &Places, part: Part) -> Option<Rect> {
     }
 }
 
+/// Which pop-up a press leaves open: the one its part toggles.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Keep {
+    Nothing,
+    Control,
+    Calendar,
+    Start,
+    Overflow,
+    /// The menu of the part (the language, the drives, the system menu of the top bar).
+    Menu,
+}
+
 /// A pinned app pressed with the left button.
 #[derive(Clone, Copy)]
 struct Drag {
@@ -3958,29 +3970,47 @@ impl Dock {
         Ok(())
     }
 
-    /// A press on the dock closes the open pop-ups, as the windows of WinUI closed when the original dock took the focus;
-    /// the one the pressed part opens stays: its click closes it (a toggle).
-    fn dismiss_popups(&self, part: Option<Part>) {
-        if part != Some(Part::Status) {
+    /// A press on the dock (also the one on the second monitor) closes the open pop-ups, as the windows of WinUI closed
+    /// when the original dock took the focus; the one the pressed part opens stays: its click closes it (a toggle).
+    pub(crate) fn dismiss_popups(&self, button: Button, part: Option<Part>) {
+        let keep = match (button, part) {
+            (_, Some(Part::Status)) => Keep::Control,
+            (Button::Left, Some(Part::Clock)) => Keep::Calendar,
+            (Button::Left, Some(Part::Start | Part::Extra(Extra::Search))) => Keep::Start,
+            (Button::Left, Some(Part::Arrow)) => Keep::Overflow,
+            (Button::Left, Some(Part::Lang | Part::Usb)) => Keep::Menu,
+            _ => Keep::Nothing,
+        };
+        self.dismiss_except(keep);
+    }
+
+    /// Closes the pop-ups but `keep` (the dock, the second dock and the top bar).
+    pub(crate) fn dismiss_except(&self, keep: Keep) {
+        if keep != Keep::Control {
             self.control.close_now();
         }
-        if part != Some(Part::Clock) {
+        if keep != Keep::Calendar {
             self.calendar.close_now();
         }
-        if !matches!(part, Some(Part::Start | Part::Extra(Extra::Search))) {
+        if keep != Keep::Start {
             self.start.close_now();
         }
-        if part != Some(Part::Arrow)
+        if keep != Keep::Overflow
             && let Some(t) = self.tray()
         {
             t.overflow.close_now();
         }
+        self.menu_closed.set(false);
         if self.menu.shown() {
             self.menu.hide();
-            // the language or the drives: their menu was open, the click only closes it
-            self.menu_closed
-                .set(matches!(part, Some(Part::Lang | Part::Usb)));
+            // the language, the drives or the system menu: their menu was open, the click only closes it
+            self.menu_closed.set(keep == Keep::Menu);
         }
+    }
+
+    /// The press closed the menu the released part would open: true once.
+    pub(crate) fn menu_was_closed(&self) -> bool {
+        self.menu_closed.take()
     }
 
     /// The right button on a part: `x` along the dock, `at` the point in the dock.
@@ -4327,7 +4357,7 @@ impl Dock {
             }
             Event::Down(b, x, y) => {
                 self.pressed.set(self.under(x, y));
-                self.dismiss_popups(self.under(x, y));
+                self.dismiss_popups(b, self.under(x, y));
                 // edit mode: a grip, or an empty place to drag the dock to another edge
                 if b == Button::Left && self.press_edit(x, y) {
                     return Ok(());

@@ -209,6 +209,8 @@ pub enum WindowKind {
     Bar,
     /// Takes the keyboard when shown.
     Popup,
+    /// A popup with the small shadow of the menus of Windows (`CS_DROPSHADOW`), not the big one of a window.
+    Menu,
     /// Text next to the mouse.
     Tip,
     /// An ordinary window with a frame and a title, in the taskbar: the settings.
@@ -271,6 +273,8 @@ impl Waker {
 }
 
 const CLASS: PCWSTR = w!("HeMiDock");
+/// The class of the menus: the same with the small shadow of Windows.
+const MENU_CLASS: PCWSTR = w!("HeMiDock.Menu");
 
 impl Window {
     pub fn new(ui: &Rc<Ui>, title: &str, kind: WindowKind) -> Result<Rc<Window>> {
@@ -289,6 +293,14 @@ impl Window {
                     hIcon: LoadIconW(Some(instance), PCWSTR(1 as _)).unwrap_or_default(),
                     ..Default::default()
                 });
+                RegisterClassW(&WNDCLASSW {
+                    style: CS_DROPSHADOW,
+                    lpfnWndProc: Some(procedure),
+                    hInstance: instance,
+                    lpszClassName: MENU_CLASS,
+                    hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+                    ..Default::default()
+                });
             });
             let normal = kind.framed();
             let (ex, style) = match kind {
@@ -300,7 +312,7 @@ impl Window {
                     WS_EX_TOPMOST | WS_EX_DLGMODALFRAME | WS_EX_NOREDIRECTIONBITMAP,
                     WS_CAPTION | WS_SYSMENU,
                 ),
-                WindowKind::Popup => (
+                WindowKind::Popup | WindowKind::Menu => (
                     WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP,
                     WS_POPUP,
                 ),
@@ -309,9 +321,14 @@ impl Window {
                     WS_POPUP,
                 ),
             };
+            let class = if kind == WindowKind::Menu {
+                MENU_CLASS
+            } else {
+                CLASS
+            };
             let hwnd = CreateWindowExW(
                 ex,
-                CLASS,
+                class,
                 &HSTRING::from(title),
                 style,
                 0,
@@ -580,7 +597,7 @@ impl Window {
                 return;
             }
             let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
-            if self.kind == WindowKind::Popup {
+            if matches!(self.kind, WindowKind::Popup | WindowKind::Menu) {
                 let _ = SetForegroundWindow(self.hwnd);
                 let _ = SetFocus(Some(self.hwnd));
             }
@@ -759,7 +776,7 @@ impl Window {
             WM_MOUSEACTIVATE
                 if !matches!(
                     self.kind,
-                    WindowKind::Popup | WindowKind::Normal | WindowKind::Dialog
+                    WindowKind::Popup | WindowKind::Menu | WindowKind::Normal | WindowKind::Dialog
                 ) =>
             {
                 return Some(LRESULT(MA_NOACTIVATE as isize));

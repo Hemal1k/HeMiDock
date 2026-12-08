@@ -101,7 +101,7 @@ impl Menu {
     /// One menu is enough for an app: it gets new items each time it opens.
     pub fn new(ui: &Rc<Ui>) -> Result<Rc<Menu>> {
         let menu = Rc::new(Menu {
-            window: Window::new(ui, "Menu", WindowKind::Popup)?,
+            window: Window::new(ui, "Menu", WindowKind::Menu)?,
             side: Default::default(),
             layer: RefCell::default(),
             items: RefCell::default(),
