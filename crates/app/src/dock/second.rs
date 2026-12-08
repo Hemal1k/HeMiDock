@@ -219,8 +219,7 @@ impl SecondDock {
             look.places(
                 ui.gfx(),
                 items.pinned.len(),
-                d.arrow_shown(!items.hidden.is_empty())
-                    || self.tray_drag.get().is_some_and(|t| t.moving),
+                d.arrow_shown(!items.hidden.is_empty()),
                 &d.signs.borrow(),
                 d.texts_width(),
                 d.desks_shown(),

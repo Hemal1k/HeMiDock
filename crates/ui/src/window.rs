@@ -807,6 +807,11 @@ impl Window {
                 let _ = SetForegroundWindow(self.hwnd);
                 return;
             }
+            // the glass made again when it shows: one made before Windows could draw it (the dock started at
+            // sign-in) stays solid
+            if !self.visible() {
+                let _ = self.apply_theme();
+            }
             let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
             if matches!(self.kind, WindowKind::Popup | WindowKind::Menu) {
                 let _ = SetForegroundWindow(self.hwnd);
@@ -1223,7 +1228,10 @@ impl Window {
             WM_APP => self.send(Event::Wake),
             REQUEST => self.send(Event::Request(wp.0)),
             WM_MOUSEWHEEL => self.send(Event::Wheel((wp.0 >> 16) as i16 as f32 / 120.0)),
-            WM_DISPLAYCHANGE => self.send(Event::Screens),
+            WM_DISPLAYCHANGE => {
+                let _ = self.apply_theme();
+                self.send(Event::Screens);
+            }
             _ if m == explorer_started() => self.send(Event::Explorer),
             WM_TIMER if wp.0 == COMING_TIMER => self.coming_step(),
             TAKE_FOCUS if self.visible() => self.activate(),
@@ -1252,7 +1260,11 @@ impl Window {
                 self.read_scale();
                 self.send(Event::Scale);
             }
-            WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => {
+            // the glass made again too: made while Windows was still starting (sign-in), it stayed solid
+            WM_SETTINGCHANGE
+            | WM_DWMCOLORIZATIONCOLORCHANGED
+            | WM_DWMCOMPOSITIONCHANGED
+            | WM_THEMECHANGED => {
                 let (mode, accent) = self.ui.theme.get();
                 self.ui.palette.set(Palette::of(mode, accent));
                 let _ = self.apply_theme();

@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 use system::Watch;
 use ui::anchor::Side;
 use ui::*;
+use windows::UI::Composition::Visual;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
@@ -405,6 +406,20 @@ impl Look {
         c: &Palette,
     ) {
         for (r, e) in places.apps.iter().zip(&self.entries) {
+            self.mark_of(p, *r, e, starting, c);
+        }
+    }
+
+    /// The mark of an app (running, active, flashing, progress) at its icon `r`.
+    fn mark_of(
+        &self,
+        p: &Painter,
+        r: Rect,
+        e: &Entry,
+        starting: &HashMap<String, Instant>,
+        c: &Palette,
+    ) {
+        {
             let mark = |w: f32, color| {
                 // at the edge of the screen: under the icon, over it at the top, beside it at a side
                 let place = match self.settings.dock_position {
@@ -657,13 +672,16 @@ struct Layers {
     /// The buttons after Start and the line after them.
     buttons: Vec<Layer>,
     apps: Vec<Layer>,
+    /// The mark under each app (running, active): it moves with its icon.
+    app_marks: Vec<Layer>,
     marks: Layer,
+    /// Where each part and app was put (pixels in the window), by a name that stays from one building to the next: the
+    /// next building glides them from there.
+    glide: Vec<(String, Vector2)>,
     /// Where a dragged icon goes.
     line: Layer,
     /// A dragged icon of the notification area, with the mouse (the drag image of the original).
     ghost: Layer,
-    /// Where an icon dragged out of the window of the hidden icons goes among the tray icons.
-    tray_mark: Layer,
     /// The tray icons and the arrow.
     tray: Layer,
     status: Option<Layer>,
@@ -783,6 +801,8 @@ pub struct Dock {
     tray_shift: RefCell<Vec<(f32, f32)>>,
     /// A dragged tray icon is over the arrow (it goes under it): the arrow is highlighted.
     tray_on_arrow: Cell<bool>,
+    /// An icon dragged out of the window of the hidden icons is over the area: it has a place of its own there.
+    tray_incoming: Cell<bool>,
     /// Edit mode: a grip or an empty place of the dock held.
     sizing: Cell<Option<sizing::Sizing>>,
     /// Icons of web pins that came from their sites: the shortcut and its picture.
@@ -954,6 +974,7 @@ impl Dock {
             tray_drag: Cell::default(),
             tray_shift: RefCell::default(),
             tray_on_arrow: Cell::default(),
+            tray_incoming: Cell::default(),
             sizing: Cell::default(),
             web_icons: Default::default(),
             running_order: RefCell::default(),
@@ -1977,8 +1998,12 @@ impl Dock {
         {
             let starting = self.starting.borrow();
             let colors = ui.palette();
+            for ((m, r), e) in l.app_marks.iter().zip(&l.places.apps).zip(&look.entries) {
+                m.draw(ui, |p| {
+                    look.mark_of(p, Rect::new(0.0, 0.0, r.w, r.h), e, &starting, &colors)
+                })?;
+            }
             l.marks.draw(ui, |p| {
-                look.marks(p, &l.places, &starting, &colors);
                 // edit mode: where the size and the width are dragged
                 self.paint_grips(p, colors.accent);
             })?;
@@ -2143,7 +2168,7 @@ impl Dock {
         let items = self.items();
         let places = look.places(
             ui.gfx(),
-            items.pinned.len(),
+            self.tray_count(items.pinned.len()),
             self.arrow_shown(!items.hidden.is_empty()),
             &self.signs.borrow(),
             self.texts_width(),
@@ -2216,15 +2241,16 @@ impl Dock {
                 &format!("{w}x{h} at {left},{y}: {}", parts.join(", ")),
             );
         }
-        self.move_to(
-            RECT {
-                left,
-                top: y,
-                right: left + w,
-                bottom: y + h,
-            },
-            side,
-        )?;
+        // where everything was: glided from there to the new places, together with the edges of the window
+        let before = self.layers().map(|l| l.glide.clone());
+        let old_to = self.moving.get().map(|m| m.to).or(self.shown_rect.get());
+        let to = RECT {
+            left,
+            top: y,
+            right: left + w,
+            bottom: y + h,
+        };
+        self.move_to(to, side)?;
         self.window.clear()?;
         let slot = Rect::new(0.0, 0.0, look.sizes.slot, look.sizes.slot);
         let add = |r: Rect| -> Result<Layer> {
@@ -2263,6 +2289,7 @@ impl Dock {
             })?;
             buttons.push(l);
         }
+        let app_marks: Vec<Layer> = places.apps.iter().map(|r| add(*r)).collect::<Result<_>>()?;
         let apps: Vec<Layer> = places.apps.iter().map(|r| add(*r)).collect::<Result<_>>()?;
         for (i, (l, r)) in apps.iter().zip(&places.apps).enumerate() {
             l.draw(ui, |p| look.app(p, i, r.w, r.h, &ui.palette()))?;
@@ -2296,21 +2323,55 @@ impl Dock {
         };
         // over all the rest
         let cell = look.sizes.tray_icon + 10.0;
-        let mark = if side {
-            Rect::new(0.0, 0.0, cell, 3.0)
-        } else {
-            Rect::new(0.0, 0.0, 3.0, cell)
-        };
-        let tray_mark = add(mark)?;
-        tray_mark.draw(ui, |p| p.fill(mark, 1.5, ui.palette().accent))?;
-        let v = tray_mark.visual()?;
-        v.SetOpacity(0.0)?;
-        motion::soften_offset(&v, TRAY_GLIDE_MS * ui.speed())?;
         let ghost = add(Rect::new(0.0, 0.0, cell, cell))?;
         ghost.visual()?.SetOpacity(0.0)?;
+        // the names of the places, and the glide from the old ones
+        let mut named: Vec<(String, Visual, Vector2)> = vec![];
+        let at = |l: &Layer, r: Rect| l.pixel_place(r.x, r.y);
+        if let (Some(l), Some(r)) = (&start, places.start) {
+            named.push(("start".into(), l.visual()?, at(l, r)));
+        }
+        for (i, ((_, r), l)) in places.buttons.iter().zip(&buttons).enumerate() {
+            named.push((format!("button{i}"), l.visual()?, at(l, *r)));
+        }
+        for (i, (r, e)) in places.apps.iter().zip(&look.entries).enumerate() {
+            let key = match e.kind {
+                Kind::App => format!("app {}", e.key()),
+                kind => format!("{kind:?} {}", e.pin.unwrap_or(i)),
+            };
+            if let (Some(l), Some(m)) = (apps.get(i), app_marks.get(i)) {
+                named.push((format!("mark {key}"), m.visual()?, at(m, *r)));
+                named.push((key, l.visual()?, at(l, *r)));
+            }
+        }
+        // the tray icons are one layer: it moves as its first icon (or the arrow)
+        if let Some(r) = places.arrow.or(places.tray.first().copied()) {
+            named.push(("tray".into(), tray.visual()?, tray.pixel_place(r.x, r.y)));
+        }
+        let parts = [
+            ("status", &status, places.status),
+            ("lang", &lang, places.lang),
+            ("usb", &usb, places.usb),
+            ("clock", &clock, places.clock),
+            ("monitor", &monitor, places.monitor),
+            ("keys", &keys, places.keys),
+        ];
+        for (name, l, r) in parts {
+            if let (Some(l), Some(r)) = (l, r) {
+                named.push((name.into(), l.visual()?, at(l, r)));
+            }
+        }
+        if let (Some(l), Some(r)) = (&desks, places.desks.first()) {
+            named.push(("desks".into(), l.visual()?, at(l, *r)));
+        }
+        if let (Some(before), Some(old_to)) = (before, old_to) {
+            self.glide_from(&before, old_to, to, &named)?;
+        }
+        let glide = named.iter().map(|(k, _, p)| (k.clone(), *p)).collect();
         *self.layers.borrow_mut() = Some(Rc::new(Layers {
+            app_marks,
+            glide,
             ghost,
-            tray_mark,
             desks,
             monitor,
             keys,
@@ -4046,6 +4107,48 @@ impl Dock {
     }
 
     /// The content in the window at `shown`, where it is on the screen at the goal `to`.
+    /// The parts and apps of a new building glide from where they were (`before`, in the window at `old_to`) to their
+    /// new places in the window at `to`, with the curve and the length of the window's own move; new ones come up.
+    fn glide_from(
+        &self,
+        before: &[(String, Vector2)],
+        old_to: RECT,
+        to: RECT,
+        named: &[(String, Visual, Vector2)],
+    ) -> Result<()> {
+        let speed = self.window.ui().speed();
+        if speed <= 0.0 {
+            return Ok(());
+        }
+        // as long as the window moves now (`move_step`), or as a move of its own
+        let (length, in_out) = match self.moving.get() {
+            Some(m) if m.retarget => (220.0, false),
+            _ => (300.0, true),
+        };
+        let shift = Vector2 {
+            X: (old_to.left - to.left) as f32,
+            Y: (old_to.top - to.top) as f32,
+        };
+        for (key, v, now) in named {
+            match before.iter().find(|(k, _)| k == key) {
+                Some((_, was)) => {
+                    let from = *was + shift;
+                    if (from.X - now.X).abs() >= 1.0 || (from.Y - now.Y).abs() >= 1.0 {
+                        // the tray layer lies at 0: it moves by the way of its first icon
+                        let (from, end) = if key == "tray" {
+                            (from - *now, Vector2::default())
+                        } else {
+                            (from, *now)
+                        };
+                        motion::glide(v, from, end, length * speed, in_out)?;
+                    }
+                }
+                None => motion::grow_in(v, length * speed)?,
+            }
+        }
+        Ok(())
+    }
+
     fn keep_content(&self, shown: RECT, to: RECT) -> Result<()> {
         let offset = windows_numerics::Vector3 {
             X: (to.left - shown.left) as f32,
@@ -4291,13 +4394,13 @@ impl Dock {
         let Some(&r) = lying.get(d.entry) else {
             return Ok(true);
         };
-        let place = |i: usize, along: f32| {
+        let place = |i: usize, along: f32| -> Result<()> {
             let r = lying[i];
-            if side {
-                l.apps[i].place(r.y, along)
-            } else {
-                l.apps[i].place(along, r.y)
+            let (x, y) = if side { (r.y, along) } else { (along, r.y) };
+            if let Some(m) = l.app_marks.get(i) {
+                m.place(x, y)?;
             }
+            l.apps[i].place(x, y)
         };
         // the dragged icon follows the mouse, over the others and a little bigger (lifted)
         let ends = (0.0, p.width - r.w);
@@ -4309,10 +4412,13 @@ impl Dock {
             l.apps[d.entry].set_scale(DRAG_LIFT)?;
             // the others glide aside (the line of the original marked the place)
             let length = DRAG_GLIDE * self.window.ui().speed();
-            for (i, a) in l.apps.iter().enumerate() {
-                if i != d.entry {
+            for (i, a) in l.apps.iter().chain(&l.app_marks).enumerate() {
+                if i != d.entry && i != d.entry + l.apps.len() {
                     motion::soften_offset(&a.visual()?, length)?;
                 }
+            }
+            if let Some(m) = l.app_marks.get(d.entry) {
+                self.window.to_top(&m.visual()?)?;
             }
             l.line.visual()?.SetOpacity(0.0)?;
         }
@@ -4370,25 +4476,15 @@ impl Dock {
             return Ok(true);
         }
         let (look, l) = (self.look(), self.layers());
-        // where the dragged icon is now (pixels), to slide from there to its new place
-        let held = l.as_ref().and_then(|l| {
-            let v = l.apps.get(d.entry)?.visual().ok()?;
-            let o = v.Offset().ok()?;
-            Some(Vector2 { X: o.X, Y: o.Y })
-        });
         let to = l.as_ref().and_then(|l| {
             let lying = l.places.lying(&l.places.apps);
             apps::drag_place(&look.entries, &lying, d.entry, x).map(|(to, _)| to)
         });
         drop(l);
-        let moved = look.entries.get(d.entry).cloned();
         drop(look);
         self.put_dragged(d.entry, d.pin, to)?;
-        // the icons go to their new places (or back), the dragged one slides there
+        // the icons go to their new places (or back): the building glides the dragged one from where it was let go
         self.build()?;
-        if let (Some(e), Some(held)) = (moved, held) {
-            self.slide_in(&e, held)?;
-        }
         Ok(true)
     }
 
@@ -4443,30 +4539,6 @@ impl Dock {
             }
             _ => Ok(()),
         }
-    }
-
-    /// The icon of a dragged app let go slides from `held` (pixels, where it was let go) to its new place.
-    fn slide_in(&self, moved: &Entry, held: Vector2) -> Result<()> {
-        let speed = self.window.ui().speed();
-        let (look, Some(l)) = (self.look(), self.layers()) else {
-            return Ok(());
-        };
-        // an app by its program (a space or a line has none: it is simply in its place)
-        if moved.kind != Kind::App || moved.program.is_none() {
-            return Ok(());
-        }
-        let same = |e: &Entry| e.kind == Kind::App && e.program == moved.program;
-        let Some(i) = look.entries.iter().position(same) else {
-            return Ok(());
-        };
-        let Some(layer) = l.apps.get(i) else {
-            return Ok(());
-        };
-        let v = layer.visual()?;
-        let o = v.Offset()?;
-        let to = Vector2 { X: o.X, Y: o.Y };
-        self.window.to_top(&v)?;
-        motion::slide(&v, held, to, DRAG_GLIDE * speed)
     }
 
     /// The first showing of the dock, with all it shows already read.
@@ -4596,8 +4668,7 @@ impl Dock {
                 if self.move_edit()? {
                     return Ok(());
                 }
-                let over_arrow = self.under(x, y) == Some(Part::Arrow);
-                if self.tray_drag_to(self.along(x, y), over_arrow)? {
+                if self.tray_drag_to(self.along(x, y), self.hides_tray_icon(x, y))? {
                     return Ok(());
                 }
                 if self.drag_to(self.along(x, y))? && self.drag.get().is_some_and(|d| d.moving) {
@@ -4676,7 +4747,7 @@ impl Dock {
             }
             Event::Up(Button::Left, _, _) if self.release_edit()? => Ok(()),
             Event::Up(Button::Left, x, y)
-                if self.tray_drop(self.along(x, y), self.under(x, y) == Some(Part::Arrow))? =>
+                if self.tray_drop(self.along(x, y), self.hides_tray_icon(x, y))? =>
             {
                 Ok(())
             }
@@ -4822,7 +4893,7 @@ impl Dock {
                 // another width of the clock moves everything
                 let items = self.items();
                 let (tray, arrow) = (
-                    items.pinned.len(),
+                    self.tray_count(items.pinned.len()),
                     self.arrow_shown(!items.hidden.is_empty()),
                 );
                 let gfx = self.window.ui().gfx();

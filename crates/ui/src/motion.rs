@@ -108,8 +108,9 @@ pub fn soften_offset(v: &Visual, length: f32) -> Result<()> {
     v.SetImplicitAnimations(&all)
 }
 
-/// Slides from `from` to its place `to` (pixels): a dragged icon let go. Without animations (length 0) at once.
-pub fn slide(v: &Visual, from: Vector2, to: Vector2, length: f32) -> Result<()> {
+/// Glides from `from` to `to` (pixels) with the curve of the window it is in (`in_out`: a soft start and stop, else
+/// only a soft stop), so the content and the edges of a dock changing its length move together.
+pub fn glide(v: &Visual, from: Vector2, to: Vector2, length: f32, in_out: bool) -> Result<()> {
     if length <= 0.0 {
         return Ok(());
     }
@@ -119,11 +120,55 @@ pub fn slide(v: &Visual, from: Vector2, to: Vector2, length: f32) -> Result<()> 
         Y: p.Y,
         Z: 0.0,
     };
-    let a = c.CreateVector3KeyFrameAnimation()?;
-    a.InsertKeyFrame(0.0, at(from))?;
-    a.InsertKeyFrameWithEasingFunction(1.0, at(to), &ease(&c)?)?;
-    a.SetDuration(ms(length))?;
-    v.StartAnimation(h!("Offset"), &a)
+    // the cubic curves of the window (`move_step` of the dock)
+    let (a, b) = if in_out {
+        (Vector2 { X: 0.65, Y: 0.0 }, Vector2 { X: 0.35, Y: 1.0 })
+    } else {
+        (Vector2 { X: 0.33, Y: 1.0 }, Vector2 { X: 0.68, Y: 1.0 })
+    };
+    let curve = c.CreateCubicBezierEasingFunction(a, b)?;
+    let slide = c.CreateVector3KeyFrameAnimation()?;
+    slide.InsertKeyFrame(0.0, at(from))?;
+    slide.InsertKeyFrameWithEasingFunction(1.0, at(to), &curve)?;
+    slide.SetDuration(ms(length))?;
+    v.StartAnimation(h!("Offset"), &slide)
+}
+
+/// Grows from small and transparent to its size, from its middle (a new icon of a dock, while the others make room).
+pub fn grow_in(v: &Visual, length: f32) -> Result<()> {
+    if length <= 0.0 {
+        return Ok(());
+    }
+    let c = v.Compositor()?;
+    let curve = c.CreateCubicBezierEasingFunction(
+        Vector2 { X: 0.65, Y: 0.0 },
+        Vector2 { X: 0.35, Y: 1.0 },
+    )?;
+    let fade = c.CreateScalarKeyFrameAnimation()?;
+    fade.InsertKeyFrame(0.0, 0.0)?;
+    fade.InsertKeyFrameWithEasingFunction(1.0, 1.0, &curve)?;
+    fade.SetDuration(ms(length))?;
+    let grow = c.CreateVector3KeyFrameAnimation()?;
+    grow.InsertKeyFrame(
+        0.0,
+        Vector3 {
+            X: 0.3,
+            Y: 0.3,
+            Z: 1.0,
+        },
+    )?;
+    grow.InsertKeyFrameWithEasingFunction(
+        1.0,
+        Vector3 {
+            X: 1.0,
+            Y: 1.0,
+            Z: 1.0,
+        },
+        &curve,
+    )?;
+    grow.SetDuration(ms(length))?;
+    v.StartAnimation(h!("Opacity"), &fade)?;
+    v.StartAnimation(h!("Scale"), &grow)
 }
 
 /// From now on the opacity of the visual changes gradually (the highlight under the mouse: WinUI 83 ms).
