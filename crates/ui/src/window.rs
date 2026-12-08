@@ -78,7 +78,7 @@ impl Ui {
                 opacity: Cell::new(30.0),
                 theme: Cell::new((0, None)),
                 windows: RefCell::default(),
-                shadow: Cell::new(false),
+                shadow: Cell::new(true),
                 _queue: queue,
             }))
         }
