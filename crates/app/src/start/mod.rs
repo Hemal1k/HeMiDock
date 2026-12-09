@@ -1420,7 +1420,16 @@ impl Start {
                 }
             }
             let at = Rect::new(circle.x + d + 11.0, r.y, r.w - d - 27.0, r.h);
-            p.text(name, at, USER_STYLE, c.text);
+            // a long name goes on two lines (cut with "…" after them), in the middle of the row (the user, 2026-12-09)
+            let line = p.gfx.wrapped_height("A", USER_STYLE, at.w);
+            let h = p.gfx.wrapped_height(name, USER_STYLE, at.w);
+            if h <= line {
+                p.text(name, at, USER_STYLE, c.text);
+            } else {
+                let h = h.min(line * 2.0).min(r.h);
+                let lines = Rect::new(at.x, r.y + (r.h - h) / 2.0, at.w, h);
+                p.text_wrapped_cut(name, lines, USER_STYLE, c.text);
+            }
         }
         for line in &f.lines {
             p.fill(*line, 0.0, c.divider);
