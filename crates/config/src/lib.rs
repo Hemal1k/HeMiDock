@@ -7,7 +7,7 @@ pub mod tray;
 pub mod workspaces;
 
 pub use pins::Pin;
-pub use settings::Settings;
+pub use settings::{CALENDAR_NOTES_LEAST, Settings};
 
 use std::path::PathBuf;
 

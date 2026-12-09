@@ -315,25 +315,37 @@ impl Dock {
     /// Where an icon from the window of the hidden icons goes when let go at `at` (a point of the screen): before which
     /// icon (none: at the end), and the mouse along the dock; none away from the tray icons.
     fn hidden_target(&self, icon: &TrayIcon, at: POINT) -> Option<(Option<TrayIcon>, f32)> {
-        let (x, y) = self.near_dock(at)?;
+        // once it has its place in the dock it keeps one until the mouse leaves the dock: the dock grows by that place
+        // (and moves when centred), so the edge of the area moves under the mouse; without this the place came and
+        // went at that edge and the icons jumped (the user, 2026-12-09)
+        let held = self.tray_incoming.get();
+        let (x, y) = self.near_dock(at, if held { 60.0 } else { 30.0 })?;
         let along = self.along(x, y);
         // over the arrow it goes before the first icon (it is hidden already)
+        let first = || self.items().pinned.first().map(|i| i.icon.clone());
         if self.under(x, y) == Some(Part::Arrow) {
-            return Some((self.items().pinned.first().map(|i| i.icon.clone()), along));
+            return Some((first(), along));
         }
-        match self.tray_target(along, false, icon)? {
-            Target::Before(before) => Some((before, along)),
-            Target::Arrow => None,
+        match self.tray_target(along, false, icon) {
+            Some(Target::Before(before)) => Some((before, along)),
+            Some(Target::Arrow) => None,
+            None if held => {
+                // beside the area: the nearest end of it
+                let l = self.layers()?;
+                let lying = l.places.lying(&l.places.tray);
+                let start = lying.first().map_or(0.0, |r| r.x);
+                Some((if along < start { first() } else { None }, along))
+            }
+            None => None,
         }
     }
 
-    /// A point of the screen in the dock or a little around it, in points of the dock.
-    fn near_dock(&self, at: POINT) -> Option<(f32, f32)> {
+    /// A point of the screen in the dock or `room` points around it, in points of the dock.
+    fn near_dock(&self, at: POINT, room: f32) -> Option<(f32, f32)> {
         let mut r = RECT::default();
         // SAFETY: the window of the dock.
         unsafe { GetWindowRect(self.window.hwnd(), &mut r).ok()? };
-        // a little room around the dock
-        let room = (30.0 * self.window.scale()) as i32;
+        let room = (room * self.window.scale()) as i32;
         let near = at.x >= r.left - room
             && at.x < r.right + room
             && at.y >= r.top - room

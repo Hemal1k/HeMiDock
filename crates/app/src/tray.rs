@@ -316,8 +316,13 @@ impl Overflow {
         let colors = ui.palette();
         self.fade.follow(self.hot.get());
         let hover = self.fade.hover();
+        // a dragged icon is lifted out of the window: its picture goes with the mouse over the dock
+        let lifted = self.press.get().filter(|p| p.3).map(|p| p.0);
         l.draw(ui, |p| {
             for (i, item) in items.iter().enumerate() {
+                if Some(i) == lifted {
+                    continue;
+                }
                 let r = self.place(i, items.len()).inset(1.0);
                 item.paint(p, r, self.size.get(), hover.level(i), &colors);
             }
@@ -391,6 +396,7 @@ impl Handler for Overflow {
                     if !moving && (x - fx).abs() + (y - fy).abs() >= 6.0 {
                         self.press.set(Some((i, fx, fy, true)));
                         self.tip.hide();
+                        let _ = self.redraw();
                     }
                     // the dock shows where it would land
                     if self.press.get().is_some_and(|p| p.3) {

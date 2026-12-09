@@ -224,6 +224,8 @@ fn outlook_events(page: i64, hidden: &str) -> Option<Vec<ics::Event>> {
 /// The head of the notifications, the place of "No new notifications", the most the list takes.
 const NOTES_HEAD: f32 = 32.0;
 const NOTES_EMPTY: f32 = 65.0;
+/// "No new notifications" in a height set with the mouse: one line.
+const NOTES_EMPTY_LEAST: f32 = 24.0;
 const NOTES_MOST: f32 = 300.0;
 const NOTE_GAP: f32 = 6.0;
 /// The most the text under the title of a notification takes (about three lines; the rest ends with "…").
@@ -1043,7 +1045,7 @@ impl Calendar {
         if set > 0.0 {
             let first = notes
                 .first()
-                .map_or(NOTES_EMPTY, |n| note_height(gfx, text_w, n));
+                .map_or(NOTES_EMPTY_LEAST, |n| note_height(gfx, text_w, n));
             h = set.max(6.0 + NOTES_HEAD + 8.0 + first + 8.0);
         }
         let h = h.max(self.keep.get());

@@ -3,6 +3,10 @@
 use crate::json;
 use serde_json::{Map, Value};
 
+/// The lowest height of the notifications of the calendar set with the mouse (points): their head and one line
+/// (the user, 2026-12-09: the calendar could not be made shorter at 130).
+pub const CALENDAR_NOTES_LEAST: f64 = 78.0;
+
 /// How a value of the file becomes a value of a setting, and back.
 trait Field: Sized {
     fn read(v: &Value) -> Option<Self>;
@@ -433,7 +437,11 @@ impl Settings {
             "DockMinLength" => self.dock_min_length = self.dock_min_length.round_ties_even(),
             "CalendarNotifHeight" => {
                 let h = self.calendar_notif_height;
-                self.calendar_notif_height = if h <= 0.0 { 0.0 } else { h.clamp(130.0, 700.0) };
+                self.calendar_notif_height = if h <= 0.0 {
+                    0.0
+                } else {
+                    h.clamp(CALENDAR_NOTES_LEAST, 700.0)
+                };
             }
             _ => {}
         }
@@ -610,7 +618,7 @@ mod tests {
         );
         assert_eq!(
             read(r#"{"CalendarNotifHeight": 5}"#).calendar_notif_height,
-            130.0
+            CALENDAR_NOTES_LEAST
         );
         let wrong = read(r#"{"IconSize": "big", "ShowClock": null, "Unknown": 1}"#);
         assert_eq!(wrong.icon_size, Settings::default().icon_size);

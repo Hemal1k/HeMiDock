@@ -90,7 +90,9 @@ impl Calendar {
         let (dx, dy) = (f64::from(c.x - z.from.x) / s, f64::from(c.y - z.from.y) / s);
         let w = (z.width - dx * z.factor).clamp(340.0, 760.0).round();
         let dy = if self.grip_down() { dy } else { -dy };
-        let h = (z.height + dy).clamp(130.0, 700.0).round();
+        let h = (z.height + dy)
+            .clamp(config::CALENDAR_NOTES_LEAST, 700.0)
+            .round();
         {
             let mut set = self.settings.borrow_mut();
             if set.calendar_width == w && set.calendar_notif_height == h {
