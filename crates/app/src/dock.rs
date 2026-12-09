@@ -32,12 +32,15 @@ use ui::*;
 use windows::UI::Composition::Visual;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Foundation::{POINT, RECT};
-use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
+use windows::Win32::Graphics::Gdi::{
+    GetDC, GetPixel, MONITOR_DEFAULTTONEAREST, MonitorFromWindow, ReleaseDC,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VIRTUAL_KEY, VK_D, VK_LWIN, VK_R, VK_SHIFT, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetForegroundWindow, GetWindowRect, IsIconic, WindowFromPoint,
+    GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowRect, IsIconic,
+    WindowFromPoint,
 };
 use windows::core::Result;
 use windows_numerics::Vector2;
@@ -833,6 +836,8 @@ pub struct Dock {
     away_hidden: Cell<bool>,
     /// Shown for the first time (see `FIRST`).
     first_shown: Cell<bool>,
+    /// The looks at the glass after the start done so far (`check_glass`).
+    glass_checks: Cell<usize>,
     /// When it was made and when its place changed last: for the first showing.
     made: Instant,
     resized: Cell<Instant>,
@@ -861,6 +866,10 @@ const SOON: usize = 2;
 const FIRST: usize = 12;
 /// A frame of the tray icons gliding aside for a dragged one.
 const TRAY_GLIDE: usize = 13;
+/// Looks whether the glass of the dock came (`check_glass`).
+const GLASS: usize = 14;
+/// When the glass is looked at: after the dock was shown the first time, then that much later each time (ms).
+const GLASS_CHECKS: [u32; 3] = [3_000, 7_000, 20_000];
 /// How long they glide (× the speed of the animations).
 const TRAY_GLIDE_MS: f32 = 160.0;
 const FIRST_STILL: Duration = Duration::from_millis(600);
@@ -992,6 +1001,7 @@ impl Dock {
             away_full: Cell::default(),
             away_hidden: Cell::default(),
             first_shown: Cell::default(),
+            glass_checks: Cell::default(),
             made: Instant::now(),
             resized: Cell::new(Instant::now()),
             settle: Cell::default(),
@@ -4528,7 +4538,111 @@ impl Dock {
         }
         let ms = self.made.elapsed().as_millis();
         crate::diag::write("Dock", &format!("shown {ms} ms after the start"));
+        self.window.timer(GLASS, GLASS_CHECKS[0]);
         self.apply_visible()
+    }
+
+    /// The glass made right after the sign-in stays a solid colour: Windows draws the backdrop of that compositor
+    /// never, also when the brush is made again (2026-12-09: twice so at the start with Windows, fine after a restart
+    /// of the dock). So a few seconds after the start the dock looks at three points of its own background on the
+    /// screen: all of them exactly the solid colour means no glass, and the dock starts once again.
+    fn check_glass(&self) -> Result<()> {
+        self.window.stop_timer(GLASS);
+        let n = self.glass_checks.get() + 1;
+        self.glass_checks.set(n);
+        let again = || {
+            if let Some(ms) = GLASS_CHECKS.get(n) {
+                self.window.timer(GLASS, *ms);
+            }
+        };
+        let look = self.look();
+        // a solid dock is right then; and once started again, never again
+        if !self.window.ui().glass()
+            || look.settings.background_opacity >= 90.0
+            || std::env::args().any(|a| a == "--glass-again")
+        {
+            return Ok(());
+        }
+        // only the bare dock is looked at: nothing under the mouse, nothing open, nothing moving
+        if !self.window.visible()
+            || self.hot.get().is_some()
+            || self.busy()
+            || self.moving.get().is_some()
+        {
+            again();
+            return Ok(());
+        }
+        let b = self.window.bounds();
+        let vertical = self.layers().is_some_and(|l| l.places.vertical);
+        // 3 pixels inside the edge away from the screen edge (above the icons), at a quarter, the half and three
+        // quarters of the length
+        let points: Vec<POINT> = [0.25, 0.5, 0.75]
+            .iter()
+            .map(|k| {
+                if vertical {
+                    POINT {
+                        x: (b.left + b.right) / 2,
+                        y: b.top + ((b.bottom - b.top) as f32 * k) as i32,
+                    }
+                } else {
+                    POINT {
+                        x: b.left + ((b.right - b.left) as f32 * k) as i32,
+                        y: b.top + 3,
+                    }
+                }
+            })
+            .collect();
+        let [_, r, g, bl] = self.window.ui().palette().solid.argb();
+        let near = |a: u32, b: u8| (a as i32 - b as i32).abs() <= 2;
+        let hwnd = self.window.hwnd();
+        // SAFETY: plain calls; the screen DC is released after its use.
+        let solid = unsafe {
+            let dc = GetDC(None);
+            let solid = points.iter().all(|p| {
+                let mine = GetAncestor(WindowFromPoint(*p), GA_ROOT) == hwnd;
+                let c = GetPixel(dc, p.x, p.y).0;
+                mine && c != u32::MAX
+                    && near(c & 0xFF, r)
+                    && near((c >> 8) & 0xFF, g)
+                    && near((c >> 16) & 0xFF, bl)
+            });
+            ReleaseDC(None, dc);
+            solid
+        };
+        if !solid {
+            again();
+            return Ok(());
+        }
+        crate::diag::write(
+            "Dock",
+            "the glass did not come after the start: the dock starts again",
+        );
+        self.start_again();
+        Ok(())
+    }
+
+    /// A new dock with the same options, once this one ended (`--wait-pid`), and this one ends.
+    fn start_again(&self) {
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        let mut args: Vec<String> = vec![];
+        let mut given = std::env::args().skip(1);
+        while let Some(a) = given.next() {
+            if a == "--wait-pid" {
+                given.next();
+            } else {
+                args.push(a);
+            }
+        }
+        args.extend([
+            "--wait-pid".into(),
+            std::process::id().to_string(),
+            "--glass-again".into(),
+        ]);
+        if std::process::Command::new(exe).args(&args).spawn().is_ok() {
+            quit();
+        }
     }
 
     /// Shown unless an app is full screen or auto-hide took it away.
@@ -4805,6 +4919,7 @@ impl Dock {
                 self.update_tray()
             }
             Event::Timer(TRAY_GLIDE) => self.tray_glide(),
+            Event::Timer(GLASS) => self.check_glass(),
             Event::Timer(FIRST) => {
                 let ready = self.watch.ready() && self.resized.get().elapsed() >= FIRST_STILL;
                 if ready || self.made.elapsed() >= FIRST_LATEST {

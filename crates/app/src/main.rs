@@ -118,6 +118,8 @@ fn options() -> Option<Options> {
             #[cfg(not(feature = "production"))]
             "--simulate" => system::simulate(&args.next()?),
             "--measure" | "--timing" => {}
+            // started again by the dock itself because its glass did not come (`Dock::check_glass`): not again
+            "--glass-again" => {}
             "--seconds" => o.seconds = Some(args.next()?.parse().ok()?),
             "--monitor" => {
                 let at = args.next()?;
