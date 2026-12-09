@@ -73,7 +73,7 @@ fn pixels(w: u32, h: u32, color: impl Fn(f32, f32) -> u32) -> Pixels {
             data.extend([rgb as u8, (rgb >> 8) as u8, (rgb >> 16) as u8, 255]);
         }
     }
-    Pixels { w, h, data }
+    Pixels::new(w, h, data)
 }
 
 pub struct ColorPicker {

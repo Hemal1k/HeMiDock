@@ -671,6 +671,9 @@ struct Layers {
     highlight: Layer,
     /// As wide as the dock, like the two below.
     attention: Layer,
+    /// The attention pulses: only while a window calls (an animation that never ends made Windows compose the screen
+    /// on every frame, 2026-12-09).
+    pulsing: Cell<bool>,
     start: Option<Layer>,
     /// The buttons after Start and the line after them.
     buttons: Vec<Layer>,
@@ -821,6 +824,9 @@ pub struct Dock {
     hot: Cell<Option<Part>>,
     /// The highlight under the mouse on the small parts (notification area, status, clock …) comes and goes gradually.
     fade: Fade<Part>,
+    /// The parts whose highlight fades now and is drawn into their layer: only those layers are drawn with each step
+    /// (all of them were, 296 drawings a second while the mouse went along the icons, 2026-12-09).
+    fading: RefCell<Vec<Part>>,
     /// The wave of bigger icons follows the mouse.
     magnifying: Cell<bool>,
     /// The place the window has now (also in the middle of an animation) and the animation of its place.
@@ -992,6 +998,7 @@ impl Dock {
             layers: RefCell::default(),
             hot: Cell::default(),
             fade: Fade::default(),
+            fading: RefCell::default(),
             magnifying: Cell::default(),
             shown_rect: Cell::default(),
             moving: Cell::default(),
@@ -1279,15 +1286,19 @@ impl Dock {
 
     fn update_tray(&self) -> Result<()> {
         let count = |i: &Items| (i.pinned.len(), i.hidden.is_empty());
-        let before = count(&self.items());
+        let old = self.items();
         self.read_tray(self.window.scale());
+        let new = self.items();
         if let Some(t) = self.tray() {
-            t.overflow.update(&self.items().hidden);
+            t.overflow.update(&new.hidden);
         }
-        if count(&self.items()) == before {
-            self.draw_tray()
-        } else {
+        if count(&new) != count(&old) {
             self.build()
+        } else if new.same_pictures(&old) {
+            // the icons are read every second: drawn only when one changed
+            Ok(())
+        } else {
+            self.draw_tray()
         }
     }
 
@@ -1984,6 +1995,15 @@ impl Dock {
         };
         let (ui, look) = (self.window.ui(), self.look());
         l.attention.draw(ui, |p| look.attention(p, &l.places))?;
+        let calling = ui.speed() > 0.0 && look.entries.iter().any(|e| e.flashing());
+        if l.pulsing.replace(calling) != calling {
+            let v = l.attention.visual()?;
+            if calling {
+                motion::pulse(&v)?;
+            } else {
+                v.StopAnimation(windows::core::h!("Opacity"))?;
+            }
+        }
         {
             let starting = self.starting.borrow();
             let colors = ui.palette();
@@ -2254,9 +2274,6 @@ impl Dock {
         motion::soften_opacity(&highlight.visual()?, ui::fade::LENGTH * ui.speed())?;
         let whole = Rect::new(0.0, 0.0, pw, ph);
         let attention = add(whole)?;
-        if ui.speed() > 0.0 {
-            motion::pulse(&attention.visual()?)?;
-        }
         let start = places.start.map(add).transpose()?;
         if let Some(l) = &start {
             l.draw(ui, |p| look.start(p, &ui.palette()))?;
@@ -2367,6 +2384,7 @@ impl Dock {
             places,
             highlight,
             attention,
+            pulsing: Cell::new(false),
             start,
             buttons,
             apps,
@@ -2693,15 +2711,45 @@ impl Dock {
 
     /// One more step of the highlight of the small parts; the timer stops when it is done.
     fn fade_step(&self) -> Result<()> {
+        let parts = self.fading.borrow().clone();
         if !self.fade.running() {
             self.window.stop_timer(FADE_TIMER);
+            self.fading.borrow_mut().clear();
         }
-        self.draw_tray()?;
-        self.draw_status()?;
-        self.draw_language()?;
-        self.draw_usb()?;
-        self.draw_desks()?;
-        self.draw_clock()
+        self.draw_lit(&parts)
+    }
+
+    /// The layers that draw the highlight of these parts (apps, Start, the buttons and Show desktop have the
+    /// highlight of the compositor).
+    fn draw_lit(&self, parts: &[Part]) -> Result<()> {
+        let has = |f: fn(&Part) -> bool| parts.iter().any(f);
+        if has(|p| matches!(p, Part::Tray(_) | Part::Arrow)) {
+            self.draw_tray()?;
+        }
+        if has(|p| *p == Part::Status) {
+            self.draw_status()?;
+        }
+        if has(|p| *p == Part::Lang) {
+            self.draw_language()?;
+        }
+        if has(|p| *p == Part::Usb) {
+            self.draw_usb()?;
+        }
+        if has(|p| matches!(p, Part::Desk(_))) {
+            self.draw_desks()?;
+        }
+        if has(|p| *p == Part::Clock) {
+            self.draw_clock()?;
+        }
+        Ok(())
+    }
+
+    /// Drawn into its layer when under the mouse.
+    fn drawn_lit(p: Part) -> bool {
+        !matches!(
+            p,
+            Part::App(_) | Part::Start | Part::Extra(_) | Part::Desktop
+        )
     }
 
     /// How the icons grow and shrink: the wave begins and ends softly (`ZOOM_SOFT` ms), and while it follows the mouse
@@ -2738,7 +2786,15 @@ impl Dock {
             self.tell_tray(old, hot);
             self.fade.set_speed(self.window.ui().speed());
             self.fade.follow(hot);
-            self.window.timer(FADE_TIMER, ui::fade::FRAME_MS);
+            let mut fading = self.fading.borrow_mut();
+            for p in [old, hot].into_iter().flatten() {
+                if Self::drawn_lit(p) && !fading.contains(&p) {
+                    fading.push(p);
+                }
+            }
+            if !fading.is_empty() {
+                self.window.timer(FADE_TIMER, ui::fade::FRAME_MS);
+            }
         }
         let Some(l) = self.layers() else {
             return Ok(());
@@ -2779,12 +2835,8 @@ impl Dock {
         let opacity = if lit.is_some() { 1.0 } else { 0.0 };
         l.highlight.visual()?.SetOpacity(opacity)?;
         if changed {
-            self.draw_tray()?;
-            self.draw_status()?;
-            self.draw_language()?;
-            self.draw_usb()?;
-            self.draw_desks()?;
-            self.draw_clock()?;
+            let parts = self.fading.borrow().clone();
+            self.draw_lit(&parts)?;
         }
         Ok(())
     }

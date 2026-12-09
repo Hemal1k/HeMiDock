@@ -56,6 +56,21 @@ pub struct Items {
 }
 
 impl Items {
+    /// The same pictures in the same places (a picture is used again while its icon stays the same).
+    pub fn same_pictures(&self, o: &Items) -> bool {
+        let same = |a: &[Item], b: &[Item]| {
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b)
+                    .all(|(a, b)| match (&a.picture, &b.picture) {
+                        (Some(x), Some(y)) => Rc::ptr_eq(x, y),
+                        (None, None) => true,
+                        _ => false,
+                    })
+        };
+        same(&self.pinned, &o.pinned) && same(&self.hidden, &o.hidden)
+    }
+
     /// `old` = the icons drawn until now: their pictures are used again; `security` = the shield of the dock shows
     /// Windows Security now, its own icon is left out.
     pub fn new(

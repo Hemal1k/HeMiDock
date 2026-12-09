@@ -8,8 +8,6 @@
 use crate::fullscreen::FullScreen;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
@@ -376,15 +374,15 @@ fn restore_leftovers(file: &Path) {
 
 /// Runs on a thread of its own as long as it lives; at its end every program gets its speed back.
 pub struct GameMode {
-    stop: Arc<AtomicBool>,
+    stop: std::sync::mpsc::Sender<()>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl GameMode {
     /// `file` keeps what was slowed down, for the next start after a crash.
     pub fn start(file: PathBuf) -> GameMode {
-        let stop = Arc::new(AtomicBool::new(false));
-        let stopped = stop.clone();
+        // the end comes as a message (the thread slept in steps of 100 ms before, 2026-12-09)
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
         let thread = std::thread::spawn(move || {
             restore_leftovers(&file);
             let mut s = State {
@@ -394,14 +392,7 @@ impl GameMode {
                 full: FullScreen::default(),
                 full_at: None,
             };
-            let step = Duration::from_millis(100);
-            'ticks: loop {
-                for _ in 0..(TICK.as_millis() / step.as_millis()) {
-                    if stopped.load(Ordering::Relaxed) {
-                        break 'ticks;
-                    }
-                    std::thread::sleep(step);
-                }
+            while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = stopped.recv_timeout(TICK) {
                 s.check();
             }
             s.restore_all();
@@ -415,7 +406,7 @@ impl GameMode {
 
 impl Drop for GameMode {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        let _ = self.stop.send(());
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }

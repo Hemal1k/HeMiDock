@@ -16,6 +16,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 use ui::*;
 use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -313,6 +314,8 @@ const INDEX_COLUMNS: usize = 5;
 const FILES_TIMER: usize = 1;
 /// Draws again while the highlight under the mouse changes.
 const FADE_TIMER: usize = 2;
+/// The shortest time between two steps of the highlight under the mouse.
+const FADE_STEP: Duration = Duration::from_millis(15);
 const INDEX_CELL: (f32, f32) = (58.0, 50.0);
 const INDEX_STYLE: Style = Style::new(Font::Semibold, 15.0, Align::Middle);
 
@@ -634,6 +637,8 @@ pub struct Start {
     hot: Cell<Option<Spot>>,
     /// The highlight under the mouse comes and goes gradually (WinUI: 83 ms).
     fade: Fade<Spot>,
+    /// When the window was drawn last: the highlight fades in steps of `FADE_STEP` (the whole window is drawn for each).
+    drawn_at: Cell<Instant>,
     /// The chosen result for Enter.
     selected: Cell<Option<usize>>,
     icons: RefCell<HashMap<String, Option<Rc<Pixels>>>>,
@@ -756,6 +761,7 @@ impl Start {
             scroll: Cell::default(),
             hot: Cell::default(),
             fade: Fade::default(),
+            drawn_at: Cell::new(Instant::now()),
             selected: Cell::default(),
             icons: RefCell::default(),
             letters: Cell::default(),
@@ -1344,6 +1350,7 @@ impl Start {
         let rows = self.rows();
         let px = (ICON * self.window.scale()).round() as u32;
         self.fade.follow(self.hot.get());
+        self.drawn_at.set(Instant::now());
         back.draw(ui, |p| {
             self.paint(p, &f, &rows, px, &c);
             self.paint_grips(p, c.accent);
@@ -2403,6 +2410,9 @@ impl Handler for Start {
                     return;
                 }
             }
+            // a step of the highlight about 60 times a second, not with each frame of the screen (240 here): the
+            // window is large, the GPU drew it all on each frame while the mouse went over the icons (2026-12-09)
+            Event::Timer(FADE_TIMER) if self.drawn_at.get().elapsed() < FADE_STEP => return,
             Event::Timer(FADE_TIMER) => {}
             Event::Timer(FILES_TIMER) => {
                 self.find_files();

@@ -153,14 +153,17 @@ fn run() {
         .map(|e| SetWinEventHook(e, e, None, Some(on_event), 0, 0, flags))
         .filter(|h| !h.is_invalid())
         .collect();
-        let tick = SetTimer(None, 0, TICK_MS, None);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             if msg.message == WM_TIMER {
                 settle();
+                // nothing waits any more: the thread sleeps until the next event
+                if APPS.with_borrow(HashMap::is_empty) {
+                    let _ = KillTimer(None, TICK.replace(0));
+                }
             }
         }
-        let _ = KillTimer(None, tick);
+        let _ = KillTimer(None, TICK.replace(0));
         APPS.with_borrow_mut(HashMap::clear);
         // switched off: the windows made transparent are seen again
         let hidden: Vec<isize> = HIDDEN.with_borrow(|h| h.keys().copied().collect());
@@ -212,6 +215,16 @@ fn app_moved(h: HWND) {
         }
         apps.insert(h.0 as isize, Watch { last });
     });
+    if TICK.get() == 0 {
+        // SAFETY: a timer of this thread, killed when nothing waits.
+        TICK.set(unsafe { SetTimer(None, 0, TICK_MS, None) });
+    }
+}
+
+thread_local! {
+    /// The timer of `settle` on the hook thread, only while an app window waits (0: none). It ran all the time and
+    /// woke the dock 200 times a second (2026-12-09).
+    static TICK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Every `TICK_MS` on the hook thread: the app windows left alone for `STILL` go to their place now, once.

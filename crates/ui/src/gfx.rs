@@ -3,6 +3,8 @@
 use crate::{Rect, theme::Color};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use windows::Win32::Foundation::{GENERIC_WRITE, HMODULE};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
@@ -50,6 +52,9 @@ pub struct Gfx {
     text_family: HSTRING,
     icon_family: HSTRING,
     formats: RefCell<HashMap<(Font, u32), IDWriteTextFormat>>,
+    /// The bitmaps on the GPU of the pixels drawn (by their number, `Kept`): made once, not on every drawing (it was
+    /// the most of the work of the GPU while the mouse went over the icons of Start, 2026-12-09).
+    bitmaps: RefCell<HashMap<u64, ID2D1Bitmap>>,
 }
 
 impl Gfx {
@@ -98,6 +103,7 @@ impl Gfx {
                 device,
                 write,
                 formats: RefCell::default(),
+                bitmaps: RefCell::default(),
             })
         }
     }
@@ -242,7 +248,7 @@ impl Gfx {
                 data.extend_from_slice(std::slice::from_raw_parts(row, pw as usize * 4));
             }
             read.Unmap()?;
-            Ok(Pixels { w: pw, h: ph, data })
+            Ok(Pixels::new(pw, ph, data))
         }
     }
 }
@@ -265,15 +271,72 @@ fn color(c: Color) -> D2D1_COLOR_F {
     D2D1_COLOR_F { r, g, b, a }
 }
 
-/// Pixels of a picture: blue, green, red, alpha (premultiplied).
+/// Pixels of a picture: blue, green, red, alpha (premultiplied). Not changed once drawn: their bitmap on the GPU is
+/// kept (a changed picture is a new `Pixels`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pixels {
     pub w: u32,
     pub h: u32,
     pub data: Vec<u8>,
+    kept: Kept,
+}
+
+/// The number of pixels drawn at least once (0: not yet), under which `Gfx` keeps their bitmap; a copy gets a number
+/// of its own.
+#[derive(Debug, Default)]
+struct Kept(AtomicU64);
+
+/// The next number of `Kept`.
+static NEXT_KEPT: AtomicU64 = AtomicU64::new(1);
+/// The numbers of the pixels gone (on any thread): their bitmaps go at the next drawing.
+static GONE: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+impl Kept {
+    fn number(&self) -> u64 {
+        match self.0.load(Ordering::Relaxed) {
+            0 => {
+                let n = NEXT_KEPT.fetch_add(1, Ordering::Relaxed);
+                self.0.store(n, Ordering::Relaxed);
+                n
+            }
+            n => n,
+        }
+    }
+}
+
+impl Clone for Kept {
+    fn clone(&self) -> Kept {
+        Kept::default()
+    }
+}
+
+impl PartialEq for Kept {
+    fn eq(&self, _: &Kept) -> bool {
+        true
+    }
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        let n = *self.0.get_mut();
+        if n != 0
+            && let Ok(mut gone) = GONE.lock()
+        {
+            gone.push(n);
+        }
+    }
 }
 
 impl Pixels {
+    pub fn new(w: u32, h: u32, data: Vec<u8>) -> Pixels {
+        Pixels {
+            w,
+            h,
+            data,
+            kept: Kept::default(),
+        }
+    }
+
     /// Without the empty (transparent) margin around (as `Pictures.Trim` of the original), kept square.
     pub fn trimmed(self) -> Pixels {
         let seen = |x: u32, y: u32| self.data[((y * self.w + x) * 4 + 3) as usize] > 8;
@@ -305,11 +368,7 @@ impl Pixels {
             let from = ((y * self.w + x0) * 4) as usize;
             data.extend_from_slice(&self.data[from..from + (side * 4) as usize]);
         }
-        Pixels {
-            w: side,
-            h: side,
-            data,
-        }
+        Pixels::new(side, side, data)
     }
 
     /// Exactly `size` × `size`: halved with an average as long as it is twice as big, then linear (the built-in scaling of
@@ -325,7 +384,7 @@ impl Pixels {
                     data.push(((sum + 2) / 4) as u8);
                 }
             }
-            self = Pixels { w, h, data };
+            self = Pixels::new(w, h, data);
         }
         if (self.w, self.h) == (size, size) || self.w == 0 || self.h == 0 {
             return self;
@@ -348,11 +407,7 @@ impl Pixels {
                 }
             }
         }
-        Pixels {
-            w: size,
-            h: size,
-            data,
-        }
+        Pixels::new(size, size, data)
     }
 
     /// A picture from the bytes of an image file (PNG, JPEG, …).
@@ -382,7 +437,7 @@ impl Pixels {
             converter.GetSize(&mut w, &mut h)?;
             let mut data = vec![0u8; (w * h * 4) as usize];
             converter.CopyPixels(std::ptr::null(), w * 4, &mut data)?;
-            Ok(Pixels { w, h, data })
+            Ok(Pixels::new(w, h, data))
         }
     }
 
@@ -690,23 +745,49 @@ impl<'a> Painter<'a> {
     }
 
     /// The picture filling a rounded rectangle (a circle for a square with half its width), cut to its middle.
-    pub fn picture_round(&self, p: &Pixels, r: Rect, radius: f32) {
+    /// The bitmap of the pixels on the GPU: kept from the first drawing.
+    fn bitmap_of(&self, p: &Pixels) -> Option<ID2D1Bitmap> {
+        let mut kept = self.gfx.bitmaps.borrow_mut();
+        if let Ok(mut gone) = GONE.try_lock()
+            && !gone.is_empty()
+        {
+            for n in gone.drain(..) {
+                kept.remove(&n);
+            }
+        }
+        let n = p.kept.number();
+        if let Some(b) = kept.get(&n) {
+            return Some(b.clone());
+        }
         let size = D2D_SIZE_U {
             width: p.w,
             height: p.h,
         };
+        // SAFETY: the pixels have w × h × 4 bytes and the pitch w × 4.
+        let b: ID2D1Bitmap = unsafe {
+            let data = Some(p.data.as_ptr().cast());
+            let props = bitmap(D2D1_BITMAP_OPTIONS_NONE);
+            self.ctx
+                .CreateBitmap(size, data, p.w * 4, &props)
+                .ok()?
+                .cast()
+                .ok()?
+        };
+        kept.insert(n, b.clone());
+        Some(b)
+    }
+
+    pub fn picture_round(&self, p: &Pixels, r: Rect, radius: f32) {
         let scale = (r.w / p.w as f32).max(r.h / p.h as f32);
         let (x, y) = (
             r.x + (r.w - p.w as f32 * scale) / 2.0,
             r.y + (r.h - p.h as f32 * scale) / 2.0,
         );
-        // SAFETY: the pixels have w × h × 4 bytes and the pitch w × 4.
+        let Some(b) = self.bitmap_of(p) else {
+            return;
+        };
+        // SAFETY: COM calls on live objects.
         unsafe {
-            let data = Some(p.data.as_ptr().cast());
-            let props = bitmap(D2D1_BITMAP_OPTIONS_NONE);
-            let Ok(b) = self.ctx.CreateBitmap(size, data, p.w * 4, &props) else {
-                return;
-            };
             let brush_props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
                 extendModeX: D2D1_EXTEND_MODE_CLAMP,
                 extendModeY: D2D1_EXTEND_MODE_CLAMP,
@@ -721,19 +802,11 @@ impl<'a> Painter<'a> {
     }
 
     pub fn picture(&self, p: &Pixels, r: Rect) {
-        let size = D2D_SIZE_U {
-            width: p.w,
-            height: p.h,
-        };
         let to = rect(r);
         let mode = D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC;
-        // SAFETY: the pixels have w × h × 4 bytes and the pitch w × 4.
-        unsafe {
-            let data = Some(p.data.as_ptr().cast());
-            let props = bitmap(D2D1_BITMAP_OPTIONS_NONE);
-            if let Ok(b) = self.ctx.CreateBitmap(size, data, p.w * 4, &props) {
-                self.ctx.DrawBitmap(&b, Some(&to), 1.0, mode, None, None);
-            }
+        if let Some(b) = self.bitmap_of(p) {
+            // SAFETY: COM calls on live objects.
+            unsafe { self.ctx.DrawBitmap(&b, Some(&to), 1.0, mode, None, None) };
         }
     }
 }
@@ -766,25 +839,17 @@ mod tests {
         for (x, y) in [(2, 3), (3, 3), (4, 3), (2, 4), (3, 4), (4, 4)] {
             data[(y * 8 + x) * 4 + 3] = 255;
         }
-        let p = Pixels { w: 8, h: 8, data }.trimmed();
+        let p = Pixels::new(8, 8, data).trimmed();
         assert_eq!((p.w, p.h), (3, 3));
         assert_eq!(p.data.len(), 3 * 3 * 4);
         // nothing seen: as it was
-        let empty = Pixels {
-            w: 4,
-            h: 4,
-            data: vec![0; 64],
-        };
+        let empty = Pixels::new(4, 4, vec![0; 64]);
         assert_eq!(empty.trimmed().w, 4);
     }
 
     #[test]
     fn pictures_are_scaled_exactly() {
-        let white = |w, h| Pixels {
-            w,
-            h,
-            data: vec![255; (w * h * 4) as usize],
-        };
+        let white = |w, h| Pixels::new(w, h, vec![255; (w * h * 4) as usize]);
         for size in [16, 34, 48, 100, 128, 200] {
             assert_eq!(white(128, 128).scaled(size), white(size, size));
         }

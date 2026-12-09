@@ -350,11 +350,7 @@ unsafe fn read(bitmap: HBITMAP) -> Result<Pixels> {
         if rows == 0 {
             return Err(windows::core::Error::from_thread());
         }
-        Ok(Pixels {
-            w: w as u32,
-            h: h as u32,
-            data,
-        })
+        Ok(Pixels::new(w as u32, h as u32, data))
     }
 }
 
@@ -365,11 +361,7 @@ mod tests {
 
     #[test]
     fn transparency_of_icons() {
-        let px = |data: &[u8]| Pixels {
-            w: data.len() as u32 / 4,
-            h: 1,
-            data: data.to_vec(),
-        };
+        let px = |data: &[u8]| Pixels::new(data.len() as u32 / 4, 1, data.to_vec());
         let old = join(
             px(&[10, 20, 30, 0, 9, 9, 9, 0]),
             &px(&[0, 0, 0, 0, 255, 255, 255, 0]),
@@ -400,18 +392,14 @@ mod tests {
                 }
             }
         }
-        Pixels { w, h: w, data }
+        Pixels::new(w, w, data)
     }
 
     #[test]
     fn small_icons_in_a_frame_are_found() {
         assert!(framed_small_icon(&framed(128)));
         // a full tile has no empty ring
-        let full = Pixels {
-            w: 128,
-            h: 128,
-            data: vec![255; 128 * 128 * 4],
-        };
+        let full = Pixels::new(128, 128, vec![255; 128 * 128 * 4]);
         assert!(!framed_small_icon(&full));
         assert!(!framed_small_icon(&framed(48)));
     }
@@ -428,7 +416,7 @@ mod tests {
         }
         // a speck in the corner
         set(1, 1);
-        let mut icon = Pixels { w, h: w, data };
+        let mut icon = Pixels::new(w, w, data);
         remove_stray_dots(&mut icon);
         assert_eq!(icon.data[((w + 1) * 4 + 3) as usize], 0);
         assert_eq!(icon.data[((20 * w + 20) * 4 + 3) as usize], 255);
