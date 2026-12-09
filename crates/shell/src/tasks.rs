@@ -101,6 +101,23 @@ impl Origin {
     }
 }
 
+impl Origin {
+    /// The window of the question for administrator rights: its process (consent.exe) cannot be opened any more
+    /// (Windows 11 2026), so it is known by its class (the user, 2026-12-09: it was in Alt+Tab, not in the dock).
+    fn uac(h: HWND, process: u32) -> Option<Origin> {
+        if !class(h).starts_with("$$$Secure UAP") {
+            return None;
+        }
+        let windows = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        Some(Origin {
+            process,
+            program: format!(r"{windows}\System32\consent.exe"),
+            main: None,
+            package: None,
+        })
+    }
+}
+
 /// Is `helper` in the folder of `main`? Explorer starts most programs, so nothing from Windows counts.
 fn helps(helper: &str, main: &str) -> bool {
     let (helper, main) = (helper.to_lowercase(), main.to_lowercase());
@@ -225,7 +242,7 @@ impl Tasks {
             let origin = match origin {
                 Some(o) if o.process == process => o,
                 _ => {
-                    let o = Origin::new(process)?;
+                    let o = Origin::new(process).or_else(|| Origin::uac(h, process))?;
                     s.origins.borrow_mut().insert(handle, o.clone());
                     o
                 }
