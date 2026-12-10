@@ -172,6 +172,48 @@ fn wait_for(pid: u32) {
     }
 }
 
+/// At sign-in the desktop must settle first: a dock made in the first seconds after Explorer started got a glass that
+/// stayed a plain colour (the user, 2026-12-09/10; a dock started a little later always has it). Waits until Explorer
+/// has run 15 s (at most 30 s in all).
+fn wait_for_desktop() {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
+    use windows::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId};
+    const SETTLED: u64 = 15;
+    let began = std::time::Instant::now();
+    let limit = std::time::Duration::from_secs(30);
+    let ticks = |f: FILETIME| (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime);
+    while began.elapsed() < limit {
+        // SAFETY: plain calls; the handle is closed.
+        let age = unsafe {
+            let bar = FindWindowW(windows::core::w!("Shell_TrayWnd"), None).ok();
+            bar.and_then(|bar| {
+                let mut pid = 0;
+                GetWindowThreadProcessId(bar, Some(&mut pid));
+                let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+                let (mut born, mut a, mut b, mut c) = Default::default();
+                let read = GetProcessTimes(h, &mut born, &mut a, &mut b, &mut c);
+                let _ = CloseHandle(h);
+                read.ok()?;
+                let now = GetSystemTimeAsFileTime();
+                Some(ticks(now).saturating_sub(ticks(born)) / 10_000_000)
+            })
+        };
+        match age {
+            Some(age) if age >= SETTLED => return,
+            Some(age) => {
+                let rest = std::time::Duration::from_secs(SETTLED - age);
+                std::thread::sleep(rest.min(limit.saturating_sub(began.elapsed())));
+            }
+            // no taskbar of Explorer yet
+            None => std::thread::sleep(std::time::Duration::from_millis(500)),
+        }
+    }
+}
+
 /// Does a program with this mutex run?
 fn runs(mutex: &HSTRING) -> bool {
     // SAFETY: the handle is closed at once.
@@ -388,6 +430,9 @@ fn main() -> ExitCode {
     // the start at sign-in came twice, or the dock runs already
     if o.startup && running {
         return ExitCode::SUCCESS;
+    }
+    if o.startup {
+        wait_for_desktop();
     }
     // handed over in a file of the test copy, the dock takes it when asked (or when it starts)
     let request = if let Some(name) = &o.workspace {

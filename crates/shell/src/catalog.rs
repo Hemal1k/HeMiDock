@@ -323,6 +323,14 @@ pub fn stem(path: &str) -> &str {
     file.rsplit_once('.').map_or(file, |(s, _)| s)
 }
 
+/// The folder of the programs Windows starts at the sign-in of this user (shell:startup).
+pub fn startup_folder() -> Option<PathBuf> {
+    // SAFETY: the text is freed after it is copied.
+    let path =
+        unsafe { SHGetKnownFolderPath(&FOLDERID_Startup, KNOWN_FOLDER_FLAG(0), None) }.ok()?;
+    take_text(path).map(PathBuf::from)
+}
+
 /// Both folders of programs in Start: of all users and of this one.
 fn program_folders() -> Vec<PathBuf> {
     [FOLDERID_CommonPrograms, FOLDERID_Programs]

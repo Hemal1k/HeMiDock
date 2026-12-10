@@ -105,7 +105,7 @@ Name: "{autodesktop}\HeMiDock"; Filename: "{app}\HeMiDock.exe"; Tasks: desktopic
 
 [Run]
 Filename: "{app}\HeMiDock.exe"; Parameters: "--repair"; Flags: runasoriginaluser nowait runhidden; Check: WasInstalled
-; the start at sign-in as ticked (the task, the Run value, no delay of Windows - as the switch in the settings), for the
+; the start at sign-in as ticked (a shortcut in the folder Startup - as the switch in the settings), for the
 ; user who started the installer; a quiet installation (an update, HeMi Launcher) leaves it as it is
 Filename: "{app}\HeMiDock.exe"; Parameters: "--autostart on"; Flags: runasoriginaluser runhidden waituntilterminated; Tasks: autostart; Check: not WizardSilent
 Filename: "{app}\HeMiDock.exe"; Parameters: "--autostart off"; Flags: runasoriginaluser runhidden waituntilterminated; Tasks: not autostart; Check: not WizardSilent
@@ -115,6 +115,9 @@ Filename: "{app}\HeMiDock.exe"; Parameters: "--after-update"; Flags: nowait runa
 [UninstallRun]
 Filename: "{app}\HeMiDock.exe"; Parameters: "--uninstall"; Flags: waituntilterminated; RunOnceId: "HeMiDockUninstall"
 Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""HeMiDock ({username})"" /F"; Flags: runhidden; RunOnceId: "HeMiDockTask"
+
+[UninstallDelete]
+Type: files; Name: "{userstartup}\HeMiDock.lnk"
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "HeMiDock"; Flags: uninsdeletevalue dontcreatekey
@@ -158,15 +161,24 @@ begin
   Result := WizardSilent and (WasRunning or (Pos('/UPDATE', Uppercase(GetCmdTail)) > 0));
 end;
 
-{ the start at sign-in is on now: the Run value is there and not switched off in Task Manager (the first byte odd) }
-function AutostartIsOn: Boolean;
+{ the start at sign-in is on now: its shortcut in the folder Startup (since 2.2.0; older versions: the Run value) is
+  there and not switched off in Task Manager (the first byte odd) }
+function StartupOn(Approved, Name: String): Boolean;
 var
-  Approved: AnsiString;
+  Mark: AnsiString;
 begin
-  Result := RegValueExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'HeMiDock');
-  if Result and RegQueryBinaryValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run', 'HeMiDock', Approved)
-    and (Length(Approved) > 0) then
-    Result := (Ord(Approved[1]) and 1) = 0;
+  Result := True;
+  if RegQueryBinaryValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\' + Approved, Name, Mark)
+    and (Length(Mark) > 0) then
+    Result := (Ord(Mark[1]) and 1) = 0;
+end;
+
+function AutostartIsOn: Boolean;
+begin
+  if FileExists(ExpandConstant('{userstartup}\HeMiDock.lnk')) then
+    Result := StartupOn('StartupFolder', 'HeMiDock.lnk')
+  else
+    Result := RegValueExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'HeMiDock') and StartupOn('Run', 'HeMiDock');
 end;
 
 { over an earlier installation the box shows the start at sign-in as it is now (a new one: ticked) }

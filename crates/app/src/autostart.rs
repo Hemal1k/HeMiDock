@@ -14,6 +14,9 @@ const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const APPROVED_KEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 const VALUE_NAME: &str = "HeMiDock";
+const APPROVED_FOLDER: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder";
+const LINK: &str = "HeMiDock.lnk";
 const BETA_NAME: &str = "HeMiDock.WinUI";
 pub const STARTUP_ARG: &str = "--startup";
 
@@ -126,10 +129,6 @@ fn exe() -> String {
         .unwrap_or_default()
 }
 
-fn run_command(exe: &str) -> String {
-    format!("\"{exe}\" {STARTUP_ARG}")
-}
-
 /// One task per user (tasks of all users share one folder).
 fn task_name() -> String {
     format!(
@@ -161,176 +160,125 @@ pub fn take_setup_choice(check: &mut bool, install: &mut bool) -> bool {
     took
 }
 
+/// Switched off in Task Manager → Startup apps: Windows marks the shortcut (or the Run value of older versions) – the
+/// first byte odd = off.
 pub fn disabled_by_user() -> bool {
-    first_byte(APPROVED_KEY, VALUE_NAME).is_some_and(|b| b & 1 == 1)
+    first_byte(APPROVED_FOLDER, LINK).is_some_and(|b| b & 1 == 1)
+        || first_byte(APPROVED_KEY, VALUE_NAME).is_some_and(|b| b & 1 == 1)
 }
 
-/// On: the Run value is there (always written with the task) and the start is not switched off in Task Manager.
+/// The shortcut in the folder Startup that starts the dock at sign-in.
+fn link_path() -> Option<String> {
+    shell::catalog::startup_folder().map(|f| f.join(LINK).to_string_lossy().into_owned())
+}
+
+/// On: the shortcut is there and the start is not switched off in Task Manager.
 pub fn is_on() -> bool {
-    PRODUCTION && !disabled_by_user() && read_text(RUN_KEY, VALUE_NAME).is_some()
+    PRODUCTION
+        && !disabled_by_user()
+        && link_path().is_some_and(|l| std::path::Path::new(&l).exists())
 }
 
-/// Switched on or off in the settings: the task and the Run value, without the delay of Windows.
+/// The start at sign-in is a shortcut in the folder Startup, as for any app: no Run value, no task, nothing changed in
+/// the settings of Windows. Older versions wrote a Run value, a task at sign-in and "no delay" for the startup apps;
+/// Microsoft Defender took that together with the keyboard hook for malware (the user, 2026-12-10).
+fn write_startup_link(exe: &str) {
+    let Some(link) = link_path() else { return };
+    com();
+    if let Err(e) = shell::programs::write_link(&link, exe, STARTUP_ARG) {
+        crate::diag::error("Autostart", &e.to_string());
+    }
+}
+
+fn com() {
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+    // SAFETY: a plain call; COM may be there already on this thread.
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+}
+
+/// What older versions wrote goes: the Run values, the task, and the delay of the startup apps gets its value back.
+fn remove_old() {
+    delete_value(RUN_KEY, VALUE_NAME);
+    delete_value(RUN_KEY, BETA_NAME);
+    delete_value(APPROVED_KEY, VALUE_NAME);
+    delete_task();
+    restore_startup_delay();
+}
+
+/// Switched on or off in the settings (or by the installer).
 pub fn set(on: bool) {
     if !PRODUCTION {
         return;
     }
     // switched here: a switch-off of Task Manager is gone too
-    delete_value(APPROVED_KEY, VALUE_NAME);
-    no_startup_delay(on);
+    delete_value(APPROVED_FOLDER, LINK);
+    if read_text(RUN_KEY, VALUE_NAME).is_some() || read_text(RUN_KEY, BETA_NAME).is_some() {
+        remove_old();
+    }
     if on {
-        let exe = exe();
-        // the task could not be made: the Run value alone
-        register_task(&exe);
-        write_text(RUN_KEY, VALUE_NAME, &run_command(&exe));
-    } else {
-        delete_task();
-        delete_value(RUN_KEY, VALUE_NAME);
+        write_startup_link(&exe());
+    } else if let Some(link) = link_path() {
+        let _ = std::fs::remove_file(link);
     }
 }
 
-/// At every start, when the start at sign-in is on: both ways point to this program with `--startup` (a program no
-/// longer there, the betas, the WinUI version are replaced). A switch-off in Task Manager stays as it is.
+/// At every start: the start at sign-in of an older version becomes the shortcut (switched off in Task Manager stays
+/// off), and the shortcut points to this program.
 pub fn take_over() {
     if !PRODUCTION {
         return;
     }
-    let run = read_text(RUN_KEY, VALUE_NAME).or_else(|| read_text(RUN_KEY, BETA_NAME));
-    let task = task_xml();
-    if run.is_none() && task.is_none() {
+    let exe = exe();
+    let old = read_text(RUN_KEY, VALUE_NAME).or_else(|| read_text(RUN_KEY, BETA_NAME));
+    if old.is_some() {
+        let off = first_byte(APPROVED_KEY, VALUE_NAME).is_some_and(|b| b & 1 == 1);
+        remove_old();
+        if !off {
+            write_startup_link(&exe);
+        }
         return;
     }
-    let exe = exe();
-    let task_ok = task
-        .as_deref()
-        .is_some_and(|x| x.contains(STARTUP_ARG) && x.to_lowercase().contains(&exe.to_lowercase()));
-    if !task_ok {
-        register_task(&exe);
+    let Some(link) = link_path() else { return };
+    if !std::path::Path::new(&link).exists() {
+        return;
     }
-    delete_value(RUN_KEY, BETA_NAME);
-    if run.as_deref() != Some(run_command(&exe).as_str()) {
-        write_text(RUN_KEY, VALUE_NAME, &run_command(&exe));
+    com();
+    let target = shell::programs::link(&link).target;
+    if !target.is_some_and(|t| t.eq_ignore_ascii_case(&exe)) {
+        write_startup_link(&exe);
     }
-    no_startup_delay(true);
 }
 
-/// `schtasks.exe` without a window; its output when it ended well.
-fn schtasks(args: &[&str]) -> Option<String> {
+/// `schtasks.exe` without a window; true when it ended well.
+fn schtasks(args: &[&str]) -> bool {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let out = std::process::Command::new("schtasks.exe")
+    std::process::Command::new("schtasks.exe")
         .args(args)
         .creation_flags(CREATE_NO_WINDOW)
         .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+        .is_ok_and(|o| o.status.success())
 }
 
-/// The definition of the task; none without the task.
-fn task_xml() -> Option<String> {
-    schtasks(&["/Query", "/TN", &task_name(), "/XML"])
-}
-
-fn escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
-}
-
-/// The task: at the sign-in of this user, as this user without raised rights, normal priority, also on battery, never
-/// ended after a time (as the original).
-fn register_task(exe: &str) -> bool {
-    let user = match (std::env::var("USERDOMAIN"), std::env::var("USERNAME")) {
-        (Ok(d), Ok(u)) => format!("{d}\\{u}"),
-        (_, Ok(u)) => u,
-        _ => return false,
-    };
-    let folder = std::path::Path::new(exe)
-        .parent()
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let (user, exe_x, folder) = (escape(&user), escape(exe), escape(&folder));
-    let xml = format!(
-        r#"<?xml version="1.0" encoding="UTF-16"?>
-<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo><Description>HeMiDock at sign-in</Description></RegistrationInfo>
-  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger></Triggers>
-  <Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
-  <Settings>
-    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
-    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
-    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
-    <AllowHardTerminate>false</AllowHardTerminate>
-    <StartWhenAvailable>false</StartWhenAvailable>
-    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
-    <IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>
-    <AllowStartOnDemand>true</AllowStartOnDemand>
-    <Enabled>true</Enabled>
-    <Hidden>false</Hidden>
-    <RunOnlyIfIdle>false</RunOnlyIfIdle>
-    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-    <Priority>4</Priority>
-  </Settings>
-  <Actions Context="Author"><Exec><Command>"{exe_x}"</Command><Arguments>{STARTUP_ARG}</Arguments><WorkingDirectory>{folder}</WorkingDirectory></Exec></Actions>
-</Task>
-"#
-    );
-    // schtasks reads the definition from a file in UTF-16
-    let file = std::env::temp_dir().join(format!("HeMiDock-task-{}.xml", std::process::id()));
-    let bytes: Vec<u8> = [0xFF, 0xFE]
-        .into_iter()
-        .chain(xml.encode_utf16().flat_map(u16::to_le_bytes))
-        .collect();
-    if std::fs::write(&file, bytes).is_err() {
-        return false;
-    }
-    let made = schtasks(&[
-        "/Create",
-        "/TN",
-        &task_name(),
-        "/XML",
-        &file.to_string_lossy(),
-        "/F",
-    ])
-    .is_some();
-    let _ = std::fs::remove_file(&file);
-    if !made {
-        crate::diag::error("Autostart task", "schtasks /Create failed");
-    }
-    made
-}
-
+/// The task at sign-in of older versions (there may be none).
 fn delete_task() {
-    // there may be none
     let _ = schtasks(&["/Delete", "/TN", &task_name(), "/F"]);
 }
 
-/// Windows delays the apps of sign-in by some seconds; without the delay the dock replaces the taskbar sooner. The value
-/// there before is kept (`HKCU\Software\HeMi\HeMiDock\PrevStartupDelay`, -1: none) and put back when the start at sign-in
-/// goes off (as the original).
-fn no_startup_delay(on: bool) {
+/// Older versions switched off the delay of the startup apps of Windows and kept the value there before
+/// (`HKCU\Software\HeMi\HeMiDock\PrevStartupDelay`, -1: none): it is put back once.
+fn restore_startup_delay() {
     const SERIALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize";
     const OWN: &str = r"Software\HeMi\HeMiDock";
     const VALUE: &str = "StartupDelayInMSec";
     const PREV: &str = "PrevStartupDelay";
-    let now = read_dword(SERIALIZE, VALUE);
-    if on {
-        if read_dword(OWN, PREV).is_none() {
-            let was = now.filter(|&n| n != 0).unwrap_or(u32::MAX);
-            write_dword(OWN, PREV, was);
-        }
-        if now != Some(0) {
-            write_dword(SERIALIZE, VALUE, 0);
-        }
+    let Some(before) = read_dword(OWN, PREV) else {
         return;
-    }
-    match read_dword(OWN, PREV) {
-        Some(before) if before != u32::MAX => write_dword(SERIALIZE, VALUE, before),
-        _ => delete_value(SERIALIZE, VALUE),
+    };
+    if before == u32::MAX {
+        delete_value(SERIALIZE, VALUE);
+    } else {
+        write_dword(SERIALIZE, VALUE, before);
     }
     delete_value(OWN, PREV);
 }
@@ -357,6 +305,22 @@ pub fn explorer_verb(on: bool) {
         delete_value(BLOCKED, PIN_TO_START);
     }
     let exe = exe();
+    // written only when something differs: not at every start
+    let command = format!("\"{exe}\" --pin-start \"%1\"");
+    let same = |class: &str| {
+        read_text(&format!(r"{class}{VERB}\command"), "").as_deref() == Some(command.as_str())
+    };
+    if on && read_text(BLOCKED, PIN_TO_START).is_some() && CLASSES.iter().all(|c| same(c)) {
+        return;
+    }
+    if !on && read_text(BLOCKED, PIN_TO_START).is_none() && !CLASSES.iter().any(|c| same(c)) {
+        let left = CLASSES
+            .iter()
+            .any(|c| read_text(&format!("{c}{VERB}"), "MUIVerb").is_some());
+        if !left {
+            return;
+        }
+    }
     for class in CLASSES {
         let key = format!("{class}{VERB}");
         if !on {
@@ -365,10 +329,6 @@ pub fn explorer_verb(on: bool) {
         }
         write_text(&key, "MUIVerb", logic::text::t("Pin to Start"));
         write_text(&key, "Icon", &format!("\"{exe}\""));
-        write_text(
-            &format!(r"{key}\command"),
-            "",
-            &format!("\"{exe}\" --pin-start \"%1\""),
-        );
+        write_text(&format!(r"{key}\command"), "", &command);
     }
 }
