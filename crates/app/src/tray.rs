@@ -30,6 +30,10 @@ impl Item {
             p.picture(picture, Rect::new(x, y, size, size));
         }
     }
+
+    pub fn picture(&self) -> Option<Rc<Pixels>> {
+        self.picture.clone()
+    }
 }
 
 /// The arrow to the hidden icons on the dock: a chevron drawn with a line of 1.7 points, thicker than the glyph of the
@@ -195,10 +199,15 @@ pub struct Overflow {
     /// An icon dragged out of the window (the point of the screen it was let go at), or Ctrl + clicked (none).
     on_out: RefCell<Option<OnOut>>,
     /// An icon being dragged out of the window: where the mouse is on the screen (none: let go or given up).
-    on_drag: RefCell<Option<OnOut>>,
+    on_drag: RefCell<Option<OnDrag>>,
+    /// The picture of the dragged icon going with the mouse until the dock shows where it would land.
+    ghost: Rc<Window>,
+    ghost_layer: RefCell<Option<(Layer, f32)>>,
 }
 
 type OnOut = Box<dyn Fn(TrayIcon, Option<POINT>)>;
+/// True: the dock shows the icon itself (its place in the dock).
+type OnDrag = Box<dyn Fn(TrayIcon, Option<POINT>) -> bool>;
 
 const PAD: f32 = 6.0;
 const HOLD: usize = 1;
@@ -227,7 +236,10 @@ impl Overflow {
             press: Cell::default(),
             on_out: RefCell::default(),
             on_drag: RefCell::default(),
+            ghost: Window::new(ui, "Dragged icon", WindowKind::Tip)?,
+            ghost_layer: RefCell::default(),
         });
+        o.ghost.set_clear()?;
         let weak: Weak<Overflow> = Rc::downgrade(&o);
         o.window.set_handler(weak);
         Ok(o)
@@ -237,14 +249,60 @@ impl Overflow {
         *self.on_out.borrow_mut() = Some(Box::new(out));
     }
 
-    pub fn set_on_drag(&self, drag: impl Fn(TrayIcon, Option<POINT>) + 'static) {
+    pub fn set_on_drag(&self, drag: impl Fn(TrayIcon, Option<POINT>) -> bool + 'static) {
         *self.on_drag.borrow_mut() = Some(Box::new(drag));
     }
 
     fn dragged(&self, i: usize, at: Option<POINT>) {
-        if let (Some(icon), Some(drag)) = (self.icon(i), &*self.on_drag.borrow()) {
-            drag(icon, at);
+        let shown = match (self.icon(i), &*self.on_drag.borrow()) {
+            (Some(icon), Some(drag)) => drag(icon, at),
+            _ => false,
+        };
+        match at {
+            Some(at) if !shown => {
+                if let Err(e) = self.show_ghost(i, at) {
+                    crate::diag::error("tray", &e.to_string());
+                }
+            }
+            _ => {
+                self.ghost.hide();
+            }
         }
+    }
+
+    /// The picture of icon `i` under the mouse (`at`, a point of the screen), a little bigger, as lifted.
+    fn show_ghost(&self, i: usize, at: POINT) -> Result<()> {
+        let (_, scale) = monitor_work_area(Some(at));
+        let size = self.size.get() * 1.15;
+        let side = (size * scale).ceil() as i32;
+        let fresh = self
+            .ghost_layer
+            .borrow()
+            .as_ref()
+            .is_none_or(|l| !self.ghost.visible() || (l.1 - scale).abs() > 0.01);
+        if fresh {
+            let picture = self.items.borrow().get(i).and_then(Item::picture);
+            let ui = self.ghost.ui();
+            let layer = Layer::new(ui, size, size, scale)?;
+            layer.draw(ui, |p| {
+                if let Some(picture) = &picture {
+                    p.picture(picture, Rect::new(0.0, 0.0, size, size));
+                }
+            })?;
+            self.ghost.clear()?;
+            self.ghost.add(&layer.visual()?)?;
+            *self.ghost_layer.borrow_mut() = Some((layer, scale));
+        }
+        self.ghost.place(RECT {
+            left: at.x - side / 2,
+            top: at.y - side / 2,
+            right: at.x - side / 2 + side,
+            bottom: at.y - side / 2 + side,
+        });
+        if !self.ghost.visible() {
+            self.ghost.show_quiet();
+        }
+        Ok(())
     }
 
     fn out(&self, icon: TrayIcon, at: Option<POINT>) {
@@ -316,6 +374,7 @@ impl Overflow {
             self.window.release_capture();
             self.dragged(i, None);
         }
+        self.ghost.hide();
         self.tip.hide();
         self.hold_until.set(None);
         self.window.stop_timer(HOLD);

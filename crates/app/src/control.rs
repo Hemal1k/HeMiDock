@@ -1003,7 +1003,8 @@ fn paint_saver(p: &Painter, r: Rect, saver: Option<bool>, named: bool, hot: bool
 fn combined_parts(card: Rect) -> (Rect, Rect, [(PowerMode, Rect); 3]) {
     let right = card.x + card.w - 12.0;
     let gear = Rect::new(right - 28.0, card.y + 14.0, 28.0, 28.0);
-    let saver = Rect::new(gear.x - 6.0 - 40.0, card.y + 13.0, 40.0, 30.0);
+    // as wide as high (the user, 2026-12-10: narrower)
+    let saver = Rect::new(gear.x - 6.0 - 30.0, card.y + 13.0, 30.0, 30.0);
     let w = (card.w - 24.0 - 2.0 * 6.0) / 3.0;
     let at = |i: f32| Rect::new(card.x + 12.0 + i * (w + 6.0), card.y + 56.0, w, 32.0);
     let modes = [

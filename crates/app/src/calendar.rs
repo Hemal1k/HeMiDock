@@ -271,7 +271,44 @@ fn write_dismissed(file: &Option<PathBuf>, ids: &HashSet<u32>) {
 }
 
 /// What came from the thread that asks Windows: None = not allowed.
-type Loaded = Arc<Mutex<Option<Option<Vec<Note>>>>>;
+/// The notifications read (none: not allowed) and the icons of their apps, read on the same thread (by `icon_keys`).
+type Loaded = Arc<Mutex<Option<(Option<Vec<Note>>, Vec<(String, Option<Pixels>)>)>>>;
+
+/// The ways to the icon of the app of a notification, the first that has one wins: by its id, the logo Windows gives, the
+/// program of a balloon of the notification area (else this app), a shortcut with its name.
+fn icon_keys(note: &Note) -> Vec<String> {
+    let mut keys = vec![];
+    if !note.aumid.is_empty() {
+        keys.push(format!("shell:AppsFolder\\{}", note.aumid));
+    }
+    if !note.logo.is_empty() {
+        keys.push(format!("logo:{}:{}", note.app, note.aumid));
+    }
+    if note.aumid == shell::notify::APP_ID {
+        let own = shell::notify::source(&note.title).or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .map(|e| e.to_string_lossy().into_owned())
+        });
+        keys.extend(own);
+        return keys;
+    }
+    if !note.key.is_empty() {
+        keys.push(note.key.clone());
+    }
+    keys
+}
+
+/// The icon behind one of `icon_keys` (on any thread).
+fn icon_of(key: &str, note: &Note, px: u32) -> Option<Pixels> {
+    if key.starts_with("logo:") {
+        Pixels::decode(&note.logo)
+            .ok()
+            .map(|p| p.trimmed().scaled(px))
+    } else {
+        shell_icon(key, px).ok()
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Pick {
@@ -651,6 +688,8 @@ pub struct Calendar {
     events: RefCell<Option<Page>>,
     events_came: Arc<Mutex<Option<Page>>>,
     loading: Cell<Option<i64>>,
+    /// The calendar opened again: the events are read again (those read before stay shown until then).
+    reload: Cell<bool>,
     read: Arc<Mutex<Read>>,
     /// The calendar keeps its height while open: it does not jump while the days are gone through (the user's note).
     keep_card: Cell<f32>,
@@ -706,6 +745,7 @@ impl Calendar {
             events: RefCell::default(),
             events_came: Arc::default(),
             loading: Cell::default(),
+            reload: Cell::default(),
             read: Arc::default(),
             keep_card: Cell::default(),
             sizing: Cell::default(),
@@ -737,8 +777,9 @@ impl Calendar {
         self.keep.set(0.0);
         self.scroll.set(0.0);
         self.keep_card.set(0.0);
-        // appointments may have changed meanwhile
-        *self.events.borrow_mut() = None;
+        // appointments may have changed meanwhile: read again, but the ones read before are shown until then – the
+        // window grew while it came in when they arrived (the user, 2026-12-10: it does not come in smoothly)
+        self.reload.set(true);
         self.load_notes();
         self.load_events();
         self.place()?;
@@ -799,6 +840,8 @@ impl Calendar {
     /// Asks Windows on a thread of its own; the window learns it by its waker.
     fn load_notes(&self) {
         let (into, waker) = (self.loaded.clone(), self.window.waker());
+        let px = (22.0 * self.window.scale()).round() as u32;
+        let known: HashSet<String> = self.icons.borrow().keys().cloned().collect();
         std::thread::spawn(move || {
             let mut notes = notifications::load();
             // without an icon by its id or a logo: a shortcut with the name of the app, as the original does
@@ -812,7 +855,29 @@ impl Calendar {
                     }
                 }
             }
-            *into.lock().unwrap_or_else(PoisonError::into_inner) = Some(notes);
+            // the icons here too, not while the window comes in (the user, 2026-12-10: it did not come in smoothly with
+            // notifications)
+            let mut icons: Vec<(String, Option<Pixels>)> = vec![];
+            {
+                use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+                // SAFETY: COM for this thread.
+                let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+            }
+            for note in notes.iter().flatten() {
+                for key in icon_keys(note) {
+                    let had = known.contains(&key) || icons.iter().any(|(k, _)| *k == key);
+                    if had {
+                        break;
+                    }
+                    let icon = icon_of(&key, note, px);
+                    let found = icon.is_some();
+                    icons.push((key, icon));
+                    if found {
+                        break;
+                    }
+                }
+            }
+            *into.lock().unwrap_or_else(PoisonError::into_inner) = Some((notes, icons));
             waker.wake();
         });
     }
@@ -828,7 +893,9 @@ impl Calendar {
     fn load_events(&self) {
         let page = self.view.get().first_shown();
         let loaded = self.events.borrow().as_ref().map(|(p, _)| *p);
-        if !self.events_on() || loaded == Some(page) || self.loading.get() == Some(page) {
+        let again = self.reload.replace(false);
+        if !self.events_on() || (loaded == Some(page) && !again) || self.loading.get() == Some(page)
+        {
             return;
         }
         self.loading.set(Some(page));
@@ -994,7 +1061,15 @@ impl Calendar {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        let Some(notes) = came else { return false };
+        let Some((notes, icons)) = came else {
+            return false;
+        };
+        {
+            let mut known = self.icons.borrow_mut();
+            for (key, icon) in icons {
+                known.entry(key).or_insert_with(|| icon.map(Rc::new));
+            }
+        }
         self.allowed.set(notes.is_some());
         let mut notes = notes.unwrap_or_default();
         let mut dismissed = self.dismissed.borrow_mut();
@@ -1072,45 +1147,18 @@ impl Calendar {
         }
     }
 
-    /// The icon of the app of a notification: by its id, the logo Windows gives, a shortcut with its name, or none.
+    /// The icon of the app of a notification (`icon_keys`), mostly read already with the notifications.
     fn icon(&self, note: &Note, px: u32) -> Option<Rc<Pixels>> {
         let mut icons = self.icons.borrow_mut();
-        if !note.aumid.is_empty() {
-            let key = format!("shell:AppsFolder\\{}", note.aumid);
+        for key in icon_keys(note) {
             let found = icons
                 .entry(key.clone())
-                .or_insert_with(|| shell_icon(&key, px).ok().map(Rc::new));
+                .or_insert_with(|| icon_of(&key, note, px).map(Rc::new));
             if found.is_some() {
                 return found.clone();
             }
         }
-        if !note.logo.is_empty() {
-            let key = format!("logo:{}:{}", note.app, note.aumid);
-            let found = icons.entry(key).or_insert_with(|| {
-                Pixels::decode(&note.logo)
-                    .ok()
-                    .map(|p| Rc::new(p.trimmed().scaled(px)))
-            });
-            if found.is_some() {
-                return found.clone();
-            }
-        }
-        // the own notifications (the balloons of the notification area): the icon of this app
-        if note.aumid == shell::notify::APP_ID {
-            let exe = std::env::current_exe().ok()?;
-            let exe = exe.to_string_lossy().into_owned();
-            return icons
-                .entry(exe.clone())
-                .or_insert_with(|| shell_icon(&exe, px).ok().map(Rc::new))
-                .clone();
-        }
-        if note.key.is_empty() {
-            return None;
-        }
-        icons
-            .entry(note.key.clone())
-            .or_insert_with(|| shell_icon(&note.key, px).ok().map(Rc::new))
-            .clone()
+        None
     }
 
     /// The places of the notifications as they are scrolled.

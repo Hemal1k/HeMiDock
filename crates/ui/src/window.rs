@@ -606,6 +606,12 @@ impl Window {
         self.apply_theme().is_ok()
     }
 
+    /// No background at all: only what is drawn on it shows (a picture going with the mouse).
+    pub fn set_clear(&self) -> Result<()> {
+        self.mica.set(true);
+        self.apply_theme()
+    }
+
     /// The Mica of Windows is behind the content: it draws no background of its own.
     pub fn mica(&self) -> bool {
         self.mica.get()

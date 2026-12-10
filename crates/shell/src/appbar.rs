@@ -121,6 +121,12 @@ impl AppBar {
         self.last.set(None);
     }
 
+    /// The monitors changed: Windows may have moved the strips (also of the taskbar), so the next `reserve` asks again
+    /// (the user, 2026-12-10: after a change of the monitor the dock stood off the edge until it was started again).
+    pub fn ask_again(&self) {
+        self.last.set(None);
+    }
+
     /// Explorer started again: it knows nothing about the strip.
     pub fn forget(&self) {
         self.on.set(false);

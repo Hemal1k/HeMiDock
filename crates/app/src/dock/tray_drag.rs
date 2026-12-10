@@ -192,7 +192,7 @@ impl Dock {
         {
             let mut shift = self.tray_shift.borrow_mut();
             if shift.len() != goals.len() {
-                *shift = goals.iter().map(|_| (0.0, 0.0)).collect();
+                *shift = goals.iter().map(|_| (0.0, 0.0, 0.0)).collect();
             }
             if shift.iter().map(|s| s.1).eq(goals.iter().copied()) {
                 return Ok(());
@@ -204,6 +204,7 @@ impl Dock {
         if self.window.ui().speed() <= 0.0 {
             for s in self.tray_shift.borrow_mut().iter_mut() {
                 s.0 = s.1;
+                s.2 = 0.0;
             }
             return self.draw_tray();
         }
@@ -211,17 +212,25 @@ impl Dock {
         self.tray_glide()
     }
 
-    /// A frame of the glide: each icon a part of its way (eased, about `TRAY_GLIDE_MS` in all).
+    /// A frame of the glide: each icon pulled to its goal by a spring without bounce, so it starts and stops softly and
+    /// a new goal on the way bends its path without a jerk (about `TRAY_GLIDE_MS` in all).
     pub(super) fn tray_glide(&self) -> Result<()> {
         let length = super::TRAY_GLIDE_MS * self.window.ui().speed();
-        // the part of the rest gone in one frame: the rest falls under 2 % in the length of the glide
-        let part = 1.0 - (0.02f32).powf(ui::fade::FRAME_MS as f32 / length.max(1.0));
+        // a critically damped spring settles in about 4.5 / w
+        let w = 4.5 / (length.max(1.0) / 1000.0);
+        let dt = ui::fade::FRAME_MS as f32 / 1000.0;
         let done = {
             let mut shift = self.tray_shift.borrow_mut();
             for s in shift.iter_mut() {
-                s.0 += (s.1 - s.0) * part;
-                if (s.1 - s.0).abs() < 0.3 {
+                // two half steps keep the spring steady when it is fast
+                for _ in 0..2 {
+                    let pull = w * w * (s.1 - s.0) - 2.0 * w * s.2;
+                    s.2 += pull * dt / 2.0;
+                    s.0 += s.2 * dt / 2.0;
+                }
+                if (s.1 - s.0).abs() < 0.3 && s.2.abs() < 8.0 {
                     s.0 = s.1;
+                    s.2 = 0.0;
                 }
             }
             shift.iter().all(|s| s.0 == s.1)
@@ -268,7 +277,8 @@ impl Dock {
     /// An icon dragged in the window of the hidden icons, now at `at` on the screen (none: let go or given up): over the
     /// tray icons of the dock it gets a place of its own (the dock grows by it) and the others make room where it goes,
     /// as when an icon of the dock is dragged; its picture goes with the mouse.
-    pub(super) fn hidden_icon_over(&self, icon: &TrayIcon, at: Option<POINT>) -> Result<()> {
+    /// True: the dock shows the icon at its place.
+    pub(super) fn hidden_icon_over(&self, icon: &TrayIcon, at: Option<POINT>) -> Result<bool> {
         let target = at.and_then(|at| self.hidden_target(icon, at));
         let Some((before, along)) = target else {
             if let Some(l) = self.layers() {
@@ -278,14 +288,14 @@ impl Dock {
                 self.tray_shift.borrow_mut().clear();
                 self.build()?;
             }
-            return Ok(());
+            return Ok(false);
         };
         if !self.tray_incoming.replace(true) {
             self.tray_shift.borrow_mut().clear();
             self.build()?;
         }
         let Some(l) = self.layers() else {
-            return Ok(());
+            return Ok(false);
         };
         let items = self.items();
         if let Some(item) = items
@@ -309,7 +319,8 @@ impl Dock {
         let goals: Vec<f32> = (0..lying.len())
             .map(|i| crate::apps::drag_shift(&lying, own, slot, i))
             .collect();
-        self.glide_tray_to(goals)
+        self.glide_tray_to(goals)?;
+        Ok(true)
     }
 
     /// Where an icon from the window of the hidden icons goes when let go at `at` (a point of the screen): before which

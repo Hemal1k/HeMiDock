@@ -325,6 +325,13 @@ impl Icons {
         }
     }
 
+    /// The program of the icon a message is for (empty when unknown).
+    pub fn path_of(&mut self, m: &Message) -> String {
+        self.find(m)
+            .map(|i| self.all[i].path.clone())
+            .unwrap_or_default()
+    }
+
     fn find(&mut self, m: &Message) -> Option<usize> {
         self.all
             .iter()

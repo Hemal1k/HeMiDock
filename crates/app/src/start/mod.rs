@@ -652,6 +652,10 @@ pub struct Start {
     /// The exchange rates are older than 12 hours (or missing): downloaded once when the conversions are on.
     rates_old: Cell<bool>,
     rates_came: Arc<Mutex<Option<logic::convert::Rates>>>,
+    /// The recent files read on a thread (reading the folder took a moment on a slow notebook, at each opening) and
+    /// whether it reads now.
+    recent_came: RecentCame,
+    recent_reading: Arc<std::sync::atomic::AtomicBool>,
     /// The number of the clipboard last seen (the history starts when it is switched on).
     clipboard_seen: Cell<Option<u32>>,
     /// The text whose files were asked for last, what the thread brings, who else shows the results.
@@ -770,6 +774,8 @@ impl Start {
             taskbar: RefCell::default(),
             rates_old: Cell::new(rates_old),
             rates_came: Arc::default(),
+            recent_came: Arc::default(),
+            recent_reading: Arc::default(),
             clipboard_seen: Cell::default(),
             files_asked: RefCell::default(),
             files_came: Arc::default(),
@@ -882,9 +888,8 @@ impl Start {
         }
         self.use_settings(settings);
         self.fresh();
-        crate::diag::timed("Start", "reading the recent files", 30, || {
-            self.read_recent(settings)
-        });
+        // the files read last time show at once; the new ones come a moment later
+        self.read_recent(settings);
         self.take_loaded();
         crate::diag::timed("Start", "drawing Start", 30, || self.place(at))?;
         // the whole window with its glass, frame and shadow, from further than the flyouts, as Start of Windows 11
@@ -1026,7 +1031,7 @@ impl Start {
         self.width.set(width);
         self.height.set(height);
         self.apply_look();
-        self.read_recent(settings);
+        self.read_recent_now(settings);
         // the Recent folder may be empty here
         let mut m = self.model.borrow_mut();
         if settings.start_show_recent && m.recent.is_empty() {
@@ -1233,24 +1238,42 @@ impl Start {
     }
 
     /// The recent files of Windows, read each time Start opens (a few files only).
+    /// The recent files read again on a thread; they come with `take_loaded`.
     fn read_recent(&self, s: &Settings) {
-        let recent = if s.start_show_recent {
-            shell::recent::newest(6)
-                .into_iter()
-                .map(|(link, at)| {
-                    let name = link.file_stem().map(|n| n.to_string_lossy().into_owned());
-                    let key = link.to_string_lossy().into_owned();
-                    (
-                        name.unwrap_or_default(),
-                        key,
-                        system::locale::short_date_time(at),
-                    )
-                })
-                .collect()
+        use std::sync::atomic::Ordering;
+        if !s.start_show_recent {
+            self.model.borrow_mut().recent.clear();
+            return;
+        }
+        if self.recent_reading.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let (into, reading, waker) = (
+            self.recent_came.clone(),
+            self.recent_reading.clone(),
+            self.window.waker(),
+        );
+        let started = std::thread::Builder::new()
+            .name("recent files".into())
+            .spawn(move || {
+                let recent =
+                    crate::diag::timed("Start", "reading the recent files", 30, recent_files);
+                *into.lock().unwrap_or_else(PoisonError::into_inner) = Some(recent);
+                reading.store(false, Ordering::Release);
+                waker.wake();
+            });
+        if started.is_err() {
+            self.recent_reading.store(false, Ordering::Release);
+        }
+    }
+
+    #[cfg(test)]
+    fn read_recent_now(&self, s: &Settings) {
+        self.model.borrow_mut().recent = if s.start_show_recent {
+            recent_files()
         } else {
             vec![]
         };
-        self.model.borrow_mut().recent = recent;
     }
 
     fn take_loaded(&self) {
@@ -1276,6 +1299,16 @@ impl Start {
             .take();
         if rates.is_some() {
             self.model.borrow_mut().rates = rates;
+        }
+        let recent = self
+            .recent_came
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(recent) = recent
+            && self.settings.borrow().start_show_recent
+        {
+            self.model.borrow_mut().recent = recent;
         }
     }
 
@@ -2511,6 +2544,25 @@ impl Handler for Start {
         }
     }
 }
+
+/// The newest recent files: their names, the paths of their links and when they were used.
+fn recent_files() -> Vec<(String, String, String)> {
+    shell::recent::newest(6)
+        .into_iter()
+        .map(|(link, at)| {
+            let name = link.file_stem().map(|n| n.to_string_lossy().into_owned());
+            let key = link.to_string_lossy().into_owned();
+            (
+                name.unwrap_or_default(),
+                key,
+                system::locale::short_date_time(at),
+            )
+        })
+        .collect()
+}
+
+/// The recent files a thread read: name, link, when.
+type RecentCame = Arc<Mutex<Option<Vec<(String, String, String)>>>>;
 
 #[cfg(test)]
 mod tests {

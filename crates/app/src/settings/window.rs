@@ -457,10 +457,14 @@ impl SettingsWindow {
 
     /// The facts of the PC with the apps of the notification area as they are now.
     fn read_facts(&self) {
-        let mut f = facts();
-        if let Some(source) = &*self.tray_source.borrow() {
-            f.tray_apps = tray_apps(source());
-        }
+        let paths = self
+            .tray_source
+            .borrow()
+            .as_ref()
+            .map(|s| s())
+            .unwrap_or_default();
+        let mut f = facts(&paths);
+        f.tray_apps = crate::diag::timed("settings", "tray apps", 20, || tray_apps(paths));
         let rules = logic::zones::rules(&self.settings.borrow().app_rules);
         f.rules = rules.into_iter().map(|r| r.0).collect();
         if let Some(source) = &*self.spaces_source.borrow() {
@@ -487,12 +491,24 @@ impl SettingsWindow {
         self.window.visible()
     }
 
+    /// What the PC has and the names of the tray apps, read on a thread of its own a while after the start: the first
+    /// opening is quick then (on a slow notebook it took a while and much of the processor).
+    pub fn prepare(&self) {
+        let paths = self
+            .tray_source
+            .borrow()
+            .as_ref()
+            .map(|s| s())
+            .unwrap_or_default();
+        ask_hardware_later(paths);
+    }
+
     /// Opens the window on the monitor under the mouse, at a page when its id is given ("dock", "clock" …).
     pub fn open(&self, settings: &Settings, page: Option<&str>) -> Result<()> {
         *self.settings.borrow_mut() = settings.clone();
-        self.read_facts();
+        crate::diag::timed("settings", "facts", 20, || self.read_facts());
         self.windows_light.set(system::theme::windows_light());
-        self.rebuild();
+        crate::diag::timed("settings", "pages", 20, || self.rebuild());
         if let Some(n) = page.and_then(|id| self.pages.borrow().iter().position(|p| p.id == id)) {
             self.go_to(n);
         }
@@ -513,7 +529,7 @@ impl SettingsWindow {
             });
         }
         self.window.show();
-        self.resize()
+        crate::diag::timed("settings", "first frame", 30, || self.resize())
     }
 
     /// The settings changed elsewhere (the dock, the control center).
@@ -2559,44 +2575,122 @@ fn time_of(text: &str) -> Option<String> {
     (h < 24 && m < 60).then(|| format!("{h:02}:{m:02}"))
 }
 
-/// What the PC has, for the rows only for it.
+/// The names of programs read from their files (once each: reading them is slow on a slow PC, also for the virus
+/// scanner looking at each file), by the path.
+static NAMES: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(vec![]);
+
 /// The programs of the icons once each, with their names, by the name.
 fn tray_apps(paths: Vec<String>) -> Vec<(String, String)> {
+    let known = |path: &str| {
+        let names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+        names
+            .iter()
+            .find(|n| n.0.eq_ignore_ascii_case(path))
+            .map(|n| n.1.clone())
+    };
     let mut apps: Vec<(String, String)> = vec![];
     for path in paths.into_iter().filter(|p| !p.is_empty()) {
         if apps.iter().any(|a| a.0.eq_ignore_ascii_case(&path)) {
             continue;
         }
+        if let Some(name) = known(&path) {
+            apps.push((path, name));
+            continue;
+        }
+        // read without holding the list: the window may want it meanwhile
         let name = shell::programs::name(&path).filter(|n| !n.trim().is_empty());
         let stem = std::path::Path::new(&path)
             .file_stem()
             .map(|s| s.to_string_lossy().to_string());
         let name = name.or(stem).unwrap_or_else(|| path.clone());
+        let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+        if names.len() < 500 {
+            names.push((path.clone(), name.clone()));
+        }
         apps.push((path, name));
     }
     apps.sort_by_key(|a| a.1.to_lowercase());
     apps
 }
 
-fn facts() -> Facts {
+/// What the PC has, for the rows only for it: slow to ask (the radios of Windows, Outlook, the graphics card), so it
+/// is asked on a thread of its own after the start and again after each opening, and the window takes the last answer.
+#[derive(Clone, Copy)]
+struct Hardware {
+    battery: bool,
+    bluetooth: bool,
+    keyboards: bool,
+    outlook: bool,
+    legacy_gpu: bool,
+    mobile: bool,
+}
+
+static HARDWARE: std::sync::Mutex<Option<Hardware>> = std::sync::Mutex::new(None);
+static ASKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn ask_hardware() -> Hardware {
+    let time = |what: &str, f: &dyn Fn() -> bool| crate::diag::timed("settings", what, 20, f);
+    use system::radios::{Kind, state};
+    Hardware {
+        battery: time("battery", &system::has_battery),
+        bluetooth: time("bluetooth", &|| state(Kind::Bluetooth).is_some()),
+        keyboards: time("keyboards", &|| system::keyboard::all().len() > 1),
+        outlook: time("outlook", &system::outlook::available),
+        legacy_gpu: time("gpu", &system::quick::legacy_gpu),
+        mobile: time("mobile", &|| state(Kind::Mobile).is_some()),
+    }
+}
+
+/// Asks what the PC has on a thread of its own (once at a time), and reads the names of the programs at `paths`; the
+/// settings take them at their next opening.
+pub fn ask_hardware_later(paths: Vec<String>) {
+    if ASKING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    let started = std::thread::Builder::new()
+        .name("hardware".into())
+        .spawn(|| {
+            use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+            // SAFETY: COM of this thread, for the radios.
+            let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            let h = ask_hardware();
+            *HARDWARE.lock().unwrap_or_else(|e| e.into_inner()) = Some(h);
+            crate::diag::timed("settings", "names of tray apps", 20, || tray_apps(paths));
+            ASKING.store(false, std::sync::atomic::Ordering::Release);
+        });
+    if started.is_err() {
+        ASKING.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+fn facts(paths: &[String]) -> Facts {
     let monitors = ui::monitor_sizes().into_iter().enumerate();
     let name = |n: usize| match n {
         0 => t("Main monitor").to_string(),
         n => logic::text::t1("Monitor {0}", n + 1),
     };
+    // the last answer, asked again for the next time; asked here only before the first answer came
+    let known = *HARDWARE.lock().unwrap_or_else(|e| e.into_inner());
+    let h = match known {
+        Some(h) => {
+            ask_hardware_later(paths.to_vec());
+            h
+        }
+        None => ask_hardware(),
+    };
     Facts {
         monitors: monitors
             .map(|(n, (w, h))| format!("{} ({w} × {h})", name(n)))
             .collect(),
-        battery: system::has_battery(),
-        bluetooth: system::radios::state(system::radios::Kind::Bluetooth).is_some(),
-        keyboards: system::keyboard::all().len() > 1,
+        battery: h.battery,
+        bluetooth: h.bluetooth,
+        keyboards: h.keyboards,
         weather: crate::weather::tip(),
-        outlook: system::outlook::available(),
+        outlook: h.outlook,
         launcher: shell::launcher::exe().is_some(),
         installed: crate::updater::installed_for().is_some(),
-        legacy_gpu: system::quick::legacy_gpu(),
-        mobile: system::radios::state(system::radios::Kind::Mobile).is_some(),
+        legacy_gpu: h.legacy_gpu,
+        mobile: h.mobile,
         tray_apps: vec![],
         rules: vec![],
         spaces: vec![],

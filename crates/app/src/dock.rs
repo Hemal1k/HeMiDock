@@ -136,6 +136,9 @@ const BADGE: Style = Style::new(Font::Semibold, 11.5, Align::Middle);
 /// The system monitor and Caps / Num Lock in the dock.
 const SMALL_TEXT: Style = status::SMALL_TEXT;
 
+/// The room after the badge of the clock.
+const BADGE_AFTER: f32 = 2.0;
+
 fn badge_text(n: usize) -> String {
     if n > 99 { "99+".into() } else { n.to_string() }
 }
@@ -457,8 +460,9 @@ impl Look {
     /// Its place stays while it is empty: the dock did not change its length whenever the last notification went.
     fn badge_width(&self, gfx: &Gfx) -> f32 {
         self.badge.get().map_or(0.0, |n| {
-            // 8 before it, the tinted box (at least 22 wide, as `MinWidth` of the original), 8 after it
-            16.0 + (gfx.measure(&badge_text(n), BADGE) + 12.0).max(22.0)
+            // 8 before it, the tinted box (at least 22 wide, as `MinWidth` of the original), BADGE_AFTER after it (the
+            // user, 2026-12-10: less room between the clock and the end of the dock)
+            8.0 + BADGE_AFTER + (gfx.measure(&badge_text(n), BADGE) + 12.0).max(22.0)
         })
     }
 
@@ -508,7 +512,12 @@ impl Look {
         };
         if let Some(n) = self.badge.get().filter(|&n| n > 0) {
             // a soft tint of the accent colour with the number in it
-            let b = Rect::new(r.x + r.w, r.y + (r.h - 18.0) / 2.0, badge - 8.0 - 8.0, 18.0);
+            let b = Rect::new(
+                r.x + r.w,
+                r.y + (r.h - 18.0) / 2.0,
+                badge - 8.0 - BADGE_AFTER,
+                18.0,
+            );
             p.fill(b, 5.0, c.accent.with_alpha(61));
             p.text(&badge_text(n), b, BADGE, c.accent);
         }
@@ -803,8 +812,9 @@ pub struct Dock {
     drag: Cell<Option<Drag>>,
     /// An icon of the notification area pressed or dragged.
     tray_drag: Cell<Option<tray_drag::TrayDrag>>,
-    /// While an icon of the area is dragged: how far each icon is moved along now and where it goes (they glide).
-    tray_shift: RefCell<Vec<(f32, f32)>>,
+    /// While an icon of the area is dragged: how far each icon is moved along now, where it goes and how fast (they
+    /// glide).
+    tray_shift: RefCell<Vec<(f32, f32, f32)>>,
     /// A dragged tray icon is over the arrow (it goes under it): the arrow is highlighted.
     tray_on_arrow: Cell<bool>,
     /// An icon dragged out of the window of the hidden icons is over the area: it has a place of its own there.
@@ -877,7 +887,7 @@ const GLASS: usize = 14;
 /// When the glass is looked at: after the dock was shown the first time, then that much later each time (ms).
 const GLASS_CHECKS: [u32; 3] = [3_000, 7_000, 20_000];
 /// How long they glide (× the speed of the animations).
-const TRAY_GLIDE_MS: f32 = 160.0;
+const TRAY_GLIDE_MS: f32 = 200.0;
 const FIRST_STILL: Duration = Duration::from_millis(600);
 const FIRST_LATEST: Duration = Duration::from_millis(2500);
 /// The mouse rests on an icon.
@@ -1222,8 +1232,13 @@ impl Dock {
             });
             let me = self.me.get().cloned().unwrap_or_default();
             t.overflow.set_on_drag(move |icon, at| {
-                if let Some(Err(e)) = me.upgrade().map(|d| d.hidden_icon_over(&icon, at)) {
-                    crate::diag::error("tray", &e.to_string());
+                match me.upgrade().map(|d| d.hidden_icon_over(&icon, at)) {
+                    Some(Ok(shown)) => shown,
+                    Some(Err(e)) => {
+                        crate::diag::error("tray", &e.to_string());
+                        false
+                    }
+                    None => false,
                 }
             });
         }
@@ -5015,6 +5030,10 @@ impl Dock {
                 if tick == 60 {
                     self.read_icons_again()?;
                 }
+                // the settings read the slow facts of the PC in advance: their first opening is quick
+                if tick == 20 {
+                    self.settings_window.prepare();
+                }
                 // another HeMi app changed the shared language: the texts follow at once
                 if let Some(l) = crate::language::poll()
                     && l != self.look().settings.language
@@ -5076,10 +5095,16 @@ impl Dock {
             Event::Screens => {
                 self.settle.set(0);
                 self.window.timer(SETTLE, SETTLE_MS[0]);
+                let taskbar = self.taskbar.borrow().clone();
+                if let Some(t) = taskbar {
+                    t.screens_changed();
+                }
+                self.bar.ask_again();
                 self.build()
             }
             Event::Timer(SETTLE) => {
                 self.window.stop_timer(SETTLE);
+                self.bar.ask_again();
                 let next = self.settle.get() + 1;
                 self.settle.set(next);
                 if let Some(ms) = SETTLE_MS.get(next) {

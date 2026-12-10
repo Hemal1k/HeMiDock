@@ -104,6 +104,12 @@ impl HiddenTaskbar {
         hidden
     }
 
+    /// The monitors changed: Explorer may have given the taskbars their place again; they hide by themselves again.
+    pub fn screens_changed(&self) {
+        TaskbarState(ABS_AUTOHIDE).set();
+        show_all(false);
+    }
+
     /// Once in a while: Explorer may have started again, with a new taskbar.
     pub fn check(&self) {
         let explorer = explorer_taskbar().map_or(0, process_of);
