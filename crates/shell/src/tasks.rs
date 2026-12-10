@@ -434,7 +434,8 @@ impl State {
         let window = wp.0 as isize;
         match message {
             64 => {
-                let value = (lp.0 as f32 / 100.0).clamp(0.0, 1.0);
+                // ITaskbarList scales completed / total to 0 – 0xFFFF, not to percent
+                let value = (lp.0 as f32 / 65535.0).clamp(0.0, 1.0);
                 self.note(window, |n| n.progress = Some(value));
             }
             65 if lp.0 == 0 => self.note(window, |n| {
@@ -513,11 +514,12 @@ mod tests {
         let s = &tasks.0;
         let send = |m, w: usize, l| procedure(s.window, m, WPARAM(w), LPARAM(l));
         let progress = || s.notes.borrow()[&7].progress();
-        send(WM_USER + 64, 7, 40);
-        assert_eq!(progress(), Some(0.4));
+        send(WM_USER + 64, 7, 0x8000);
+        let half = progress().unwrap();
+        assert!((half - 0.5).abs() < 0.001);
         // kept for a moment
         send(WM_USER + 65, 7, 0);
-        assert_eq!(progress(), Some(0.4));
+        assert_eq!(progress(), Some(half));
         s.active.set(0);
         send(s.message, (HSHELL_REDRAW | 0x8000) as usize, 7);
         assert!(s.notes.borrow()[&7].flashing);
