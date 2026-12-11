@@ -1470,9 +1470,12 @@ impl Dock {
         };
         let types = ("HeMiDock", "*.json");
         match action {
+            // the folder of the app (%AppData%\HeMi\HeMiDock, with Config, Logs and the program), not Config alone
+            // (the user, 2026-12-11)
             FileAction::Folder => {
                 if let Some(f) = &folder {
-                    programs::open("explorer.exe", &format!("\"{}\"", f.display()), false);
+                    let app = f.parent().unwrap_or(f);
+                    programs::open("explorer.exe", &format!("\"{}\"", app.display()), false);
                 }
             }
             FileAction::Export => {
