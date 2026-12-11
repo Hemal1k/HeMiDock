@@ -819,6 +819,36 @@ impl Start {
         self.save_own();
     }
 
+    /// The keys of all pinned apps, also those in groups (for `programs::gone`).
+    pub fn pin_keys(&self) -> Vec<String> {
+        self.model.borrow().pin_keys()
+    }
+
+    /// Pins of apps that were uninstalled (or whose shortcut leads nowhere) go; not while Start is open. True when
+    /// some went.
+    pub fn remove_gone(&self, gone: &std::collections::HashSet<String>) -> bool {
+        if self.shown() {
+            return false;
+        }
+        let keys: Vec<String> = self
+            .pin_keys()
+            .into_iter()
+            .filter(|k| gone.contains(&k.to_lowercase()))
+            .collect();
+        if keys.is_empty() {
+            return false;
+        }
+        let mut m = self.model.borrow_mut();
+        for k in &keys {
+            crate::diag::write("Start", &format!("pin {k} leads nowhere: removed"));
+            m.unpin(k);
+        }
+        drop(m);
+        self.save_pins();
+        self.save_own();
+        true
+    }
+
     /// `startpins.json` of the test copy.
     fn save_pins(&self) {
         if let Some(folder) = &self.save {

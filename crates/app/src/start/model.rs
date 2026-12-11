@@ -404,6 +404,17 @@ impl Model {
         changed
     }
 
+    /// The keys of the pinned apps, those in groups too (not the groups).
+    pub fn pin_keys(&self) -> Vec<String> {
+        let groups = self.own.values().flat_map(|o| o.items.iter());
+        self.pins
+            .iter()
+            .chain(groups)
+            .filter(|k| !is_group(k))
+            .cloned()
+            .collect()
+    }
+
     /// Pinned to Start, alone or in a group.
     pub fn is_pinned(&self, key: &str) -> bool {
         let same = |k: &String| k.eq_ignore_ascii_case(key);

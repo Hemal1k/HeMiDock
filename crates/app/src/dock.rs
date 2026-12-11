@@ -20,7 +20,7 @@ use shell::tasks::{TaskWindow, Tasks};
 use shell::tray::{MouseEvent, Tray};
 use shell::{AppBar, Edge, HiddenTaskbar};
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::PoisonError;
@@ -69,6 +69,12 @@ struct WeatherState {
     busy: bool,
     waiting: Option<(String, Instant)>,
 }
+
+type GoneCame = std::sync::Arc<std::sync::Mutex<Option<HashSet<String>>>>;
+
+/// The pins are looked at a minute after the start, then every two minutes (`look_for_gone_pins`).
+const GONE_FIRST: u32 = 60;
+const GONE_EVERY: u32 = 120;
 
 type WeatherCame = std::sync::Arc<
     std::sync::Mutex<
@@ -793,6 +799,10 @@ pub struct Dock {
     /// The weather among the status icons, and what a reading brings (from its thread).
     weather: RefCell<WeatherState>,
     weather_came: WeatherCame,
+    /// Pins that lead nowhere (`programs::gone`, small letters): those of the last look, and those a look in the
+    /// background found now. A pin goes only when two looks two minutes apart found it gone.
+    doubtful: RefCell<HashSet<String>>,
+    gone_came: GoneCame,
     /// The system monitor: its readings, the last one, and the texts in the dock with Caps / Num Lock.
     monitor_sampler: RefCell<system::monitor::Monitor>,
     sample: Cell<system::monitor::Sample>,
@@ -886,10 +896,12 @@ const TRAY_GLIDE: usize = 13;
 const GLASS: usize = 14;
 /// When the glass is looked at: after the dock was shown the first time, then that much later each time (ms).
 const GLASS_CHECKS: [u32; 3] = [3_000, 7_000, 20_000];
+/// How many times the dock starts again for its glass.
+const GLASS_RESTARTS: usize = 2;
 /// How long they glide (× the speed of the animations).
 const TRAY_GLIDE_MS: f32 = 200.0;
-const FIRST_STILL: Duration = Duration::from_millis(600);
-const FIRST_LATEST: Duration = Duration::from_millis(2500);
+const FIRST_STILL: Duration = Duration::from_millis(300);
+const FIRST_LATEST: Duration = Duration::from_millis(1500);
 /// The mouse rests on an icon.
 const PREVIEW: usize = 3;
 /// The mouse left the icon of the preview.
@@ -986,6 +998,8 @@ impl Dock {
             toast_anchor: Cell::default(),
             weather: RefCell::default(),
             weather_came: WeatherCame::default(),
+            doubtful: RefCell::default(),
+            gone_came: GoneCame::default(),
             monitor_sampler: RefCell::default(),
             sample: Cell::default(),
             monitor_text: RefCell::default(),
@@ -2515,6 +2529,68 @@ impl Dock {
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((city, place, now));
             waker.wake();
         });
+    }
+
+    /// The keys a pin of the dock is known by (none for a space or a line).
+    fn pin_keys(pin: &Pin) -> Vec<String> {
+        if pin.spacer || pin.line {
+            return vec![];
+        }
+        let app = pin
+            .app_id
+            .as_ref()
+            .map(|id| format!("shell:AppsFolder\\{id}"));
+        app.into_iter().chain(pin.path.clone()).collect()
+    }
+
+    /// Uninstalled apps and shortcuts that lead nowhere, among the pins of the dock and of Start: looked for in the
+    /// background (the files of a slow drive must not stop the dock).
+    fn look_for_gone_pins(&self) {
+        let mut keys: Vec<String> = self.pins.borrow().iter().flat_map(Self::pin_keys).collect();
+        keys.extend(self.start.pin_keys());
+        let (into, waker) = (self.gone_came.clone(), self.window.waker());
+        std::thread::spawn(move || {
+            use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+            // SAFETY: COM for the shell items of this thread.
+            let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+            let gone = keys
+                .iter()
+                .filter(|k| programs::gone(k))
+                .map(|k| k.to_lowercase())
+                .collect();
+            *into.lock().unwrap_or_else(PoisonError::into_inner) = Some(gone);
+            waker.wake();
+        });
+    }
+
+    /// The look for gone pins came: those gone also the time before go (an app being updated is away a moment).
+    fn take_gone_pins(&self) -> Result<()> {
+        let came = self
+            .gone_came
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let Some(gone) = came else {
+            return Ok(());
+        };
+        let before = self.doubtful.replace(gone.clone());
+        let sure: HashSet<String> = gone.intersection(&before).cloned().collect();
+        if sure.is_empty() {
+            return Ok(());
+        }
+        self.start.remove_gone(&sure);
+        let lost = |p: &Pin| {
+            let keys = Self::pin_keys(p);
+            !keys.is_empty() && keys.iter().all(|k| sure.contains(&k.to_lowercase()))
+        };
+        if !self.pins.borrow().iter().any(lost) {
+            return Ok(());
+        }
+        for p in self.pins.borrow().iter().filter(|p| lost(p)) {
+            let name = p.name.clone().unwrap_or_default();
+            crate::diag::write("Dock", &format!("pin {name} leads nowhere: removed"));
+        }
+        self.change_pins(|pins| pins.retain(|p| !lost(p)))
     }
 
     /// The weather came from its thread.
@@ -4623,10 +4699,11 @@ impl Dock {
             }
         };
         let look = self.look();
-        // a solid dock is right then; and once started again, never again
+        // a solid dock is right then; started again twice already (at sign-in, see `wait_for_desktop`), never again
+        let again_before = std::env::args().filter(|a| a == "--glass-again").count();
         if !self.window.ui().glass()
             || look.settings.background_opacity >= 90.0
-            || std::env::args().any(|a| a == "--glass-again")
+            || again_before >= GLASS_RESTARTS
         {
             return Ok(());
         }
@@ -4972,6 +5049,7 @@ impl Dock {
                 // the foreground changed, or a window moved
                 self.check_full_screen()?;
                 self.take_weather()?;
+                self.take_gone_pins()?;
                 self.take_web_icons()?;
                 self.update_desks()?;
                 self.update_mail()?;
@@ -5029,6 +5107,9 @@ impl Dock {
                 // picture), kept until a restart: the icons are read again once, a minute after the start (1.2.0)
                 if tick == 60 {
                     self.read_icons_again()?;
+                }
+                if tick >= GONE_FIRST && (tick - GONE_FIRST).is_multiple_of(GONE_EVERY) {
+                    self.look_for_gone_pins();
                 }
                 // the settings read the slow facts of the PC in advance: their first opening is quick
                 if tick == 20 {

@@ -162,6 +162,36 @@ pub fn name(program: &str) -> Option<String> {
     }
 }
 
+/// A pin that leads nowhere any more: an app of `shell:AppsFolder` Windows does not know (uninstalled), a file or
+/// folder that is not there, a shortcut whose program is not there. Only what can be told for sure: a path on a
+/// drive that is not there now (a NAS, a USB disk), a network path, a shortcut into the shell and other `shell:` keys
+/// are never gone. Needs COM on the thread.
+pub fn gone(key: &str) -> bool {
+    const APPS: &str = "shell:AppsFolder\\";
+    if key
+        .get(..APPS.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(APPS))
+    {
+        // SAFETY: a plain call; the item is released.
+        let item: Result<IShellItem> =
+            unsafe { SHCreateItemFromParsingName(&HSTRING::from(key), None) };
+        return item.is_err();
+    }
+    let lost = |path: &str| {
+        let p = Path::new(path);
+        // only a full path on a drive that is there
+        let drive = p.is_absolute() && !path.starts_with(r"\\");
+        drive && p.ancestors().last().is_some_and(Path::exists) && !p.exists()
+    };
+    if lost(key) {
+        return true;
+    }
+    let shortcut = Path::new(key)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
+    shortcut && link(key).target.is_some_and(|t| lost(&t))
+}
+
 /// Where a shortcut leads.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Link {
@@ -321,6 +351,36 @@ mod tests {
         assert!(name(explorer).is_some_and(|n| n.contains("Windows")));
         assert!(has_icon(explorer));
         assert_eq!(link("nothing.lnk"), Link::default());
+    }
+
+    #[test]
+    fn pins_that_lead_nowhere() {
+        // SAFETY: the apartment of the test thread.
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        assert!(!gone(r"shell:AppsFolder\Microsoft.Windows.Explorer"));
+        assert!(gone(r"shell:AppsFolder\Nobody.NoApp_0000000000000!App"));
+        assert!(!gone(r"C:\Windows\explorer.exe"));
+        assert!(gone(r"C:\Windows\no-such-program.exe"));
+        // not to be told: no drive, a network path, not a full path, a shell key
+        assert!(!gone(r"Q:\Missing\app.exe") || Path::new(r"Q:\").exists());
+        assert!(!gone(r"\\nobody\share\app.exe"));
+        assert!(!gone("notepad.exe"));
+        assert!(!gone("shell:::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"));
+        let dir = std::env::temp_dir().join(format!(
+            "{}-gone-{}",
+            logic::brand::NAME,
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        let program = path("Tool.exe");
+        std::fs::write(&program, "").unwrap();
+        write_link(&path("Tool.lnk"), &program, "").unwrap();
+        let kept = gone(&path("Tool.lnk"));
+        std::fs::remove_file(&program).unwrap();
+        let lost = gone(&path("Tool.lnk"));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!kept && lost);
     }
 
     #[test]

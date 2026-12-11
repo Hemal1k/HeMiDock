@@ -172,45 +172,16 @@ fn wait_for(pid: u32) {
     }
 }
 
-/// At sign-in the desktop must settle first: a dock made in the first seconds after Explorer started got a glass that
-/// stayed a plain colour (the user, 2026-12-09/10; a dock started a little later always has it). Waits until Explorer
-/// has run 15 s (at most 30 s in all).
+/// At sign-in the dock needs the taskbar of Explorer (it hides it and takes its tray icons): waits until it is there,
+/// at most 30 s. It no longer waits for the desktop to settle (15 s until 2.2.1, for the glass): a dock whose glass
+/// stayed a plain colour starts once again by itself (`Dock::check_glass`), and the start at sign-in is slow enough.
 fn wait_for_desktop() {
-    use windows::Win32::Foundation::FILETIME;
-    use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
-    use windows::Win32::System::Threading::{
-        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    };
-    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId};
-    const SETTLED: u64 = 15;
+    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
     let began = std::time::Instant::now();
-    let limit = std::time::Duration::from_secs(30);
-    let ticks = |f: FILETIME| (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime);
-    while began.elapsed() < limit {
-        // SAFETY: plain calls; the handle is closed.
-        let age = unsafe {
-            let bar = FindWindowW(windows::core::w!("Shell_TrayWnd"), None).ok();
-            bar.and_then(|bar| {
-                let mut pid = 0;
-                GetWindowThreadProcessId(bar, Some(&mut pid));
-                let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-                let (mut born, mut a, mut b, mut c) = Default::default();
-                let read = GetProcessTimes(h, &mut born, &mut a, &mut b, &mut c);
-                let _ = CloseHandle(h);
-                read.ok()?;
-                let now = GetSystemTimeAsFileTime();
-                Some(ticks(now).saturating_sub(ticks(born)) / 10_000_000)
-            })
-        };
-        match age {
-            Some(age) if age >= SETTLED => return,
-            Some(age) => {
-                let rest = std::time::Duration::from_secs(SETTLED - age);
-                std::thread::sleep(rest.min(limit.saturating_sub(began.elapsed())));
-            }
-            // no taskbar of Explorer yet
-            None => std::thread::sleep(std::time::Duration::from_millis(500)),
-        }
+    // SAFETY: a plain call.
+    let bar = || unsafe { FindWindowW(windows::core::w!("Shell_TrayWnd"), None).is_ok() };
+    while !bar() && began.elapsed() < std::time::Duration::from_secs(30) {
+        std::thread::sleep(std::time::Duration::from_millis(200));
     }
 }
 
