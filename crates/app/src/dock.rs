@@ -1302,12 +1302,8 @@ impl Dock {
                         format!("{file} {} hidden={} shown={shown}", i.guid_text(), i.hidden)
                     })
                     .collect();
-                let text = format!(
-                    "antivirus {antivirus:?}, shield apart {apart}, {} icons:\n  {}",
-                    icons.len(),
-                    icons.join("\n  ")
-                );
-                crate::diag::changed("Tray", &text);
+                let head = format!("antivirus {antivirus:?}, shield apart {apart}, icons");
+                crate::diag::changed_list("Tray", &head, &icons);
             }
             *self.items.borrow_mut() = Rc::new(new);
         }
@@ -1316,7 +1312,10 @@ impl Dock {
     fn update_tray(&self) -> Result<()> {
         let count = |i: &Items| (i.pinned.len(), i.hidden.is_empty());
         let old = self.items();
-        self.read_tray(self.window.scale());
+        crate::diag::step(
+            || "reading the tray".into(),
+            || self.read_tray(self.window.scale()),
+        );
         let new = self.items();
         if let Some(t) = self.tray() {
             t.overflow.update(&new.hidden);
@@ -1344,7 +1343,7 @@ impl Dock {
         apps::order_running(&mut new, &self.running_order.borrow());
         if crate::diag::on() {
             // the windows that are not on the taskbar and why (a running app missing in the dock)
-            crate::diag::changed("Windows left out", &shell::tasks::left_out().join("; "));
+            crate::diag::changed_list("Windows left out", "windows", &shell::tasks::left_out());
         }
         if new == old.entries {
             return Ok(());
@@ -1367,7 +1366,7 @@ impl Dock {
                     )
                 })
                 .collect();
-            crate::diag::changed("Apps", &apps.join("; "));
+            crate::diag::changed_list("Apps", "apps", &apps);
         }
         let has_window = |key: &String| new.iter().any(|e| e.key() == key && !e.windows.is_empty());
         self.starting.borrow_mut().retain(|key, _| !has_window(key));
@@ -1382,7 +1381,10 @@ impl Dock {
         let other = pairs.map(|(a, b)| picture(a) != picture(b));
         let redraw: Vec<bool> = other.collect();
         let scale = self.window.scale();
-        let look = Look::new(old.settings.clone(), new, scale, Some(&old));
+        let look = crate::diag::step(
+            || "reading the icons of the apps".into(),
+            || Look::new(old.settings.clone(), new, scale, Some(&old)),
+        );
         *self.look.borrow_mut() = Rc::new(look);
         if same {
             for i in (0..redraw.len()).filter(|&i| redraw[i]) {
@@ -2207,14 +2209,19 @@ impl Dock {
         let (screen, scale) = monitor_bounds(self.monitor());
         let (look, ui) = (self.look(), self.window.ui());
         let items = self.items();
-        let places = look.places(
-            ui.gfx(),
-            self.tray_count(items.pinned.len()),
-            self.arrow_shown(!items.hidden.is_empty()),
-            &self.signs.borrow(),
-            self.texts_width(),
-            self.desks_shown(),
-            (screen.right - screen.left) as f32 / scale,
+        let places = crate::diag::step(
+            || "measuring the places".into(),
+            || {
+                look.places(
+                    ui.gfx(),
+                    self.tray_count(items.pinned.len()),
+                    self.arrow_shown(!items.hidden.is_empty()),
+                    &self.signs.borrow(),
+                    self.texts_width(),
+                    self.desks_shown(),
+                    (screen.right - screen.left) as f32 / scale,
+                )
+            },
         );
         let px = |points: f32| (points * scale).round() as i32;
         let (pw, ph) = places.size();
@@ -2241,8 +2248,13 @@ impl Dock {
             self.bar.release();
             screen
         } else {
-            self.bar
-                .reserve(if side { w } else { h } + gap, edge, screen)
+            crate::diag::step(
+                || "the strip of the screen (AppBar)".into(),
+                || {
+                    self.bar
+                        .reserve(if side { w } else { h } + gap, edge, screen)
+                },
+            )
         };
         shell::tell_apps(edge, screen, if side { w } else { h } + gap);
         if auto_hide {
@@ -3080,7 +3092,9 @@ impl Dock {
             (Button::Left, Some(Part::App(i))) if unsafe { GetKeyState(VK_SHIFT.0.into()) } < 0 => {
                 self.start_app(i, true)
             }
-            (Button::Left, Some(p)) => self.click(p),
+            (Button::Left, Some(p)) => {
+                crate::diag::step(|| format!("click on {p:?}"), || self.click(p))
+            }
             (Button::Right, _) => self.open_menu(part, self.along(x, y), (x, y)),
             (Button::Middle, Some(Part::App(i))) => self.start_app(i, true),
             (Button::Middle, Some(Part::Desk(i))) => {
@@ -5338,6 +5352,11 @@ fn status_monitor(s: &Settings) -> Option<POINT> {
 /// The icon of a dock entry; without one of its own (an app Windows gives none for) the icon of the program it runs, as
 /// the original.
 fn entry_icon(e: &Entry, px: u32) -> Option<ui::Pixels> {
+    let what = || format!("the icon of {}", crate::diag::file_name(&e.icon));
+    crate::diag::step(what, || entry_icon_read(e, px))
+}
+
+fn entry_icon_read(e: &Entry, px: u32) -> Option<ui::Pixels> {
     shell_icon(&e.icon, px).ok().or_else(|| {
         let program = e
             .program

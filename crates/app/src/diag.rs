@@ -450,10 +450,59 @@ pub fn timed<T>(place: &str, what: &str, limit: u128, f: impl FnOnce() -> T) -> 
     let at = Instant::now();
     let r = f();
     let ms = at.elapsed().as_millis();
+    step_done(what, ms);
     if ms >= limit {
         write(place, &format!("{what} took {ms} ms"));
     }
     r
+}
+
+/// `f` measured as a step only: a slow message then says which steps took its time (no line of its own).
+pub fn step<T>(what: impl FnOnce() -> String, f: impl FnOnce() -> T) -> T {
+    if !on() {
+        return f();
+    }
+    let at = Instant::now();
+    let r = f();
+    step_done(&what(), at.elapsed().as_millis());
+    r
+}
+
+/// The steps of this thread that took 10 ms or more, the newest last (at most 32), with when they ended.
+const STEP_MS: u128 = 10;
+thread_local! {
+    static STEPS: std::cell::RefCell<VecDeque<(String, u128, Instant)>> = const {
+        std::cell::RefCell::new(VecDeque::new())
+    };
+}
+
+fn step_done(what: &str, ms: u128) {
+    if ms < STEP_MS {
+        return;
+    }
+    STEPS.with_borrow_mut(|s| {
+        if s.len() == 32 {
+            s.pop_front();
+        }
+        s.push_back((what.to_string(), ms, Instant::now()));
+    });
+}
+
+/// The steps that ended within the last `ms` ms (the ones of the slow message just handled), then forgotten:
+/// " (reading the tray 1100 ms, building the dock 1584 ms)" or "" (the log told what was slow, not inside what).
+fn steps_within(ms: u128) -> String {
+    let steps = STEPS.with_borrow_mut(std::mem::take);
+    let window = Duration::from_millis(ms as u64 + 5);
+    let inside: Vec<String> = steps
+        .iter()
+        .filter(|(_, _, at)| at.elapsed() <= window)
+        .map(|(what, ms, _)| format!("{what} {ms} ms"))
+        .collect();
+    if inside.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", inside.join(", "))
+    }
 }
 
 /// A message of a window that held the interface (`ui::on_slow_message`).
@@ -465,7 +514,8 @@ pub fn slow_message(window: &str, message: u32, wp: usize, ms: u128) {
     SLOW_MAX.fetch_max(ms as u64, Ordering::Relaxed);
     let what = message_name(message, wp);
     let window = if window.is_empty() { "?" } else { window };
-    write("Slow", &format!("{window}: {what} took {ms} ms"));
+    let steps = steps_within(ms);
+    write("Slow", &format!("{window}: {what} took {ms} ms{steps}"));
 }
 
 /// A message by its name, for the log.
@@ -609,6 +659,64 @@ pub fn changed(place: &str, text: &str) {
     write(place, text);
 }
 
+/// A list that changes (the tray icons, the apps): the whole list the first time, then only what came and went
+/// ("+ vlc.exe; - qbittorrent.exe"), the same lines counted ("Taskmgr.exe hidden ×12"). `head` comes first.
+pub fn changed_list(place: &str, head: &str, items: &[String]) {
+    static LAST: Mutex<Option<HashMap<String, Vec<String>>>> = Mutex::new(None);
+    if !on() {
+        return;
+    }
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    let map = last.get_or_insert_default();
+    let old = map.insert(place.to_string(), items.to_vec());
+    drop(last);
+    let text = match old {
+        Some(old) if old == items => return,
+        Some(old) => {
+            let mut gone = old.clone();
+            let mut came = vec![];
+            for i in items {
+                match gone.iter().position(|o| o == i) {
+                    Some(at) => {
+                        gone.remove(at);
+                    }
+                    None => came.push(i.clone()),
+                }
+            }
+            let mut parts: Vec<String> = counted(&came)
+                .into_iter()
+                .map(|c| format!("+ {c}"))
+                .collect();
+            parts.extend(counted(&gone).into_iter().map(|g| format!("- {g}")));
+            if parts.is_empty() {
+                format!("{head} ({}): only the order changed", items.len())
+            } else {
+                format!("{head} ({}): {}", items.len(), parts.join("; "))
+            }
+        }
+        None => format!(
+            "{head} ({}):\n  {}",
+            items.len(),
+            counted(items).join("\n  ")
+        ),
+    };
+    write(place, &text);
+}
+
+/// The same lines once, with how many there are ("Taskmgr.exe … ×12"), in the order they came.
+fn counted(items: &[String]) -> Vec<String> {
+    let mut out: Vec<(String, usize)> = vec![];
+    for i in items {
+        match out.iter_mut().find(|(o, _)| o == i) {
+            Some((_, n)) => *n += 1,
+            None => out.push((i.clone(), 1)),
+        }
+    }
+    out.into_iter()
+        .map(|(i, n)| if n > 1 { format!("{i} ×{n}") } else { i })
+        .collect()
+}
+
 /// The file name of a path only (`C:\…\steam.exe` → `steam.exe`), for lists in the log.
 pub fn file_name(path: &str) -> &str {
     path.rsplit(['\\', '/']).next().unwrap_or(path)
@@ -643,7 +751,36 @@ pub fn resources() -> String {
         )
     };
     let memory = own_memory_mb().map_or("?".into(), |m| m.to_string());
-    format!("memory {memory} MB, handles {handles}, GDI {gdi}, USER {user}")
+    format!(
+        "memory {memory} MB, handles {handles}, GDI {gdi}, USER {user}, CPU {}",
+        cpu_since_last()
+    )
+}
+
+/// The CPU time of the dock since the last call ("1.25 s"): whether it works while nothing happens.
+fn cpu_since_last() -> String {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let (mut a, mut b, mut kernel, mut user) = (
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+    );
+    // SAFETY: local structures, the own process.
+    if unsafe { GetProcessTimes(GetCurrentProcess(), &mut a, &mut b, &mut kernel, &mut user) }
+        .is_err()
+    {
+        return "?".into();
+    }
+    let t = |f: FILETIME| (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime);
+    let total = t(kernel) + t(user);
+    let before = LAST.swap(total, Ordering::Relaxed);
+    format!(
+        "{:.2} s",
+        total.saturating_sub(before) as f64 / 10_000_000.0
+    )
 }
 
 /// The working set of the dock in MB.
@@ -703,7 +840,15 @@ pub fn system_info() -> String {
         env!("CARGO_PKG_VERSION"),
         args.join(" ")
     );
-    s += &format!("Windows: {}\n", windows_version());
+    // how long Windows runs: a start at sign-in (the Startup folder) or later
+    // SAFETY: a plain call.
+    let up = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } / 1000;
+    s += &format!(
+        "Windows: {}, running {} min {} s\n",
+        windows_version(),
+        up / 60,
+        up % 60
+    );
     for (n, (w, h)) in ui::monitor_sizes().into_iter().enumerate() {
         s += &format!("Monitor {}: {w}×{h}\n", n + 1);
     }
@@ -713,6 +858,13 @@ pub fn system_info() -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn same_lines_are_counted() {
+        let l = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let got = super::counted(&l(&["a", "t", "b", "t", "t"]));
+        assert_eq!(got, l(&["a", "t ×3", "b"]));
+    }
     #[test]
     fn no_user_names() {
         let profile = std::env::var("USERPROFILE").unwrap();
