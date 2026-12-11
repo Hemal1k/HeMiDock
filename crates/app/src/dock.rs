@@ -5115,6 +5115,10 @@ impl Dock {
                 if tick == 20 {
                     self.settings_window.prepare();
                 }
+                // the calendar reads its notifications and appointments in advance: it opens with all of them
+                if tick == 25 {
+                    self.calendar.prepare(&self.look().settings);
+                }
                 // another HeMi app changed the shared language: the texts follow at once
                 if let Some(l) = crate::language::poll()
                     && l != self.look().settings.language

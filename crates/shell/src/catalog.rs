@@ -317,6 +317,55 @@ pub fn start_menu_file(key: &str) -> String {
     name.to_string()
 }
 
+/// The app id Start knows a program by (`{known folder}\rest` as Windows writes it for a shortcut without its own id,
+/// or the full path), when Start has it: the notifications of its balloons then come with its name and icon, not with
+/// those of the dock (the user, 2026-12-11). Needs COM on the thread.
+pub fn app_id_of(program: &str) -> Option<String> {
+    let folders = [
+        FOLDERID_ProgramFilesX64,
+        FOLDERID_ProgramFilesX86,
+        FOLDERID_System,
+        FOLDERID_SystemX86,
+        FOLDERID_Windows,
+        FOLDERID_UserProgramFiles,
+        FOLDERID_LocalAppData,
+        FOLDERID_RoamingAppData,
+    ];
+    let mut ids: Vec<String> = folders
+        .iter()
+        .filter_map(|id| {
+            // SAFETY: the text is freed after it is copied.
+            let path = unsafe { SHGetKnownFolderPath(id, KNOWN_FOLDER_FLAG(0), None) }.ok()?;
+            let path = take_text(path)?;
+            let head = program.get(..path.len())?;
+            let rest = &program[path.len()..];
+            (head.eq_ignore_ascii_case(&path) && rest.starts_with('\\')).then(|| {
+                let guid = format!("{id:?}").to_uppercase();
+                format!("{{{guid}}}{rest}")
+            })
+        })
+        .collect();
+    ids.push(program.to_string());
+    let known = |id: &String| {
+        let key = HSTRING::from(format!("shell:AppsFolder\\{id}"));
+        // SAFETY: a plain call; the item is released.
+        unsafe { SHCreateItemFromParsingName::<_, _, IShellItem>(&key, None) }.is_ok()
+    };
+    if let Some(id) = ids.into_iter().find(known) {
+        return Some(id);
+    }
+    // a shortcut in Start with its own app id (apps of Electron and Squirrel such as Discord)
+    let mut links = vec![];
+    for folder in program_folders() {
+        shortcuts(&folder, &mut links);
+    }
+    links.iter().find_map(|l| {
+        let link = crate::programs::link(&l.to_string_lossy());
+        let same = link.target.is_some_and(|t| t.eq_ignore_ascii_case(program));
+        link.app_id.filter(|id| same && known(id))
+    })
+}
+
 /// The file name without its last extension, as `Path.GetFileNameWithoutExtension`.
 pub fn stem(path: &str) -> &str {
     let file = path.rsplit(['\\', '/']).next().unwrap_or(path);
@@ -445,6 +494,17 @@ pub fn load() -> (Vec<App>, Vec<Folder>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_ids_of_programs() {
+        // SAFETY: the apartment of the test thread.
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let notepad = app_id_of(r"C:\Windows\System32\notepad.exe");
+        assert!(
+            notepad.is_none_or(|id| id.starts_with("{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\"))
+        );
+        assert_eq!(app_id_of(r"C:\Nothing\nobody.exe"), None);
+    }
 
     #[test]
     fn files_in_the_names_of_apps() {

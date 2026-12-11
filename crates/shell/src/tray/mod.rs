@@ -233,8 +233,9 @@ impl Server {
                     };
                     let text = text.to_string();
                     // its icon in the list of the notifications: of the program, not of the dock
-                    crate::notify::remember(&title, &self.shared.icons().path_of(&message));
-                    std::thread::spawn(move || crate::notify::toast(&title, &text, &app));
+                    let program = self.shared.icons().path_of(&message);
+                    crate::notify::remember(&title, &program);
+                    std::thread::spawn(move || crate::notify::toast(&title, &text, &app, &program));
                 }
                 (self.shared.changed)();
                 taken.then_some(LRESULT(1))

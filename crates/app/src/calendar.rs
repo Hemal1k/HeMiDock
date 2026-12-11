@@ -28,6 +28,12 @@ const PAD: f32 = 12.0;
 const FADE_TIMER: usize = 77;
 /// A frame of the window growing or shrinking to its new height (as the control center).
 const GROW_TIMER: usize = 78;
+/// The calendar opens once its notifications and appointments are read, at the latest after this (ms): it does not
+/// grow twice while it comes in (the user, 2026-12-11, on the notebook with Outlook).
+const OPEN_TIMER: usize = 79;
+const OPEN_WAIT: u32 = 1500;
+/// Read before (only checked again): shown sooner.
+const OPEN_WAIT_KNOWN: u32 = 600;
 const STRIP: f32 = 36.0;
 const NAV: f32 = 34.0;
 const NAMES: f32 = 22.0;
@@ -226,7 +232,14 @@ const NOTES_HEAD: f32 = 32.0;
 const NOTES_EMPTY: f32 = 65.0;
 /// "No new notifications" in a height set with the mouse: one line.
 const NOTES_EMPTY_LEAST: f32 = 24.0;
-const NOTES_MOST: f32 = 300.0;
+/// The list of the notifications takes what the screen has left, between these (the user, 2026-12-11: more of them
+/// at once).
+const NOTES_MOST: f32 = 520.0;
+const NOTES_LEAST: f32 = 200.0;
+/// The scroll bar and the fade at the edge where more notifications are.
+const SCROLL_BAR: f32 = 3.0;
+/// The top of the next notification seen at the bottom of a full list.
+const PEEK: f32 = 30.0;
 const NOTE_GAP: f32 = 6.0;
 /// The most the text under the title of a notification takes (about three lines; the rest ends with "…").
 const NOTE_TEXT_MOST: f32 = 52.0;
@@ -703,6 +716,9 @@ pub struct Calendar {
     /// Where the window is now (also while it grows) and its growing to another height.
     shown: Cell<Option<windows::Win32::Foundation::RECT>>,
     growing: Cell<Option<crate::control::Grow>>,
+    /// Being opened: waits for the notifications (`notes_due`) and the appointments (`loading`).
+    opening: Cell<bool>,
+    notes_due: Cell<bool>,
 }
 
 impl Calendar {
@@ -754,6 +770,8 @@ impl Calendar {
             surface: Cell::default(),
             shown: Cell::default(),
             growing: Cell::default(),
+            opening: Cell::default(),
+            notes_due: Cell::default(),
         });
         *calendar.me.borrow_mut() = Rc::downgrade(&calendar);
         let weak: Weak<Calendar> = Rc::downgrade(&calendar);
@@ -763,7 +781,8 @@ impl Calendar {
 
     /// Above the point of the screen (pixels), at today.
     pub fn toggle(&self, at: POINT, settings: &Settings) -> Result<()> {
-        if self.window.visible() {
+        if self.window.visible() || self.opening.replace(false) {
+            self.window.stop_timer(OPEN_TIMER);
             self.window.hide();
             return Ok(());
         }
@@ -780,8 +799,50 @@ impl Calendar {
         // appointments may have changed meanwhile: read again, but the ones read before are shown until then – the
         // window grew while it came in when they arrived (the user, 2026-12-10: it does not come in smoothly)
         self.reload.set(true);
+        let known = self.events_known();
         self.load_notes();
         self.load_events();
+        // shown once all is read (or the wait is over): not first small and then growing twice
+        self.opening.set(true);
+        if self.all_read() {
+            return self.open_now();
+        }
+        self.window
+            .timer(OPEN_TIMER, if known { OPEN_WAIT_KNOWN } else { OPEN_WAIT });
+        Ok(())
+    }
+
+    /// Read in advance (a while after the start of the dock): the first opening has it all at once.
+    pub fn prepare(&self, settings: &Settings) {
+        if self.window.visible() || self.opening.get() {
+            return;
+        }
+        *self.settings.borrow_mut() = settings.clone();
+        self.view.set(View::new(today(), first_day(settings)));
+        self.load_notes();
+        self.load_events();
+    }
+
+    /// The appointments of the page of today were read already.
+    fn events_known(&self) -> bool {
+        let page = self.view.get().first_shown();
+        !self.events_on()
+            || self
+                .events
+                .borrow()
+                .as_ref()
+                .is_some_and(|(p, _)| *p == page)
+    }
+
+    fn all_read(&self) -> bool {
+        !self.notes_due.get() && self.loading.get().is_none()
+    }
+
+    fn open_now(&self) -> Result<()> {
+        self.window.stop_timer(OPEN_TIMER);
+        if !self.opening.replace(false) {
+            return Ok(());
+        }
         self.place()?;
         let ui = self.window.ui();
         let from = self.side.get().come_from(24.0 * self.window.scale());
@@ -842,6 +903,7 @@ impl Calendar {
         let (into, waker) = (self.loaded.clone(), self.window.waker());
         let px = (22.0 * self.window.scale()).round() as u32;
         let known: HashSet<String> = self.icons.borrow().keys().cloned().collect();
+        self.notes_due.set(true);
         std::thread::spawn(move || {
             let mut notes = notifications::load();
             // without an icon by its id or a logo: a shortcut with the name of the app, as the original does
@@ -1064,6 +1126,7 @@ impl Calendar {
         let Some((notes, icons)) = came else {
             return false;
         };
+        self.notes_due.set(false);
         {
             let mut known = self.icons.borrow_mut();
             for (key, icon) in icons {
@@ -1098,7 +1161,17 @@ impl Calendar {
         self.place()
     }
 
-    fn notes_frame(&self, width: f32) -> Notes {
+    /// What the list of the notifications may take: the height of the screen without the calendar under it.
+    fn notes_most(&self, width: f32, shape: impl Fn() -> Shape) -> f32 {
+        let probe = frame(self.notes_frame(width, 0.0), width, shape());
+        let below = probe.height - probe.card.y + 10.0;
+        let (work, scale) = monitor_work_area(Some(self.at.get()));
+        let screen = (work.bottom - work.top) as f32 / scale;
+        let head = PAD + 6.0 + NOTES_HEAD + 8.0 + 8.0;
+        (screen - 2.0 * 10.0 - below - head).clamp(NOTES_LEAST, NOTES_MOST)
+    }
+
+    fn notes_frame(&self, width: f32, most: f32) -> Notes {
         let s = self.settings.borrow();
         let notes = self.notes.borrow();
         let gfx = self.window.ui().gfx();
@@ -1111,17 +1184,38 @@ impl Calendar {
             .sum();
         let body = if notes.is_empty() {
             NOTES_EMPTY
+        } else if total <= most {
+            total
         } else {
-            total.min(NOTES_MOST)
+            // more than fits: the next notification shows at least its top, so it is clear that more are there
+            let mut end = 0.0;
+            let mut body = most;
+            for n in notes.iter() {
+                let next = end + note_height(gfx, text_w, n) + NOTE_GAP;
+                if next > most {
+                    if most - end < PEEK {
+                        body = (end + PEEK).min(total);
+                    }
+                    break;
+                }
+                end = next;
+            }
+            body
         };
         let mut h = 6.0 + NOTES_HEAD + 8.0 + body + 8.0;
-        // a height set with the mouse, never lower than the first notification needs
+        // a height set with the mouse: the least, never lower than the first notification needs; more notifications
+        // take more, as far as the screen has room (the user, 2026-12-11: only one was seen)
         let set = s.calendar_notif_height as f32;
         if set > 0.0 {
             let first = notes
                 .first()
                 .map_or(NOTES_EMPTY_LEAST, |n| note_height(gfx, text_w, n));
-            h = set.max(6.0 + NOTES_HEAD + 8.0 + first + 8.0);
+            let least = set.max(6.0 + NOTES_HEAD + 8.0 + first + 8.0);
+            h = if notes.is_empty() {
+                least
+            } else {
+                h.max(least)
+            };
         }
         let h = h.max(self.keep.get());
         let card = Rect::new(PAD, PAD, card_w, h);
@@ -1183,7 +1277,14 @@ impl Calendar {
         p.fill(n.card, 10.0, card_fill(c));
         p.outline(n.card, 10.0, card_stroke(c));
         let head = Rect::new(n.card.x + 12.0, n.quiet.y, 200.0, n.quiet.h);
-        p.text(t("Notifications"), head, HEADER, c.text);
+        let count = self.notes.borrow().len();
+        let more = n.total > n.list.h + 1.0;
+        let title = if more {
+            format!("{}  ({count})", t("Notifications"))
+        } else {
+            t("Notifications").to_string()
+        };
+        p.text(&title, head, HEADER, c.text);
         if let Some(r) = n.clear {
             lit(Spot::ClearAll, r);
             p.text(t("Clear all"), r, CLEAR, c.text);
@@ -1254,6 +1355,24 @@ impl Calendar {
                 }
             }
         });
+        // more than fit: a thin scroll bar beside the list, as in the notification center of Windows
+        if more {
+            let track = Rect::new(
+                n.list.x + n.list.w + 1.0,
+                n.list.y + 2.0,
+                SCROLL_BAR,
+                n.list.h - 4.0,
+            );
+            let thumb_h = (track.h * n.list.h / n.total).max(24.0).min(track.h);
+            let most = (n.total - n.list.h).max(1.0);
+            let y = track.y + (track.h - thumb_h) * (self.scroll.get() / most).clamp(0.0, 1.0);
+            p.fill(track, SCROLL_BAR / 2.0, c.text3.with_alpha(40));
+            p.fill(
+                Rect::new(track.x, y, SCROLL_BAR, thumb_h),
+                SCROLL_BAR / 2.0,
+                c.text3,
+            );
+        }
     }
 
     /// The labels of the month and the year: the year alone, or the twelve years, while picking.
@@ -1276,15 +1395,17 @@ impl Calendar {
         let labels = (gfx.measure(&month, LABEL), gfx.measure(&year, LABEL));
         let width = s.calendar_width.clamp(340.0, 760.0) as f32;
         let pick = self.view.get().pick;
-        let shape = Shape {
+        let events = self.events_height();
+        let shape = || Shape {
             folded: self.folded.get(),
             weeks: s.calendar_week_numbers,
             labels,
             pick,
-            events: self.events_height(),
+            events,
             keep: self.keep_card.get(),
         };
-        frame(self.notes_frame(width), width, shape)
+        let most = self.notes_most(width, shape);
+        frame(self.notes_frame(width, most), width, shape())
     }
 
     /// The bottom where it was, its height for what it shows.
@@ -1743,11 +1864,13 @@ impl Handler for Calendar {
         let result = match e {
             Event::Active(false) if self.window.focus_lost_early() => Ok(()),
             Event::Key(VK_ESCAPE, _) | Event::Close | Event::Active(false) => {
+                self.opening.set(false);
                 self.tip.hide();
                 self.window.hide();
                 Ok(())
             }
             Event::Timer(FADE_TIMER) => self.redraw(),
+            Event::Timer(OPEN_TIMER) => self.open_now(),
             Event::Timer(GROW_TIMER) => {
                 self.grow_step();
                 Ok(())
@@ -1755,7 +1878,13 @@ impl Handler for Calendar {
             Event::Wake => {
                 let notes = self.take_notes();
                 let events = self.take_events();
-                if !self.window.visible() {
+                if self.opening.get() {
+                    if self.all_read() {
+                        self.open_now()
+                    } else {
+                        Ok(())
+                    }
+                } else if !self.window.visible() {
                     Ok(())
                 } else if notes {
                     self.place()

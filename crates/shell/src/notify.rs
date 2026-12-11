@@ -110,24 +110,42 @@ pub fn source(title: &str) -> Option<String> {
         .map(|(_, p)| p.clone())
 }
 
-/// Shows a notification of Windows (on any thread).
-pub fn toast(title: &str, text: &str, app: &str) -> bool {
+/// Shows a notification of Windows (on any thread). The balloon of a program Start knows comes under its app id, so with
+/// its name and icon; else under the dock with the name of the app (`app`) below.
+pub fn toast(title: &str, text: &str, app: &str, program: &str) -> bool {
+    let own = (|| {
+        // SAFETY: COM for the look into Start; "already initialized" (also in another mode) is fine.
+        let _ = unsafe {
+            windows::Win32::System::Com::CoInitializeEx(
+                None,
+                windows::Win32::System::Com::COINIT_MULTITHREADED,
+            )
+        };
+        let id = crate::catalog::app_id_of(program).filter(|_| !program.is_empty())?;
+        show(&id, &xml(title, text, "")).ok()
+    })();
+    own.is_some() || toast_of_dock(title, text, app)
+}
+
+fn show(id: &str, xml: &str) -> windows::core::Result<()> {
+    // SAFETY: WinRT for this thread; "already initialized" (also in another mode) is fine.
+    unsafe {
+        let _ = RoInitialize(RO_INIT_MULTITHREADED);
+    }
+    let doc = XmlDocument::new()?;
+    doc.LoadXml(&HSTRING::from(xml))?;
+    let note = ToastNotification::CreateToastNotification(&doc)?;
+    ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(id))?.Show(&note)
+}
+
+/// A notification under the dock.
+fn toast_of_dock(title: &str, text: &str, app: &str) -> bool {
     let key = format!(r"Software\Classes\AppUserModelId\{APP_ID}");
     // written once, not with every notification
     if read_user(&key, "DisplayName").as_deref() != Some("HeMiDock") {
         write_user(&key, "DisplayName", "HeMiDock");
     }
-    (|| -> windows::core::Result<()> {
-        // SAFETY: WinRT for this thread; "already initialized" (also in another mode) is fine.
-        unsafe {
-            let _ = RoInitialize(RO_INIT_MULTITHREADED);
-        }
-        let doc = XmlDocument::new()?;
-        doc.LoadXml(&HSTRING::from(xml(title, text, app)))?;
-        let note = ToastNotification::CreateToastNotification(&doc)?;
-        ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID))?.Show(&note)
-    })()
-    .is_ok()
+    show(APP_ID, &xml(title, text, app)).is_ok()
 }
 
 #[cfg(test)]
