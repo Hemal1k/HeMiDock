@@ -4,17 +4,18 @@
 
 use super::{Dock, Part};
 use shell::tray::TrayIcon;
-use ui::Rect;
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL};
 use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 use windows::core::Result;
 
-/// An icon of the area pressed in the dock: which, where along the dock, and whether it moves already.
+/// An icon of the area pressed in the dock: which, where along the dock (and on the screen), and whether it moves
+/// already.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct TrayDrag {
     pub icon: usize,
     pub from: f32,
+    pub at: POINT,
     pub moving: bool,
 }
 
@@ -30,6 +31,10 @@ pub(super) enum Target {
 /// The mouse moves this far along the dock before a tray icon is dragged (more than an app: the dock grows by the arrow,
 /// a click that slipped a little must not do that).
 pub(super) const TRAY_DRAG_START: f32 = 12.0;
+/// The mouse moves this far (points, any way) before an icon of the main dock is dragged.
+const TRAY_DRAG_MOVE: f32 = 6.0;
+/// An icon held this long on the arrow opens the window of the hidden icons, as in Windows (ms).
+pub(super) const ARROW_OPEN_MS: u32 = 400;
 
 pub(crate) fn ctrl() -> bool {
     // SAFETY: a plain call.
@@ -131,15 +136,18 @@ pub(super) fn target(
 }
 
 impl Dock {
-    /// The pressed icon follows the mouse (lifted a little), the other icons glide aside where it goes; over the arrow
-    /// they close up (it goes under the arrow).
-    pub(super) fn tray_drag_to(&self, along: f32, over_arrow: bool) -> Result<bool> {
+    /// The pressed icon goes with the mouse (the picture of the window of the hidden icons, as the drag image of
+    /// Windows), the other icons glide aside where it goes; over the arrow, off the dock or over the window of the
+    /// hidden icons they close up (it goes under the arrow). Held on the arrow it opens that window.
+    pub(super) fn tray_drag_to(&self, x: f32, y: f32) -> Result<bool> {
         let Some(mut d) = self.tray_drag.get() else {
             return Ok(false);
         };
+        let at = crate::tray::cursor();
         if !d.moving {
-            // along the dock, or straight off it (to hide it); a click that moves a little stays a click
-            if (along - d.from).abs() < TRAY_DRAG_START && !over_arrow {
+            // a click that moves a little stays a click
+            let moved = (at.x - d.at.x).abs().max((at.y - d.at.y).abs()) as f32;
+            if moved / self.window.scale() < TRAY_DRAG_MOVE {
                 return Ok(true);
             }
             d.moving = true;
@@ -149,23 +157,33 @@ impl Dock {
             // the arrow comes (the dock glides longer), the icon leaves its place
             self.build()?;
         }
-        let Some((icon, _)) = self.tray_icon(d.icon) else {
+        let (Some(t), Some((icon, _))) = (self.tray(), self.tray_icon(d.icon)) else {
             return Ok(true);
         };
         let Some(l) = self.layers() else {
             return Ok(true);
         };
-        // see-through while let go it would be hidden
-        let opacity = if over_arrow { 0.5 } else { 1.0 };
-        if let Some(item) = self.items().pinned.get(d.icon) {
-            self.show_ghost(&l, item, l.places.tray.get(d.icon).copied(), along, opacity)?;
+        let on_arrow = self.under(x, y) == Some(Part::Arrow);
+        if on_arrow && !t.overflow.receiving() {
+            if !self.tray_arrow_wait.replace(true) {
+                self.window.timer(super::TRAY_ARROW, ARROW_OPEN_MS);
+            }
+        } else if self.tray_arrow_wait.replace(false) {
+            self.window.stop_timer(super::TRAY_ARROW);
         }
+        let in_window = t.overflow.incoming_at(at)?;
+        let hides = in_window || self.hides_tray_icon(x, y);
         let items = self.items();
+        if let Some(picture) = items.pinned.get(d.icon).and_then(|i| i.picture()) {
+            t.overflow
+                .ghost()
+                .show(&picture, self.look().sizes.tray_icon, at)?;
+        }
         let others: Vec<String> = (items.pinned.iter().enumerate())
             .filter(|(i, _)| *i != d.icon)
             .map(|(_, i)| i.icon.identifier())
             .collect();
-        let slot = match self.tray_target(along, over_arrow, &icon) {
+        let slot = match self.tray_target(self.along(x, y), hides, &icon) {
             Some(Target::Before(Some(b))) => others
                 .iter()
                 .position(|o| *o == b.identifier())
@@ -178,13 +196,43 @@ impl Dock {
         let goals: Vec<f32> = (0..lying.len())
             .map(|i| crate::apps::drag_shift(&lying, d.icon, slot, i))
             .collect();
-        let arrow_changed = self.tray_on_arrow.replace(over_arrow) != over_arrow;
+        let arrow_changed = self.tray_on_arrow.replace(hides) != hides;
         let gliding = self.tray_shift.borrow().iter().any(|s| s.0 != s.1);
         self.glide_tray_to(goals)?;
         if arrow_changed && !gliding {
             self.draw_tray()?;
         }
         Ok(true)
+    }
+
+    /// The icon dragged in the dock was held on the arrow: the window of the hidden icons opens with a free cell for
+    /// it.
+    pub(super) fn tray_arrow_held(&self) -> Result<()> {
+        self.window.stop_timer(super::TRAY_ARROW);
+        self.tray_arrow_wait.set(false);
+        let Some(d) = self.tray_drag.get().filter(|d| d.moving) else {
+            return Ok(());
+        };
+        let (Some(t), Some(l)) = (self.tray(), self.layers()) else {
+            return Ok(());
+        };
+        let Some(r) = l.places.arrow else {
+            return Ok(());
+        };
+        // still on the arrow
+        let on_arrow = self
+            .near_dock(crate::tray::cursor(), 0.0)
+            .is_some_and(|(x, y)| self.under(x, y) == Some(Part::Arrow));
+        let items = self.items();
+        let Some(item) = items.pinned.get(d.icon).cloned() else {
+            return Ok(());
+        };
+        if !on_arrow {
+            return Ok(());
+        }
+        let at = self.above(self.mid(r));
+        t.overflow
+            .open_for(items.hidden.clone(), item, self.look().sizes.tray_icon, at)
     }
 
     /// The tray icons glide to these shifts along the dock.
@@ -241,70 +289,26 @@ impl Dock {
         self.draw_tray()
     }
 
-    /// The picture of a dragged icon at the mouse along the dock, lifted a little; `cell` is its place across the dock
-    /// (else the middle of the tray icons).
-    fn show_ghost(
-        &self,
-        l: &super::Layers,
-        item: &crate::tray::Item,
-        cell: Option<Rect>,
-        along: f32,
-        opacity: f32,
-    ) -> Result<()> {
-        let Some(cell) = cell
-            .or_else(|| l.places.tray.first().copied())
-            .or(l.places.arrow)
-        else {
-            return Ok(());
-        };
-        let size = self.look().sizes.tray_icon;
-        let side = size + 10.0;
-        let ui = self.window.ui();
-        let c = ui.palette();
-        l.ghost.draw(ui, |p| {
-            item.paint(p, Rect::new(0.0, 0.0, side, side), size, 0.0, &c)
-        })?;
-        let (x, y) = if l.places.vertical {
-            (cell.x + (cell.w - side) / 2.0, along - side / 2.0)
-        } else {
-            (along - side / 2.0, cell.y + (cell.h - side) / 2.0)
-        };
-        l.ghost.place(x, y)?;
-        l.ghost.set_scale(1.1)?;
-        l.ghost.visual()?.SetOpacity(opacity)
-    }
-
     /// An icon dragged in the window of the hidden icons, now at `at` on the screen (none: let go or given up): over the
     /// tray icons of the dock it gets a place of its own (the dock grows by it) and the others make room where it goes,
-    /// as when an icon of the dock is dragged; its picture goes with the mouse.
-    /// True: the dock shows the icon at its place.
-    pub(super) fn hidden_icon_over(&self, icon: &TrayIcon, at: Option<POINT>) -> Result<bool> {
+    /// as when an icon of the dock is dragged (its picture with the mouse is the one of that window).
+    pub(super) fn hidden_icon_over(&self, icon: &TrayIcon, at: Option<POINT>) -> Result<()> {
         let target = at.and_then(|at| self.hidden_target(icon, at));
-        let Some((before, along)) = target else {
-            if let Some(l) = self.layers() {
-                l.ghost.visual()?.SetOpacity(0.0)?;
-            }
+        let Some((before, _)) = target else {
             if self.tray_incoming.replace(false) {
                 self.tray_shift.borrow_mut().clear();
                 self.build()?;
             }
-            return Ok(false);
+            return Ok(());
         };
         if !self.tray_incoming.replace(true) {
             self.tray_shift.borrow_mut().clear();
             self.build()?;
         }
         let Some(l) = self.layers() else {
-            return Ok(false);
+            return Ok(());
         };
         let items = self.items();
-        if let Some(item) = items
-            .hidden
-            .iter()
-            .find(|i| i.icon.identifier() == icon.identifier())
-        {
-            self.show_ghost(&l, item, None, along, 1.0)?;
-        }
         // its own place is the last one
         let lying = l.places.lying(&l.places.tray);
         let own = items.pinned.len();
@@ -319,8 +323,7 @@ impl Dock {
         let goals: Vec<f32> = (0..lying.len())
             .map(|i| crate::apps::drag_shift(&lying, own, slot, i))
             .collect();
-        self.glide_tray_to(goals)?;
-        Ok(true)
+        self.glide_tray_to(goals)
     }
 
     /// Where an icon from the window of the hidden icons goes when let go at `at` (a point of the screen): before which
@@ -370,31 +373,87 @@ impl Dock {
         })
     }
 
-    /// True when a drag of an icon of the area ended here: no click then.
-    pub(super) fn tray_drop(&self, along: f32, over_arrow: bool) -> Result<bool> {
+    /// True when a drag of an icon of the area ended here: no click then. Let go over the window of the hidden icons
+    /// it goes among them at that place.
+    pub(super) fn tray_drop(&self, x: f32, y: f32) -> Result<bool> {
         let Some(d) = self.tray_drag.take() else {
             return Ok(false);
         };
         self.window.release_capture();
         self.window.stop_timer(super::TRAY_GLIDE);
+        self.window.stop_timer(super::TRAY_ARROW);
+        self.tray_arrow_wait.set(false);
         self.tray_shift.borrow_mut().clear();
         self.tray_on_arrow.set(false);
         if let Some(l) = self.layers() {
             l.line.visual()?.SetOpacity(0.0)?;
-            l.ghost.visual()?.SetOpacity(0.0)?;
-            l.ghost.set_scale(1.0)?;
         }
+        let t = self.tray();
+        if let Some(t) = &t {
+            t.overflow.ghost().hide();
+        }
+        // over the window of the hidden icons opened for it: before which of them it goes
+        let into_window = t
+            .as_ref()
+            .and_then(|t| t.overflow.incoming_drop(crate::tray::cursor()));
         if !d.moving {
             return Ok(false);
         }
         self.pressed.set(None);
         if let Some((icon, _)) = self.tray_icon(d.icon) {
-            let target = self.tray_target(along, over_arrow, &icon);
-            self.tray_dropped(&icon, target)?;
+            match into_window {
+                Some(before) => self.hide_tray_icon(&icon, before.as_ref())?,
+                None => {
+                    let target =
+                        self.tray_target(self.along(x, y), self.hides_tray_icon(x, y), &icon);
+                    self.tray_dropped(&icon, target)?;
+                }
+            }
         }
         // the arrow goes again when nothing is hidden
         self.build()?;
         Ok(true)
+    }
+
+    /// An icon put under the arrow before `before` of the hidden icons (none: the last).
+    fn hide_tray_icon(&self, icon: &TrayIcon, before: Option<&TrayIcon>) -> Result<()> {
+        let mut order: Vec<String> = (self.items().hidden.iter())
+            .map(|i| i.icon.identifier())
+            .filter(|id| !icon.matches(id))
+            .collect();
+        let at = before
+            .and_then(|b| order.iter().position(|id| b.matches(id)))
+            .unwrap_or(order.len());
+        order.insert(at, icon.identifier());
+        self.set_hidden_order(order);
+        self.keep_tray_icon(icon, None, false)
+    }
+
+    /// The hidden icons put in another order in their window.
+    pub(super) fn order_hidden(&self, icons: &[TrayIcon]) {
+        self.set_hidden_order(icons.iter().map(TrayIcon::identifier).collect());
+        if let Err(e) = self.update_tray() {
+            crate::diag::error("tray", &e.to_string());
+        }
+    }
+
+    fn set_hidden_order(&self, order: Vec<String>) {
+        let Some(t) = self.tray() else {
+            return;
+        };
+        if *t.hidden.borrow() == order {
+            return;
+        }
+        self.save_tray_list("tray-hidden.json", &order);
+        *t.hidden.borrow_mut() = order;
+    }
+
+    fn save_tray_list(&self, file: &str, list: &[String]) {
+        if let Some(folder) = &self.save
+            && let Err(e) = std::fs::write(folder.join(file), config::tray::write(list))
+        {
+            crate::diag::error(file, &e.to_string());
+        }
     }
 
     /// An icon kept in the dock at a place (`keep`), or put under the arrow; written into `tray.json`.
@@ -408,12 +467,17 @@ impl Dock {
             return Ok(());
         };
         let new = moved_pins(&t.pins.borrow(), icon, before, keep);
-        if let Some(folder) = &self.save
-            && let Err(e) = std::fs::write(folder.join("tray.json"), config::tray::write(&new))
-        {
-            crate::diag::error("tray.json", &e.to_string());
-        }
+        self.save_tray_list("tray.json", &new);
         *t.pins.borrow_mut() = new;
+        // a newly hidden icon goes last among the hidden ones, a kept one leaves their order
+        let mut order = t.hidden.borrow().clone();
+        let known = order.iter().any(|id| icon.matches(id));
+        if keep {
+            order.retain(|id| !icon.matches(id));
+        } else if !known {
+            order.push(icon.identifier());
+        }
+        self.set_hidden_order(order);
         self.update_tray()?;
         self.build()
     }
@@ -423,10 +487,6 @@ impl Dock {
     pub(super) fn hidden_icon_out(&self, icon: &TrayIcon, at: Option<POINT>) -> Result<()> {
         // where it goes, while its own place is still there; the building of the kept icon takes that place over
         let target = at.and_then(|at| self.hidden_target(icon, at));
-        if let Some(l) = self.layers() {
-            l.ghost.visual()?.SetOpacity(0.0)?;
-            l.ghost.set_scale(1.0)?;
-        }
         let incoming = self.tray_incoming.replace(false);
         self.tray_shift.borrow_mut().clear();
         let Some(at) = at else {

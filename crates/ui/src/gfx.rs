@@ -47,7 +47,9 @@ impl Style {
 
 /// The devices of one thread of the interface.
 pub struct Gfx {
-    device: ID2D1Device,
+    /// Made again when the GPU was reset (`renew`).
+    device: RefCell<ID2D1Device>,
+    d3d: RefCell<ID3D11Device>,
     write: IDWriteFactory,
     text_family: HSTRING,
     icon_family: HSTRING,
@@ -57,32 +59,47 @@ pub struct Gfx {
     bitmaps: RefCell<HashMap<u64, ID2D1Bitmap>>,
 }
 
+/// The Direct3D device and the Direct2D device on it: the graphics card, else drawn by the processor.
+fn devices() -> Result<(ID3D11Device, ID2D1Device)> {
+    let mut d3d = None;
+    for kind in [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] {
+        // SAFETY: plain creation, the result goes into a local value.
+        let made = unsafe {
+            D3D11CreateDevice(
+                None,
+                kind,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut d3d),
+                None,
+                None,
+            )
+        };
+        if made.is_ok() {
+            break;
+        }
+    }
+    let d3d: ID3D11Device = d3d.ok_or_else(windows::core::Error::from_thread)?;
+    // SAFETY: a COM call on a live object.
+    let device = unsafe { D2D1CreateDevice(&d3d.cast::<IDXGIDevice>()?, None)? };
+    Ok((d3d, device))
+}
+
+/// The errors of a device lost: the GPU was reset (a new driver, a crash of the driver, the card woke up).
+pub(crate) fn device_lost(e: &windows::core::Error) -> bool {
+    matches!(
+        e.code().0 as u32,
+        0x887A_0005 | 0x887A_0006 | 0x887A_0007 | 0x887A_0020 | 0x8899_000C
+    )
+}
+
 impl Gfx {
     pub fn new() -> Result<Gfx> {
-        let mut d3d = None;
-        for kind in [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] {
-            // SAFETY: plain creation, the result goes into a local value.
-            let made = unsafe {
-                D3D11CreateDevice(
-                    None,
-                    kind,
-                    HMODULE::default(),
-                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                    None,
-                    D3D11_SDK_VERSION,
-                    Some(&mut d3d),
-                    None,
-                    None,
-                )
-            };
-            if made.is_ok() {
-                break;
-            }
-        }
-        let d3d: ID3D11Device = d3d.ok_or_else(windows::core::Error::from_thread)?;
+        let (d3d, device) = devices()?;
         // SAFETY: COM calls on live objects.
         unsafe {
-            let device = D2D1CreateDevice(&d3d.cast::<IDXGIDevice>()?, None)?;
             let write: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let mut fonts: Option<IDWriteFontCollection> = None;
             write.GetSystemFontCollection(&mut fonts, false)?;
@@ -100,7 +117,8 @@ impl Gfx {
             Ok(Gfx {
                 text_family: first("Segoe UI Variable Text", "Segoe UI"),
                 icon_family: first("Segoe Fluent Icons", "Segoe MDL2 Assets"),
-                device,
+                device: RefCell::new(device),
+                d3d: RefCell::new(d3d),
                 write,
                 formats: RefCell::default(),
                 bitmaps: RefCell::default(),
@@ -108,8 +126,23 @@ impl Gfx {
         }
     }
 
-    pub(crate) fn device(&self) -> &ID2D1Device {
-        &self.device
+    pub(crate) fn device(&self) -> ID2D1Device {
+        self.device.borrow().clone()
+    }
+
+    /// The GPU was reset since the devices were made: what was drawn on them is gone.
+    pub(crate) fn lost(&self) -> bool {
+        // SAFETY: a call on a live object.
+        unsafe { self.d3d.borrow().GetDeviceRemovedReason().is_err() }
+    }
+
+    /// New devices after the GPU was reset; the bitmaps of the old ones go.
+    pub(crate) fn renew(&self) -> Result<()> {
+        let (d3d, device) = devices()?;
+        *self.d3d.borrow_mut() = d3d;
+        *self.device.borrow_mut() = device;
+        self.bitmaps.borrow_mut().clear();
+        Ok(())
     }
 
     fn format(&self, font: Font, size: f32) -> Result<IDWriteTextFormat> {
@@ -230,6 +263,7 @@ impl Gfx {
         unsafe {
             let ctx = self
                 .device
+                .borrow()
                 .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
             let target = ctx.CreateBitmap(size, None, 0, &bitmap(D2D1_BITMAP_OPTIONS_TARGET))?;
             ctx.SetTarget(&target);

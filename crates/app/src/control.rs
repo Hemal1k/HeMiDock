@@ -11,6 +11,7 @@ use shell::programs;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 use system::power::Mode as PowerMode;
 use system::radios::Kind as Radio;
 use system::{Status, Watch};
@@ -20,6 +21,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::core::{Interface, Result};
 use windows_numerics::Vector2;
 
+/// How long a slider let go shows its own level before the one read from Windows.
+const SETTLE: Duration = Duration::from_millis(1500);
 const WIDTH: f32 = 372.0;
 const PAD: f32 = 14.0;
 const GAP: f32 = 10.0;
@@ -1140,6 +1143,8 @@ pub struct Control {
     surface: Cell<(f32, f32)>,
     /// The slider dragged now and its level.
     dragged: Cell<Option<(Spot, f32)>>,
+    /// The slider let go and its level, shown until Windows tells it back (else it jumped to the level read before).
+    settling: Cell<Option<(Spot, f32, Instant)>>,
     /// The brightness read on a thread of its own when the window opens.
     light_came: Arc<Mutex<Option<LightNow>>>,
     /// The brightness to set when the slider settles.
@@ -1216,6 +1221,7 @@ impl Control {
             room: Cell::default(),
             surface: Cell::default(),
             dragged: Cell::default(),
+            settling: Cell::default(),
             light_came: Arc::default(),
             light_wish: Cell::default(),
             media_came: Arc::default(),
@@ -1420,6 +1426,7 @@ impl Control {
         self.at.set(at);
         self.hot.set(None);
         self.dragged.set(None);
+        self.settling.set(None);
         *self.page.borrow_mut() = None;
         *self.wifi.borrow_mut() = None;
         *self.bluetooth.borrow_mut() = None;
@@ -1460,7 +1467,7 @@ impl Control {
             page.follow(radio);
         }
         // not while a slider moves: each step of it is a change
-        if self.page.borrow().is_some() && self.dragged.get().is_none() {
+        if self.page.borrow().is_some() && self.held().is_none() {
             self.read_devices();
         }
         if self.height() == before {
@@ -1816,7 +1823,7 @@ impl Control {
         let lit = |spot: Spot, r: Rect| {
             hot.fill(p, spot, r, 4.0, c.hover);
         };
-        let dragged = self.dragged.get();
+        let dragged = self.held();
         lit(Spot::Back, f.back);
         p.glyph('\u{E72B}', f.back, 14.0, c.text);
         let title = Rect::new(f.back.x + f.back.w + 8.0, PAD, 200.0, 32.0);
@@ -2028,7 +2035,7 @@ impl Control {
                 Spot::List(s) => Some(s),
                 _ => None,
             });
-            let dragged = match self.dragged.get() {
+            let dragged = match self.held() {
                 Some((Spot::List(_), v)) => Some(v),
                 _ => None,
             };
@@ -2285,7 +2292,7 @@ impl Control {
             lit(Spot::SoundMore, s.more);
             p.glyph('\u{E76C}', s.more, 14.0, c.text);
             lit(Spot::Mute, s.mute);
-            let volume = match self.dragged.get() {
+            let volume = match self.held() {
                 Some((Spot::Slider, v)) => v,
                 _ => level.volume,
             };
@@ -2340,7 +2347,7 @@ impl Control {
                 wifi::paint_switch(p, switch, on, hot.is(Spot::AutoLight), c);
             }
             let (sun, slider, value) = light_parts(r);
-            let level = match self.dragged.get() {
+            let level = match self.held() {
                 Some((Spot::Light, v)) => v,
                 _ => f32::from(level) / 100.0,
             };
@@ -2398,7 +2405,7 @@ impl Control {
                 p.glyph(glyph, b, 16.0, c.text);
             }
             if let (Some((slider, times)), Some((at, length))) = (m.timeline, playing.position()) {
-                let at = match self.dragged.get() {
+                let at = match self.held() {
                     Some((Spot::Seek, level)) => f64::from(level) * length,
                     _ => at,
                 };
@@ -2761,6 +2768,7 @@ impl Control {
         self.window.stop_timer(SECOND_TIMER);
         self.window.release_capture();
         self.dragged.set(None);
+        self.settling.set(None);
         self.window.hide();
     }
 
@@ -3164,6 +3172,16 @@ impl Control {
         }
     }
 
+    /// The slider dragged now, or the one let go a moment ago (`settling`), and its level.
+    fn held(&self) -> Option<(Spot, f32)> {
+        self.dragged.get().or_else(|| {
+            self.settling
+                .get()
+                .filter(|(.., t)| t.elapsed() < SETTLE)
+                .map(|(s, l, _)| (s, l))
+        })
+    }
+
     /// The slider settled: the displays get the brightness.
     fn set_light(&self) {
         self.window.stop_timer(LIGHT_TIMER);
@@ -3293,6 +3311,7 @@ impl Handler for Control {
             Event::Up(Button::Left, x, y) => {
                 if let Some((spot, level)) = self.dragged.take() {
                     self.window.release_capture();
+                    self.settling.set(Some((spot, level, Instant::now())));
                     // the player gets the place when the hand lets go
                     let length = self
                         .state

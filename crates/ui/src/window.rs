@@ -16,7 +16,9 @@ use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
-use windows::Win32::System::WinRT::Composition::{ICompositorDesktopInterop, ICompositorInterop};
+use windows::Win32::System::WinRT::Composition::{
+    ICompositionGraphicsDeviceInterop, ICompositorDesktopInterop, ICompositorInterop,
+};
 use windows::Win32::System::WinRT::{
     CreateDispatcherQueueController, DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT, DispatcherQueueOptions,
 };
@@ -66,7 +68,7 @@ impl Ui {
             let compositor = Compositor::new()?;
             let gfx = Gfx::new()?;
             let interop: ICompositorInterop = compositor.cast()?;
-            let graphics = interop.CreateGraphicsDevice(gfx.device())?;
+            let graphics = interop.CreateGraphicsDevice(&gfx.device())?;
             Ok(Rc::new(Ui {
                 gfx,
                 compositor,
@@ -157,6 +159,41 @@ impl Ui {
         for h in all {
             // SAFETY: a message without pointers; it fails for a window that is gone.
             unsafe { SendMessageW(HWND(h as *mut _), WM_SETTINGCHANGE, None, None) };
+        }
+    }
+
+    /// The GPU was reset (a new driver, a crash of the driver): new devices for the compositor and every window
+    /// drawn again; without this the windows stayed empty (the user, 2026-12-14). Looked at every second by the dock
+    /// (a cheap call) and when a drawing fails. True when it was renewed.
+    pub fn recover_if_lost(&self) -> bool {
+        if !self.gfx.lost() {
+            return false;
+        }
+        self.renew();
+        true
+    }
+
+    /// New devices now, and every window drawn again: by a posted message, never inside the drawing that failed.
+    pub(crate) fn renew(&self) {
+        let renewed = self.gfx.renew().and_then(|()| {
+            let interop: ICompositionGraphicsDeviceInterop = self.graphics.cast()?;
+            // SAFETY: a COM call on live objects.
+            unsafe { interop.SetRenderingDevice(&self.gfx.device()) }
+        });
+        if renewed.is_err() {
+            return;
+        }
+        let all = self.windows.borrow().clone();
+        for h in all {
+            // SAFETY: a message without pointers; it fails for a window that is gone.
+            let _ = unsafe {
+                PostMessageW(
+                    Some(HWND(h as *mut _)),
+                    WM_SETTINGCHANGE,
+                    WPARAM(0),
+                    LPARAM(0),
+                )
+            };
         }
     }
 

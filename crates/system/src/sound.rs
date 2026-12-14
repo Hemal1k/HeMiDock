@@ -27,7 +27,8 @@ struct Listener(Sender<Ask>);
 
 impl IAudioEndpointVolumeCallback_Impl for Listener_Impl {
     fn OnNotify(&self, _: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> Result<()> {
-        let _ = self.0.send(Ask::Read);
+        // only the volume is read again: a slider sends many levels
+        let _ = self.0.send(Ask::Sound);
         Ok(())
     }
 }

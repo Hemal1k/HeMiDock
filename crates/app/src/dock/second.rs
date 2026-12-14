@@ -816,6 +816,7 @@ impl SecondDock {
                     self.tray_drag.set(Some(TrayDrag {
                         icon: i,
                         from: self.along(x, y),
+                        at: crate::tray::cursor(),
                         moving: false,
                     }));
                     self.window.capture();

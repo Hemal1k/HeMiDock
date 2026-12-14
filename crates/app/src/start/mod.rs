@@ -624,6 +624,9 @@ pub struct Start {
     prompt: Rc<crate::prompt::Prompt>,
     model: RefCell<Model>,
     loaded: Loaded,
+    /// When the list of the apps was read last, and whether it is being read now (`read_apps_again`).
+    apps_read: Cell<Instant>,
+    apps_reading: Arc<std::sync::atomic::AtomicBool>,
     settings: RefCell<Settings>,
     field: RefCell<TextField>,
     back: RefCell<Option<Layer>>,
@@ -760,6 +763,8 @@ impl Start {
                 ..Model::default()
             }),
             loaded,
+            apps_read: Cell::new(Instant::now()),
+            apps_reading: Arc::default(),
             settings: RefCell::default(),
             field: RefCell::default(),
             back: RefCell::default(),
@@ -929,6 +934,7 @@ impl Start {
         // the files read last time show at once; the new ones come a moment later
         self.read_recent(settings);
         self.take_loaded();
+        self.read_apps_again();
         crate::diag::timed("Start", "drawing Start", 30, || self.place(at))?;
         // the whole window with its glass, frame and shadow, from further than the flyouts, as Start of Windows 11
         let from = self.side.get().come_from(40.0 * self.window.scale());
@@ -1314,13 +1320,42 @@ impl Start {
         };
     }
 
+    /// The list of the apps read again on a thread when Start opens (at most every 20 s): apps installed or
+    /// uninstalled since come and go (the user, 2026-12-14: Apple Devices stayed after it was uninstalled). It comes
+    /// with `take_loaded`; the list known until then shows meanwhile.
+    fn read_apps_again(&self) {
+        use std::sync::atomic::Ordering;
+        if self.apps_read.get().elapsed() < Duration::from_secs(20)
+            || self.apps_reading.swap(true, Ordering::AcqRel)
+        {
+            return;
+        }
+        self.apps_read.set(Instant::now());
+        let (into, waker, reading) = (
+            self.loaded.clone(),
+            self.window.waker(),
+            self.apps_reading.clone(),
+        );
+        std::thread::spawn(move || {
+            let all = catalog::load();
+            *into.lock().unwrap_or_else(PoisonError::into_inner) = Some(all);
+            reading.store(false, Ordering::Release);
+            waker.wake();
+        });
+    }
+
     fn take_loaded(&self) {
         let all = self
             .loaded
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        if let Some((apps, folders)) = all {
+        // read again and the same: nothing to change
+        let same = all.as_ref().is_some_and(|(apps, folders)| {
+            let m = self.model.borrow();
+            m.loaded && m.apps == *apps && m.folders == *folders
+        });
+        if let Some((apps, folders)) = all.filter(|_| !same) {
             let mut m = self.model_mut();
             m.apps = apps;
             m.folders = folders;

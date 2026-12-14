@@ -294,7 +294,9 @@ fn start(o: Options) -> Result<ExitCode> {
     if o.tray {
         let pins = std::fs::read_to_string(folder.join("tray.json"));
         let pins = pins.ok().and_then(|t| config::tray::read(&t));
-        dock.start_tray(pins.unwrap_or_default())?;
+        let hidden = std::fs::read_to_string(folder.join("tray-hidden.json"));
+        let hidden = hidden.ok().and_then(|t| config::tray::read(&t));
+        dock.start_tray(pins.unwrap_or_default(), hidden.unwrap_or_default())?;
     }
     // the first start: the guide over the dock, so a look chosen in it shows at once
     if let Err(e) = dock.guide_if_first() {

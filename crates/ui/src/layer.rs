@@ -94,6 +94,17 @@ impl Layer {
     }
 
     pub fn draw(&self, ui: &Ui, draw: impl FnOnce(&Painter)) -> Result<()> {
+        let drawn = self.draw_now(ui, draw);
+        // the GPU was reset: new devices, and all is drawn again a moment later
+        if let Err(e) = &drawn
+            && crate::gfx::device_lost(e)
+        {
+            ui.renew();
+        }
+        drawn
+    }
+
+    fn draw_now(&self, ui: &Ui, draw: impl FnOnce(&Painter)) -> Result<()> {
         let interop: ICompositionDrawingSurfaceInterop = self.surface.cast()?;
         let mut at = POINT::default();
         // SAFETY: COM calls on live objects; EndDraw always follows a successful BeginDraw.

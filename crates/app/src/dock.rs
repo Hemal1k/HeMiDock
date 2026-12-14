@@ -701,8 +701,6 @@ struct Layers {
     glide: Vec<(String, Vector2)>,
     /// Where a dragged icon goes.
     line: Layer,
-    /// A dragged icon of the notification area, with the mouse.
-    ghost: Layer,
     /// The tray icons and the arrow.
     tray: Layer,
     status: Option<Layer>,
@@ -732,6 +730,8 @@ pub struct TrayParts {
     clicks: Clicks,
     /// Identifiers of the icons outside the arrow.
     pins: RefCell<Vec<String>>,
+    /// The order of the icons under the arrow (`tray-hidden.json`).
+    hidden: RefCell<Vec<String>>,
 }
 
 pub struct Dock {
@@ -829,6 +829,8 @@ pub struct Dock {
     tray_on_arrow: Cell<bool>,
     /// An icon dragged out of the window of the hidden icons is over the area: it has a place of its own there.
     tray_incoming: Cell<bool>,
+    /// A dragged tray icon is on the arrow: the window of the hidden icons opens in a moment.
+    tray_arrow_wait: Cell<bool>,
     /// Edit mode: a grip or an empty place of the dock held.
     sizing: Cell<Option<sizing::Sizing>>,
     /// Icons of web pins that came from their sites: the shortcut and its picture.
@@ -892,6 +894,19 @@ const SOON: usize = 2;
 const FIRST: usize = 12;
 /// A frame of the tray icons gliding aside for a dragged one.
 const TRAY_GLIDE: usize = 13;
+/// A dragged tray icon held on the arrow opens the window of the hidden icons.
+const TRAY_ARROW: usize = 15;
+/// The clock, at the start of each second.
+const CLOCK: usize = 16;
+
+/// Milliseconds to the next full second of the clock of Windows (a little after it; never so short that the timer
+/// would become a timer of the frames, `Window::timer`).
+fn to_next_second() -> u32 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    (1000 - now.subsec_millis() + 5).max(40)
+}
 /// Looks whether the glass of the dock came (`check_glass`).
 const GLASS: usize = 14;
 /// When the glass is looked at: after the dock was shown the first time, then that much later each time (ms).
@@ -1014,6 +1029,7 @@ impl Dock {
             tray_shift: RefCell::default(),
             tray_on_arrow: Cell::default(),
             tray_incoming: Cell::default(),
+            tray_arrow_wait: Cell::default(),
             sizing: Cell::default(),
             web_icons: Default::default(),
             running_order: RefCell::default(),
@@ -1222,12 +1238,13 @@ impl Dock {
         dock.build()?;
         dock.window.timer(FIRST, 100);
         dock.window.timer(TICK, 1000);
+        dock.window.timer(CLOCK, to_next_second());
         crate::diag::watch_ui(dock.window.hwnd().0 as isize);
         Ok(dock)
     }
 
     /// Takes the tray icons over from Explorer.
-    pub fn start_tray(&self, pins: Vec<String>) -> Result<()> {
+    pub fn start_tray(&self, pins: Vec<String>, hidden: Vec<String>) -> Result<()> {
         let waker = self.window.waker();
         let tray = Rc::new(Tray::new(&self.tasks, move || waker.wake())?);
         *self.tray.borrow_mut() = Some(Rc::new(TrayParts {
@@ -1235,6 +1252,7 @@ impl Dock {
             tray,
             clicks: Clicks::default(),
             pins: RefCell::new(pins),
+            hidden: RefCell::new(hidden),
         }));
         // an icon of the window of the hidden icons dragged out, or Ctrl + clicked
         let me = self.me.get().cloned().unwrap_or_default();
@@ -1246,13 +1264,14 @@ impl Dock {
             });
             let me = self.me.get().cloned().unwrap_or_default();
             t.overflow.set_on_drag(move |icon, at| {
-                match me.upgrade().map(|d| d.hidden_icon_over(&icon, at)) {
-                    Some(Ok(shown)) => shown,
-                    Some(Err(e)) => {
-                        crate::diag::error("tray", &e.to_string());
-                        false
-                    }
-                    None => false,
+                if let Some(Err(e)) = me.upgrade().map(|d| d.hidden_icon_over(&icon, at)) {
+                    crate::diag::error("tray", &e.to_string());
+                }
+            });
+            let me = self.me.get().cloned().unwrap_or_default();
+            t.overflow.set_on_order(move |icons| {
+                if let Some(d) = me.upgrade() {
+                    d.order_hidden(&icons);
                 }
             });
         }
@@ -1280,7 +1299,7 @@ impl Dock {
                 &t.tray,
                 &look.settings,
                 apart,
-                &t.pins.borrow(),
+                (&t.pins.borrow(), &t.hidden.borrow()),
                 px,
                 &self.items(),
             );
@@ -2373,10 +2392,6 @@ impl Dock {
             (Some(a), Some(b)) => Some(add(Rect::new(a.x, a.y, b.x + b.w - a.x, b.y + b.h - a.y))?),
             _ => None,
         };
-        // over all the rest
-        let cell = look.sizes.tray_icon + 10.0;
-        let ghost = add(Rect::new(0.0, 0.0, cell, cell))?;
-        ghost.visual()?.SetOpacity(0.0)?;
         // the names of the places, and the glide from the old ones
         let mut named: Vec<(String, Visual, Vector2)> = vec![];
         let at = |l: &Layer, r: Rect| l.pixel_place(r.x, r.y);
@@ -2423,7 +2438,6 @@ impl Dock {
         *self.layers.borrow_mut() = Some(Rc::new(Layers {
             app_marks,
             glide,
-            ghost,
             desks,
             monitor,
             keys,
@@ -2760,6 +2774,37 @@ impl Dock {
         let icon = shell_icon(shell::recycle_bin::ICON, px).ok().map(Rc::new);
         *self.bin.borrow_mut() = (n, icon);
         self.draw_buttons()
+    }
+
+    /// The clock at the start of each second (the timer of the clock is set again to the next full second, so the
+    /// minute changes with Windows and not up to a second later); drawn only when its text changed.
+    fn clock_tick(&self) -> Result<()> {
+        self.window.timer(CLOCK, to_next_second());
+        if !self.look().tick() {
+            return Ok(());
+        }
+        // another width of the clock moves everything
+        let items = self.items();
+        let (tray, arrow) = (
+            self.tray_count(items.pinned.len()),
+            self.arrow_shown(!items.hidden.is_empty()),
+        );
+        let gfx = self.window.ui().gfx();
+        let (screen, scale) = monitor_bounds(self.monitor());
+        let places = self.look().places(
+            gfx,
+            tray,
+            arrow,
+            &self.signs.borrow(),
+            self.texts_width(),
+            self.desks_shown(),
+            (screen.right - screen.left) as f32 / scale,
+        );
+        if self.layers().is_some_and(|l| l.places == places) {
+            self.draw_clock()
+        } else {
+            self.build()
+        }
     }
 
     fn draw_clock(&self) -> Result<()> {
@@ -4923,7 +4968,7 @@ impl Dock {
                 if self.move_edit()? {
                     return Ok(());
                 }
-                if self.tray_drag_to(self.along(x, y), self.hides_tray_icon(x, y))? {
+                if self.tray_drag_to(x, y)? {
                     return Ok(());
                 }
                 if self.drag_to(self.along(x, y))? && self.drag.get().is_some_and(|d| d.moving) {
@@ -4966,6 +5011,7 @@ impl Dock {
                     self.tray_drag.set(Some(tray_drag::TrayDrag {
                         icon: i,
                         from: self.along(x, y),
+                        at: cursor(),
                         moving: false,
                     }));
                     self.window.capture();
@@ -5001,11 +5047,7 @@ impl Dock {
                 Ok(())
             }
             Event::Up(Button::Left, _, _) if self.release_edit()? => Ok(()),
-            Event::Up(Button::Left, x, y)
-                if self.tray_drop(self.along(x, y), self.hides_tray_icon(x, y))? =>
-            {
-                Ok(())
-            }
+            Event::Up(Button::Left, x, y) if self.tray_drop(x, y)? => Ok(()),
             Event::Up(Button::Left, x, y)
                 if self.drop(
                     self.along(x, y),
@@ -5082,6 +5124,7 @@ impl Dock {
                 self.update_tray()
             }
             Event::Timer(TRAY_GLIDE) => self.tray_glide(),
+            Event::Timer(TRAY_ARROW) => self.tray_arrow_held(),
             Event::Timer(GLASS) => self.check_glass(),
             Event::Timer(FIRST) => {
                 let ready = self.watch.ready() && self.resized.get().elapsed() >= FIRST_STILL;
@@ -5092,6 +5135,8 @@ impl Dock {
             }
             Event::Timer(CYCLE) => self.cycle_step(),
             Event::Timer(TICK) => {
+                // the GPU was reset (a new driver): all windows get new devices and are drawn again
+                self.window.ui().recover_if_lost();
                 // a copy: Windows can end the session in the middle of the check
                 let taskbar = self.taskbar.borrow().clone();
                 if let Some(t) = taskbar {
@@ -5103,28 +5148,28 @@ impl Dock {
                 let tick = self.ticks.get().wrapping_add(1);
                 self.ticks.set(tick);
                 if tick.is_multiple_of(5) {
-                    self.update_bin(false)?;
+                    check("tick", self.update_bin(false));
                 }
                 let late = |at: &mut Instant| at.elapsed() > Duration::from_secs(8);
                 let mut starting = self.starting.borrow_mut();
                 let gone = starting.extract_if(|_, at| late(at)).count();
                 drop(starting);
                 if gone > 0 {
-                    self.draw_marks()?;
+                    check("tick", self.draw_marks());
                 }
                 // some windows come and go without a word
                 self.soon();
                 self.apply_look();
-                self.check_full_screen()?;
-                self.update_language()?;
-                self.update_texts()?;
+                check("tick", self.check_full_screen());
+                check("tick", self.update_language());
+                check("tick", self.update_texts());
                 self.tick_weather();
                 self.start
                     .watch_clipboard(self.look().settings.search_clipboard);
                 // right after sign-in Windows may give a wrong icon for a while (File Explorer as a plain window
                 // picture), kept until a restart: the icons are read again once, a minute after the start (1.2.0)
                 if tick == 60 {
-                    self.read_icons_again()?;
+                    check("tick", self.read_icons_again());
                 }
                 if tick >= GONE_FIRST && (tick - GONE_FIRST).is_multiple_of(GONE_EVERY) {
                     self.look_for_gone_pins();
@@ -5141,7 +5186,7 @@ impl Dock {
                 if let Some(l) = crate::language::poll()
                     && l != self.look().settings.language
                 {
-                    self.change_settings(|s| s.language = l)?;
+                    check("tick", self.change_settings(|s| s.language = l));
                 }
                 // Start drawn in advance once its list of apps is read: its first opening is quick
                 if !self.start_warm.get() && tick >= 2 {
@@ -5149,38 +5194,15 @@ impl Dock {
                     self.start_warm
                         .set(self.start.warm(self.start_point(), &settings));
                 }
-                self.watch_launcher()?;
-                self.watch_own_update()?;
+                check("tick", self.watch_launcher());
+                check("tick", self.watch_own_update());
                 self.apply_toasts();
                 // windows Windows moved only for the dock go back; no outline around the windows when it is off
                 shell::window_places::apply(true, !self.look().settings.dock_outline);
                 REMOVE_READ_MAIL.store(self.look().settings.remove_read_mail, Ordering::Relaxed);
-                if !self.look().tick() {
-                    return Ok(());
-                }
-                // another width of the clock moves everything
-                let items = self.items();
-                let (tray, arrow) = (
-                    self.tray_count(items.pinned.len()),
-                    self.arrow_shown(!items.hidden.is_empty()),
-                );
-                let gfx = self.window.ui().gfx();
-                let (screen, scale) = monitor_bounds(self.monitor());
-                let places = self.look().places(
-                    gfx,
-                    tray,
-                    arrow,
-                    &self.signs.borrow(),
-                    self.texts_width(),
-                    self.desks_shown(),
-                    (screen.right - screen.left) as f32 / scale,
-                );
-                if self.layers().is_some_and(|l| l.places == places) {
-                    self.draw_clock()
-                } else {
-                    self.build()
-                }
+                Ok(())
             }
+            Event::Timer(CLOCK) => self.clock_tick(),
             Event::Scale => {
                 let (_, scale) = monitor_work_area(self.monitor());
                 let old = self.look();
@@ -5323,10 +5345,18 @@ fn take_request(file: &str) -> Option<String> {
     Some(text)
 }
 
+/// A step of the timer that failed goes into the log; the other steps go on (one failing step held the clock back
+/// until the mouse came, the user 2026-12-14).
+fn check(what: &str, done: Result<()>) {
+    if let Err(e) = done {
+        crate::diag::error(what, &e.to_string());
+    }
+}
+
 impl Handler for Dock {
     fn event(&self, e: Event) {
         if let Err(err) = self.handle(e) {
-            eprintln!("{e:?}: {err}");
+            crate::diag::error("dock", &format!("{e:?}: {err}"));
         }
         // a pop-up opened or closed: the presses outside are watched while one is open
         self.watch_outside();
