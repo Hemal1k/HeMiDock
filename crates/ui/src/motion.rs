@@ -2,7 +2,7 @@
 
 use windows::Foundation::TimeSpan;
 use windows::UI::Composition::{
-    CompositionEasingFunction, Compositor, ICompositionAnimationBase, Visual,
+    CompositionEasingFunction, CompositionObject, Compositor, ICompositionAnimationBase, Visual,
 };
 use windows::core::{Interface, Result, h};
 use windows_numerics::{Vector2, Vector3};
@@ -17,6 +17,70 @@ pub fn ms(ms: f32) -> TimeSpan {
 fn ease(c: &Compositor) -> Result<CompositionEasingFunction> {
     c.CreateCubicBezierEasingFunction(Vector2 { X: 0.1, Y: 0.9 }, Vector2 { X: 0.2, Y: 1.0 })?
         .cast()
+}
+
+/// The curve of the parts of a window that change their place or size together (`move_to`, `size_to`): a soft stop.
+pub(crate) fn settle_curve(c: &Compositor) -> Result<CompositionEasingFunction> {
+    c.CreateCubicBezierEasingFunction(Vector2 { X: 0.33, Y: 1.0 }, Vector2 { X: 0.68, Y: 1.0 })?
+        .cast()
+}
+
+/// The property `name` (a `Vector3` or a `Vector2`) of a visual, geometry or clip goes to `to`, from where it is now
+/// (also in the middle of another change), for `length` ms with a soft stop; without animations (0) with the next frame.
+/// Changes of the same length started together keep together: a part moved by as much as its panel the other way stands
+/// still on the screen.
+fn go<T: Interface>(object: &T, name: &str, to: Vector3, two: bool, length: f32) -> Result<()> {
+    let object: CompositionObject = object.cast()?;
+    let c = object.Compositor()?;
+    let name = windows::core::HSTRING::from(name);
+    let length = length.max(1.0);
+    if two {
+        let a = c.CreateVector2KeyFrameAnimation()?;
+        let to = Vector2 { X: to.X, Y: to.Y };
+        if length > 1.0 {
+            a.InsertExpressionKeyFrame(0.0, h!("this.StartingValue"))?;
+        } else {
+            a.InsertKeyFrame(0.0, to)?;
+        }
+        a.InsertKeyFrameWithEasingFunction(1.0, to, &settle_curve(&c)?)?;
+        a.SetDuration(ms(length))?;
+        object.StartAnimation(&name, &a)
+    } else {
+        let a = c.CreateVector3KeyFrameAnimation()?;
+        if length > 1.0 {
+            a.InsertExpressionKeyFrame(0.0, h!("this.StartingValue"))?;
+        } else {
+            a.InsertKeyFrame(0.0, to)?;
+        }
+        a.InsertKeyFrameWithEasingFunction(1.0, to, &settle_curve(&c)?)?;
+        a.SetDuration(ms(length))?;
+        object.StartAnimation(&name, &a)
+    }
+}
+
+/// The place of a visual (pixels) goes to `to` (`go`).
+pub fn move_to(v: &Visual, x: f32, y: f32, length: f32) -> Result<()> {
+    go(v, "Offset", Vector3 { X: x, Y: y, Z: 0.0 }, false, length)
+}
+
+/// The size of a visual, a geometry or a clip (pixels) goes to `w` × `h` (`go`).
+pub fn size_to<T: Interface>(object: &T, w: f32, h: f32, length: f32) -> Result<()> {
+    go(object, "Size", Vector3 { X: w, Y: h, Z: 0.0 }, true, length)
+}
+
+/// Fades to `to` from where it is now, for `length` ms (0: with the next frame).
+pub fn fade_to(v: &Visual, to: f32, length: f32) -> Result<()> {
+    let c = v.Compositor()?;
+    let a = c.CreateScalarKeyFrameAnimation()?;
+    let length = length.max(1.0);
+    if length > 1.0 {
+        a.InsertExpressionKeyFrame(0.0, h!("this.StartingValue"))?;
+    } else {
+        a.InsertKeyFrame(0.0, to)?;
+    }
+    a.InsertKeyFrameWithEasingFunction(1.0, to, &settle_curve(&c)?)?;
+    a.SetDuration(ms(length))?;
+    v.StartAnimation(h!("Opacity"), &a)
 }
 
 /// Comes in: moved by `from` (pixels) and transparent at first, to its place `to`. Without animations (length 0) at once.

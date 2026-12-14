@@ -25,7 +25,7 @@ use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::Ime::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{BOOL, HSTRING, Interface, PCWSTR, Result, w};
+use windows::core::{BOOL, HSTRING, Interface, PCWSTR, Result, h, w};
 use windows_numerics::Vector2;
 
 /// What all windows of the thread share.
@@ -248,9 +248,13 @@ pub struct Window {
     ui: Rc<Ui>,
     kind: WindowKind,
     scale: Cell<f32>,
+    /// The root of the window: its panel (`root`) and the shadow of the panel.
+    stage: ContainerVisual,
     root: ContainerVisual,
     content: ContainerVisual,
     back: SpriteVisual,
+    /// A window bigger than what it shows (`use_panel`).
+    panel: RefCell<Option<Panel>>,
     /// The own rounded corners and outline (`set_shape`), sized with the window.
     shape: RefCell<Option<Shape>>,
     _target: DesktopWindowTarget,
@@ -280,6 +284,21 @@ struct Shape {
     clip: CompositionRoundedRectangleGeometry,
     outline: Option<(ShapeVisual, CompositionRoundedRectangleGeometry)>,
 }
+
+/// What a window bigger than it shows (`use_panel`) shows: its panel, which the compositor moves and sizes.
+struct Panel {
+    /// Where the panel goes (pixels of the window).
+    to: RECT,
+    /// Where the window takes the mouse (its region): the panel with its shadow; while it changes, also where it was.
+    region: RECT,
+    /// The shadow around the panel: Windows casts none for a window with a region.
+    shadow: Option<SpriteVisual>,
+    /// The room of the shadow around the panel (pixels).
+    margin: i32,
+}
+
+/// The panel changed (`set_panel`): the region of the window goes back to the panel when the change is over.
+const PANEL_TIMER: usize = 0x4850_414E;
 
 #[derive(Clone, Copy)]
 struct Coming {
@@ -378,6 +397,60 @@ fn frame_came(window: HWND, id: usize) -> bool {
     let mut all = frames().all.lock().unwrap_or_else(PoisonError::into_inner);
     all.1.retain(|k| *k != key);
     all.0.contains(&key)
+}
+
+/// The room the shadow of a panel takes around it at `scale` (pixels): the window is that much bigger than its panel.
+pub fn panel_room(scale: f32) -> i32 {
+    (18.0 * scale).round() as i32
+}
+
+/// `r` bigger by `by` on each side.
+fn grown(r: RECT, by: i32) -> RECT {
+    RECT {
+        left: r.left - by,
+        top: r.top - by,
+        right: r.right + by,
+        bottom: r.bottom + by,
+    }
+}
+
+fn union(a: RECT, b: RECT) -> RECT {
+    if a == RECT::default() {
+        return b;
+    }
+    RECT {
+        left: a.left.min(b.left),
+        top: a.top.min(b.top),
+        right: a.right.max(b.right),
+        bottom: a.bottom.max(b.bottom),
+    }
+}
+
+/// The picture of a soft shadow around a rounded rectangle: `margin` pixels of it on each side, the corners rounded by
+/// `radius`, nothing under the rectangle itself; black of `strength` at its edge, fading out.
+fn shadow_pixels(margin: f32, radius: f32, strength: f32) -> crate::Pixels {
+    let n = (2.0 * (margin + radius.ceil()) + 2.0) as u32;
+    let half = n as f32 / 2.0;
+    let inner = half - margin;
+    let mut data = vec![0u8; (n * n * 4) as usize];
+    for y in 0..n {
+        for x in 0..n {
+            // the distance from the rounded rectangle, outside of it
+            let (px, py) = ((x as f32 + 0.5 - half).abs(), (y as f32 + 0.5 - half).abs());
+            let (qx, qy) = (px - (inner - radius), py - (inner - radius));
+            let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
+            let d = outside + qx.max(qy).min(0.0) - radius;
+            if d <= 0.0 {
+                continue;
+            }
+            let t = (d / margin).min(1.0);
+            let alpha = strength * (1.0 - t).powf(2.2);
+            let i = ((y * n + x) * 4) as usize;
+            // premultiplied black: only the alpha
+            data[i + 3] = (alpha * 255.0).round() as u8;
+        }
+    }
+    crate::Pixels::new(n, n, data)
 }
 
 fn ease_out(t: f32) -> f32 {
@@ -506,7 +579,10 @@ impl Window {
             content.SetRelativeSizeAdjustment(full)?;
             root.Children()?.InsertAtTop(&back)?;
             root.Children()?.InsertAtTop(&content)?;
-            target.SetRoot(&root)?;
+            let stage = c.CreateContainerVisual()?;
+            stage.SetRelativeSizeAdjustment(full)?;
+            stage.Children()?.InsertAtTop(&root)?;
+            target.SetRoot(&stage)?;
             let window = Rc::new(Window {
                 hwnd,
                 ui: ui.clone(),
@@ -517,9 +593,11 @@ impl Window {
                 opened: Cell::new(None),
                 bounced: Cell::new(false),
                 scale: Cell::new(GetDpiForWindow(hwnd) as f32 / 96.0),
+                stage,
                 root,
                 content,
                 back,
+                panel: RefCell::default(),
                 shape: RefCell::default(),
                 _target: target,
                 handler: RefCell::default(),
@@ -686,7 +764,8 @@ impl Window {
         if self.kind.framed() {
             return Ok(());
         }
-        let round = if self.ui.shadow.get() {
+        // a panel rounds itself and casts its own shadow
+        let round = if self.ui.shadow.get() && self.panel.borrow().is_none() {
             DWMWCP_ROUNDSMALL
         } else {
             DWMWCP_DONOTROUND
@@ -758,6 +837,10 @@ impl Window {
     fn size_shape(&self) {
         let shape = self.shape.borrow();
         let Some(s) = shape.as_ref() else { return };
+        if self.panel.borrow().is_some() {
+            let _ = self.follow_panel(s);
+            return;
+        }
         let mut r = RECT::default();
         // SAFETY: a local struct.
         let _ = unsafe { GetClientRect(self.hwnd, &mut r) };
@@ -786,23 +869,207 @@ impl Window {
     fn read_scale(&self) {
         // SAFETY: a call on the own window.
         let dpi = unsafe { GetDpiForWindow(self.hwnd) };
-        self.scale.set(dpi as f32 / 96.0);
+        let old = self.scale.replace(dpi as f32 / 96.0);
+        // the shadow of a panel has its size in pixels
+        if old != self.scale.get() {
+            let _ = self.make_shadow();
+        }
     }
 
-    /// The inside of the window in points.
+    /// The window becomes bigger than what it shows: its glass, corners, outline and content are a panel in it, which
+    /// `set_panel` places; the compositor moves and sizes it smoothly on its own, while the window itself stays where it
+    /// is. Moving and sizing the window for each frame came unevenly (the window and its content were not drawn in the
+    /// same frame). The rest of the window is transparent and lets the mouse through (its region); the panel casts its
+    /// own shadow, as Windows casts none for it.
+    pub fn use_panel(&self) -> Result<()> {
+        if self.panel.borrow().is_some() || self.kind.framed() {
+            return Ok(());
+        }
+        self.root.SetRelativeSizeAdjustment(Vector2::default())?;
+        self.root.SetSize(Vector2::default())?;
+        *self.panel.borrow_mut() = Some(Panel {
+            to: RECT::default(),
+            region: RECT::default(),
+            shadow: None,
+            margin: 0,
+        });
+        let shape = self
+            .shape
+            .borrow()
+            .as_ref()
+            .map(|s| (s.radius, s.outline.is_some()));
+        let (radius, line) = shape.unwrap_or((8.0, true));
+        // a new shape: its clip and outline follow the panel
+        *self.shape.borrow_mut() = None;
+        self.set_shape(radius, line)?;
+        self.make_shadow()
+    }
+
+    /// The room the shadow of a panel takes around it (pixels): the window is that much bigger than the panel.
+    pub fn panel_margin(&self) -> i32 {
+        self.panel.borrow().as_ref().map_or(0, |p| p.margin)
+    }
+
+    /// Where the panel goes (pixels of the window): from where it is now, for `length` ms (0: at once). Only while the
+    /// window is shown it changes gradually.
+    pub fn set_panel(&self, to: RECT, length: f32) -> Result<()> {
+        let shown = self.visible();
+        let (region, animate) = {
+            let mut panel = self.panel.borrow_mut();
+            let Some(p) = panel.as_mut() else {
+                return Ok(());
+            };
+            if p.to == to && p.region != RECT::default() {
+                return Ok(());
+            }
+            let wide = grown(to, p.margin);
+            let animate = length > 0.0 && shown && p.to != RECT::default();
+            let region = if animate { union(p.region, wide) } else { wide };
+            p.to = to;
+            let changed = region != p.region;
+            p.region = region;
+            (changed.then_some(region), animate)
+        };
+        if let Some(r) = region {
+            self.set_region(r);
+        }
+        let length = if animate { length } else { 0.0 };
+        let root: Visual = self.root.cast()?;
+        crate::motion::move_to(&root, to.left as f32, to.top as f32, length)?;
+        crate::motion::size_to(
+            &root,
+            (to.right - to.left) as f32,
+            (to.bottom - to.top) as f32,
+            length,
+        )?;
+        if animate {
+            self.timer(PANEL_TIMER, length as u32 + 40);
+        }
+        Ok(())
+    }
+
+    /// The change of the panel is over: the window takes the mouse only on the panel and its shadow again.
+    fn panel_settled(&self) {
+        self.stop_timer(PANEL_TIMER);
+        let region = {
+            let mut panel = self.panel.borrow_mut();
+            let Some(p) = panel.as_mut() else { return };
+            let wide = grown(p.to, p.margin);
+            (p.region != wide).then(|| {
+                p.region = wide;
+                wide
+            })
+        };
+        if let Some(r) = region {
+            self.set_region(r);
+        }
+    }
+
+    fn set_region(&self, r: RECT) {
+        // SAFETY: the region belongs to the window after the call.
+        unsafe {
+            let region = CreateRectRgn(r.left, r.top, r.right, r.bottom);
+            SetWindowRgn(self.hwnd, Some(region), true);
+        }
+    }
+
+    /// The clip and the outline of a panel take its size in each frame, on the compositor.
+    fn follow_panel(&self, s: &Shape) -> Result<()> {
+        let radius = s.radius * self.scale.get();
+        s.clip.SetCornerRadius(Vector2 {
+            X: radius,
+            Y: radius,
+        })?;
+        let c = self.ui.compositor();
+        let size = c.CreateExpressionAnimationWithExpression(h!("host.Size"))?;
+        size.SetReferenceParameter(h!("host"), &self.root)?;
+        s.clip.StartAnimation(h!("Size"), &size)?;
+        if let Some((_, g)) = &s.outline {
+            g.SetOffset(Vector2 { X: 0.5, Y: 0.5 })?;
+            let inner = (radius - 0.5).max(0.0);
+            g.SetCornerRadius(Vector2 { X: inner, Y: inner })?;
+            let size =
+                c.CreateExpressionAnimationWithExpression(h!("host.Size - Vector2(1, 1)"))?;
+            size.SetReferenceParameter(h!("host"), &self.root)?;
+            g.StartAnimation(h!("Size"), &size)?;
+        }
+        Ok(())
+    }
+
+    /// The shadow of a panel: a soft dark edge drawn once and stretched around the panel (a nine-grid without its
+    /// middle, so glass that lets light through stays clear), following the panel on the compositor.
+    fn make_shadow(&self) -> Result<()> {
+        let mut panel = self.panel.borrow_mut();
+        let Some(p) = panel.as_mut() else {
+            return Ok(());
+        };
+        if let Some(old) = p.shadow.take() {
+            self.stage.Children()?.Remove(&old)?;
+        }
+        let s = self.scale.get();
+        p.margin = panel_room(s);
+        if !self.ui.shadow.get() {
+            return Ok(());
+        }
+        let radius = self.shape.borrow().as_ref().map_or(8.0, |sh| sh.radius) * s;
+        let m = p.margin as f32;
+        let strength = if self.ui.palette().light { 0.13 } else { 0.38 };
+        let pixels = shadow_pixels(m, radius, strength);
+        let n = pixels.w as f32;
+        let layer = crate::Layer::new(&self.ui, n, n, 1.0)?;
+        layer.draw(&self.ui, |painter| {
+            painter.picture(&pixels, Rect::new(0.0, 0.0, n, n));
+        })?;
+        let c = self.ui.compositor();
+        let grid = c.CreateNineGridBrush()?;
+        grid.SetSource(&c.CreateSurfaceBrushWithSurface(layer.surface())?)?;
+        grid.SetInsets(m + radius.ceil())?;
+        grid.SetIsCenterHollow(true)?;
+        let sprite = c.CreateSpriteVisual()?;
+        sprite.SetBrush(&grid)?;
+        let offset = c.CreateExpressionAnimationWithExpression(&HSTRING::from(format!(
+            "host.Offset - Vector3({m}, {m}, 0)"
+        )))?;
+        offset.SetReferenceParameter(h!("host"), &self.root)?;
+        sprite.StartAnimation(h!("Offset"), &offset)?;
+        let size = c.CreateExpressionAnimationWithExpression(&HSTRING::from(format!(
+            "host.Size + Vector2({}, {})",
+            2.0 * m,
+            2.0 * m
+        )))?;
+        size.SetReferenceParameter(h!("host"), &self.root)?;
+        sprite.StartAnimation(h!("Size"), &size)?;
+        self.stage.Children()?.InsertAtBottom(&sprite)?;
+        p.shadow = Some(sprite);
+        Ok(())
+    }
+
+    /// The inside of the window in points (of its panel, `use_panel`).
     pub fn client_size(&self) -> (f32, f32) {
         let mut r = RECT::default();
         // SAFETY: a local struct.
         let _ = unsafe { GetClientRect(self.hwnd, &mut r) };
+        if let Some(p) = self.panel.borrow().as_ref() {
+            r = p.to;
+        }
         let s = self.scale();
         ((r.right - r.left) as f32 / s, (r.bottom - r.top) as f32 / s)
     }
 
+    /// Where the window is on the screen (pixels); of a panel (`use_panel`), where the panel goes.
     pub fn bounds(&self) -> RECT {
         let mut r = RECT::default();
         // SAFETY: a local struct.
         let _ = unsafe { GetWindowRect(self.hwnd, &mut r) };
-        r
+        match self.panel.borrow().as_ref() {
+            Some(p) => RECT {
+                left: r.left + p.to.left,
+                top: r.top + p.to.top,
+                right: r.left + p.to.right,
+                bottom: r.top + p.to.bottom,
+            },
+            None => r,
+        }
     }
 
     pub fn show(&self) {
@@ -1129,7 +1396,16 @@ impl Window {
     /// A message of the window; None = Windows handles it.
     fn message(&self, m: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         let s = self.scale();
-        let (x, y) = (lp.0 as i16 as f32 / s, (lp.0 >> 16) as i16 as f32 / s);
+        // the mouse over a panel: in its points
+        let (ox, oy) = self
+            .panel
+            .borrow()
+            .as_ref()
+            .map_or((0, 0), |p| (p.to.left, p.to.top));
+        let (x, y) = (
+            (lp.0 as i16 as i32 - ox) as f32 / s,
+            ((lp.0 >> 16) as i16 as i32 - oy) as f32 / s,
+        );
         let button = match m {
             WM_LBUTTONDOWN | WM_LBUTTONUP => Button::Left,
             WM_RBUTTONDOWN | WM_RBUTTONUP => Button::Right,
@@ -1240,6 +1516,7 @@ impl Window {
             }
             _ if m == explorer_started() => self.send(Event::Explorer),
             WM_TIMER if wp.0 == COMING_TIMER => self.coming_step(),
+            WM_TIMER if wp.0 == PANEL_TIMER => self.panel_settled(),
             TAKE_FOCUS if self.visible() => self.activate(),
             FRAME if !frame_came(self.hwnd, wp.0) => {}
             FRAME if wp.0 == COMING_TIMER => self.coming_step(),
@@ -1283,6 +1560,7 @@ impl Window {
                 if let Some((radius, line)) = shape {
                     let _ = self.set_shape(radius, line);
                 }
+                let _ = self.make_shadow();
                 self.send(Event::Theme);
             }
             _ => return None,

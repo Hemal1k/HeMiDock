@@ -1906,6 +1906,8 @@ impl Dock {
     fn update_status(&self) -> Result<()> {
         self.update_badge()?;
         let mut now = self.watch.last();
+        // the calendar reads changed notifications in advance: it opens with them at once
+        self.calendar.notes_listed(&now.notifications);
         now.weather = self
             .weather
             .borrow()

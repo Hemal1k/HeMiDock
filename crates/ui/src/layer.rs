@@ -49,6 +49,10 @@ impl Layer {
         })
     }
 
+    pub(crate) fn surface(&self) -> &CompositionDrawingSurface {
+        &self.surface
+    }
+
     pub fn visual(&self) -> Result<Visual> {
         self.sprite.cast()
     }
@@ -68,6 +72,21 @@ impl Layer {
             Y: p.Y,
             Z: 0.0,
         })
+    }
+
+    /// To a place in the window (points, in whole pixels) for `length` ms (`motion::move_to`; 0: with the next frame).
+    pub fn go(&self, x: f32, y: f32, length: f32) -> Result<()> {
+        let p = self.pixel_place(x, y);
+        crate::motion::move_to(&self.visual()?, p.X, p.Y, length)
+    }
+
+    /// Fades to `to` for `length` ms (0: with the next frame).
+    pub fn fade(&self, to: f32, length: f32) -> Result<()> {
+        crate::motion::fade_to(&self.visual()?, to, length)
+    }
+
+    pub fn set_opacity(&self, to: f32) -> Result<()> {
+        self.sprite.SetOpacity(to)
     }
 
     pub fn set_scale(&self, f: f32) -> Result<()> {

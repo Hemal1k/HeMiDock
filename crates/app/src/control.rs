@@ -51,8 +51,6 @@ const LIGHT_TIMER: usize = 1;
 const SECOND_TIMER: usize = 3;
 /// Draws again while the highlight under the mouse changes.
 const FADE_TIMER: usize = 4;
-/// A frame of the window growing or shrinking to its new height.
-const GROW_TIMER: usize = 5;
 /// The height grows or shrinks in this many ms (× the speed of the animations), with a soft stop, as the quick
 /// settings of Windows 11.
 const GROW_MS: f32 = 250.0;
@@ -626,43 +624,6 @@ thread_local! {
     static FLOOR: Cell<f32> = const { Cell::new(0.0) };
 }
 
-/// The window growing or shrinking to a new height: from where, to where, since when (the control center and the
-/// calendar).
-#[derive(Clone, Copy)]
-pub(crate) struct Grow {
-    from: windows::Win32::Foundation::RECT,
-    pub(crate) to: windows::Win32::Foundation::RECT,
-    since: std::time::Instant,
-}
-
-impl Grow {
-    pub(crate) fn new(
-        from: windows::Win32::Foundation::RECT,
-        to: windows::Win32::Foundation::RECT,
-    ) -> Grow {
-        Grow {
-            from,
-            to,
-            since: std::time::Instant::now(),
-        }
-    }
-
-    /// Where the window is now (`GROW_MS` × `speed` with a soft stop), and whether it is there.
-    pub(crate) fn at(&self, speed: f32) -> (windows::Win32::Foundation::RECT, bool) {
-        let length = GROW_MS * speed;
-        let t = (self.since.elapsed().as_secs_f32() * 1000.0 / length.max(1.0)).min(1.0);
-        let k = 1.0 - (1.0 - t).powi(3);
-        let lerp = |a: i32, b: i32| a + ((b - a) as f32 * k).round() as i32;
-        let r = windows::Win32::Foundation::RECT {
-            left: lerp(self.from.left, self.to.left),
-            top: lerp(self.from.top, self.to.top),
-            right: lerp(self.from.right, self.to.right),
-            bottom: lerp(self.from.bottom, self.to.bottom),
-        };
-        (r, t >= 1.0)
-    }
-}
-
 /// The height a page keeps at least: that of the main view it replaced, so the window does not jump as if another one
 /// opened; its footer goes to the bottom.
 pub(crate) fn floor() -> f32 {
@@ -1173,10 +1134,9 @@ pub struct Control {
     /// Taller than the monitor: how far it is scrolled, and how much of it is seen.
     scroll: Cell<f32>,
     visible: Cell<f32>,
-    /// Where the window is now (also in the middle of growing), the growing itself, and the height and scale of the
-    /// surface (made once as tall as the monitor allows, so another height only moves the window).
-    shown: Cell<Option<windows::Win32::Foundation::RECT>>,
-    growing: Cell<Option<Grow>>,
+    /// Where the window is (a column of the work area as wide as the panel with its shadow; the panel changes in it),
+    /// and the height and scale of the surface (made once as tall as the monitor allows).
+    room: Cell<windows::Win32::Foundation::RECT>,
     surface: Cell<(f32, f32)>,
     /// The slider dragged now and its level.
     dragged: Cell<Option<(Spot, f32)>>,
@@ -1253,8 +1213,7 @@ impl Control {
             on_change: RefCell::default(),
             scroll: Cell::default(),
             visible: Cell::default(),
-            shown: Cell::default(),
-            growing: Cell::default(),
+            room: Cell::default(),
             surface: Cell::default(),
             dragged: Cell::default(),
             light_came: Arc::default(),
@@ -1278,6 +1237,7 @@ impl Control {
         *control.me.borrow_mut() = Rc::downgrade(&control);
         let weak: Weak<Control> = Rc::downgrade(&control);
         control.window.set_handler(weak);
+        control.window.use_panel()?;
         Ok(control)
     }
 
@@ -1552,51 +1512,31 @@ impl Control {
         } else {
             self.redraw()?;
         }
-        let shown = self.shown.get().filter(|_| self.window.visible());
-        let speed = self.window.ui().speed();
-        match shown {
-            // the same place and size (a network unfolded the same height): nothing moves
-            Some(now) if now == rect && self.growing.get().is_none() => Ok(()),
-            // only the height changes: it grows or shrinks smoothly from the edge it stands on
-            Some(now)
-                if speed > 0.0
-                    && now.left == rect.left
-                    && now.right == rect.right
-                    && (now.bottom == rect.bottom || now.top == rect.top) =>
-            {
-                if self.growing.get().is_some_and(|g| g.to == rect) {
-                    return Ok(());
-                }
-                self.growing.set(Some(Grow::new(now, rect)));
-                self.window.timer(GROW_TIMER, ui::fade::FRAME_MS);
-                Ok(())
-            }
-            _ => {
-                self.growing.set(None);
-                self.window.stop_timer(GROW_TIMER);
-                self.shown.set(Some(rect));
-                self.window.place(rect);
-                Ok(())
-            }
-        }
-    }
-
-    /// A frame of the window growing or shrinking: `GROW_MS` with a soft stop.
-    fn grow_step(&self) -> Result<()> {
-        let Some(g) = self.growing.get() else {
-            self.window.stop_timer(GROW_TIMER);
-            return Ok(());
+        // the window: a column of the work area as wide as the panel with its shadow; shown, the panel grows or
+        // shrinks smoothly in it, the content going with its top, all on the compositor
+        let m = panel_room(scale);
+        let column = windows::Win32::Foundation::RECT {
+            left: rect.left - m,
+            top: work.top.min(rect.top - m),
+            right: rect.right + m,
+            bottom: work.bottom.max(rect.bottom),
         };
-        let (r, done) = g.at(self.window.ui().speed());
-        if self.shown.get() != Some(r) {
-            self.shown.set(Some(r));
-            self.window.place(r);
+        let moved = self.room.replace(column) != column;
+        if moved {
+            self.window.place(column);
         }
-        if done {
-            self.growing.set(None);
-            self.window.stop_timer(GROW_TIMER);
-        }
-        Ok(())
+        let length = if self.window.visible() && !moved {
+            GROW_MS * self.window.ui().speed()
+        } else {
+            0.0
+        };
+        let panel = windows::Win32::Foundation::RECT {
+            left: rect.left - column.left,
+            top: rect.top - column.top,
+            right: rect.right - column.left,
+            bottom: rect.bottom - column.top,
+        };
+        self.window.set_panel(panel, length)
     }
 
     fn frame(&self) -> Frame {
@@ -2819,9 +2759,6 @@ impl Control {
 
     fn close(&self) {
         self.window.stop_timer(SECOND_TIMER);
-        self.window.stop_timer(GROW_TIMER);
-        self.growing.set(None);
-        self.shown.set(None);
         self.window.release_capture();
         self.dragged.set(None);
         self.window.hide();
@@ -3401,11 +3338,6 @@ impl Handler for Control {
                 return;
             }
             Event::Timer(LIGHT_TIMER) => self.set_light(),
-            Event::Timer(GROW_TIMER) => {
-                if let Err(e) = self.grow_step() {
-                    crate::diag::error("control center", &e.to_string());
-                }
-            }
             Event::Timer(FADE_TIMER) => {
                 if let Err(err) = self.redraw() {
                     crate::diag::error("control center", &err.to_string());

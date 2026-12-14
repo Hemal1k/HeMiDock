@@ -10,6 +10,7 @@ mod info;
 mod layer;
 mod menu;
 pub mod motion;
+mod parts;
 mod text_field;
 pub mod theme;
 mod thumbnail;
@@ -23,6 +24,7 @@ pub use icons::{icon_pixels, own_icon, shell_icon, shell_photo};
 pub use info::Info;
 pub use layer::Layer;
 pub use menu::{Menu, MenuItem};
+pub use parts::{Group, Plate};
 pub use text_field::{TextField, clipboard_number, clipboard_text, copy as copy_text};
 pub use theme::{Color, Palette};
 pub use thumbnail::Thumbnail;
@@ -30,7 +32,7 @@ pub use tooltip::Tooltip;
 pub use window::{
     Button, Cursor, Event, Handler, Mods, Ui, Waker, Window, WindowKind, ask_window, close_window,
     key_name, monitor_bounds, monitor_points, monitor_sizes, monitor_work_area, on_slow_message,
-    quit, quit_after, run,
+    panel_room, quit, quit_after, run,
 };
 
 /// A place or a size in points (1/96 inch).

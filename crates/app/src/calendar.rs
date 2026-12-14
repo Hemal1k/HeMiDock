@@ -26,8 +26,12 @@ type SettingsChange = Box<dyn Fn(&dyn Fn(&mut Settings))>;
 const PAD: f32 = 12.0;
 /// Draws again while the highlight under the mouse changes.
 const FADE_TIMER: usize = 77;
-/// A frame of the window growing or shrinking to its new height (as the control center).
-const GROW_TIMER: usize = 78;
+/// The notifications dismissed have faded out: their parts go.
+const LEAVE_TIMER: usize = 78;
+/// How long the parts of the window move and the window changes its size (at the normal speed of the animations).
+const MOVE_MS: f32 = 250.0;
+/// How long the notifications scroll by a turn of the wheel.
+const SCROLL_MS: f32 = 120.0;
 /// The calendar opens once its notifications and appointments are read, at the latest after this (ms): it does not
 /// grow twice while it comes in (the user, 2026-12-11, on the notebook with Outlook).
 const OPEN_TIMER: usize = 79;
@@ -671,6 +675,33 @@ impl Body {
     }
 }
 
+/// The parts of the window, each a visual the compositor moves and sizes on its own: the card of the notifications, its
+/// head, the list with a part for each notification, and the card of the calendar. They change with the panel of the
+/// window, in the same frames and with the same curve (`Window::use_panel`).
+struct Parts {
+    /// Made for this width and scale.
+    width: f32,
+    scale: f32,
+    card: Plate,
+    head: Layer,
+    list: Group,
+    empty: Layer,
+    bar: Layer,
+    calendar: Layer,
+    grip: Layer,
+    notes: HashMap<u32, NotePart>,
+    /// Notifications dismissed, fading out.
+    leaving: Vec<Layer>,
+}
+
+/// A notification in the list: its layer, its size and its place in the list (points).
+struct NotePart {
+    layer: Layer,
+    w: f32,
+    h: f32,
+    y: f32,
+}
+
 pub struct Calendar {
     me: RefCell<Weak<Calendar>>,
     window: Rc<Window>,
@@ -679,7 +710,12 @@ pub struct Calendar {
     settings: RefCell<Settings>,
     view: Cell<View>,
     folded: Cell<bool>,
-    back: RefCell<Option<Layer>>,
+    /// The parts of the window, each moved by the compositor (`Parts`).
+    parts: RefCell<Option<Parts>>,
+    /// Where the window is (a column of the work area as wide as the panel with its shadow).
+    room: Cell<RECT>,
+    /// The notifications drawn with a highlight last time: drawn again when it goes.
+    drawn_hot: RefCell<HashSet<u32>>,
     at: Cell<POINT>,
     hot: Cell<Option<Spot>>,
     /// The highlight under the mouse comes and goes gradually (WinUI: 83 ms).
@@ -711,14 +747,17 @@ pub struct Calendar {
     on_change: RefCell<Option<SettingsChange>>,
     /// The height of the window as placed.
     placed: Cell<f32>,
-    /// The size of the surface drawn on (width, height, scale): taller than the window, kept while it is enough.
-    surface: Cell<(f32, f32, f32)>,
-    /// Where the window is now (also while it grows) and its growing to another height.
-    shown: Cell<Option<windows::Win32::Foundation::RECT>>,
-    growing: Cell<Option<crate::control::Grow>>,
-    /// Being opened: waits for the notifications (`notes_due`) and the appointments (`loading`).
+    /// Being opened the first time: waits for the notifications (`notes_known`) and the appointments (`loading`).
     opening: Cell<bool>,
-    notes_due: Cell<bool>,
+    /// The notifications are being read on a thread; read again once that ends (Windows changed them meanwhile).
+    notes_loading: Cell<bool>,
+    notes_again: Cell<bool>,
+    /// The notifications were read once: later the dock keeps them up to date (`notes_listed`), the window opens at once.
+    notes_known: Cell<bool>,
+    /// The ids and times of the notifications as the dock saw them last.
+    notes_listed: RefCell<Vec<(u32, i64)>>,
+    /// Apps by their names for notifications without a logo (a shortcut of Start): the list of apps is read once.
+    app_keys: Arc<Mutex<HashMap<String, String>>>,
 }
 
 impl Calendar {
@@ -743,7 +782,9 @@ impl Calendar {
             settings: RefCell::default(),
             view: Cell::new(View::new(today(), 0)),
             folded: Cell::default(),
-            back: RefCell::default(),
+            parts: RefCell::default(),
+            room: Cell::default(),
+            drawn_hot: RefCell::default(),
             at: Cell::default(),
             hot: Cell::default(),
             fade: Fade::default(),
@@ -767,15 +808,17 @@ impl Calendar {
             sizing: Cell::default(),
             on_change: RefCell::default(),
             placed: Cell::default(),
-            surface: Cell::default(),
-            shown: Cell::default(),
-            growing: Cell::default(),
             opening: Cell::default(),
-            notes_due: Cell::default(),
+            notes_loading: Cell::default(),
+            notes_again: Cell::default(),
+            notes_known: Cell::default(),
+            notes_listed: RefCell::default(),
+            app_keys: Arc::default(),
         });
         *calendar.me.borrow_mut() = Rc::downgrade(&calendar);
         let weak: Weak<Calendar> = Rc::downgrade(&calendar);
         calendar.window.set_handler(weak);
+        calendar.window.use_panel()?;
         Ok(calendar)
     }
 
@@ -800,9 +843,13 @@ impl Calendar {
         // window grew while it came in when they arrived (the user, 2026-12-10: it does not come in smoothly)
         self.reload.set(true);
         let known = self.events_known();
-        self.load_notes();
+        // the dock keeps the notifications up to date (`notes_listed`): read here only the first time
+        if !self.notes_known.get() {
+            self.load_notes();
+        }
         self.load_events();
-        // shown once all is read (or the wait is over): not first small and then growing twice
+        // shown at once with what is known (the appointments read again come in smoothly); only the first time it
+        // waits a moment for them: not first small and then growing twice
         self.opening.set(true);
         if self.all_read() {
             return self.open_now();
@@ -835,7 +882,18 @@ impl Calendar {
     }
 
     fn all_read(&self) -> bool {
-        !self.notes_due.get() && self.loading.get().is_none()
+        self.notes_known.get() && (self.loading.get().is_none() || self.events.borrow().is_some())
+    }
+
+    /// The notifications of Windows as the dock sees them (every second): when they changed, they are read again on a
+    /// thread, so the window has them when it opens. Only once read by the window itself: reading them first asks
+    /// Windows for the access.
+    pub fn notes_listed(&self, list: &[(u32, i64)]) {
+        if !self.notes_known.get() || *self.notes_listed.borrow() == list {
+            return;
+        }
+        *self.notes_listed.borrow_mut() = list.to_vec();
+        self.load_notes();
     }
 
     fn open_now(&self) -> Result<()> {
@@ -900,20 +958,35 @@ impl Calendar {
 
     /// Asks Windows on a thread of its own; the window learns it by its waker.
     fn load_notes(&self) {
+        if self.notes_loading.replace(true) {
+            self.notes_again.set(true);
+            return;
+        }
         let (into, waker) = (self.loaded.clone(), self.window.waker());
         let px = (22.0 * self.window.scale()).round() as u32;
         let known: HashSet<String> = self.icons.borrow().keys().cloned().collect();
-        self.notes_due.set(true);
+        let keys = self.app_keys.clone();
         std::thread::spawn(move || {
             let mut notes = notifications::load();
-            // without an icon by its id or a logo: a shortcut with the name of the app
-            if let Some(notes) = &mut notes
-                && notes.iter().any(|n| n.logo.is_empty() && !n.app.is_empty())
-            {
-                let (apps, _) = shell::catalog::load();
+            // without an icon by its id or a logo: a shortcut with the name of the app; the list of apps is read only
+            // for a name not met before
+            if let Some(notes) = &mut notes {
+                let mut keys = keys.lock().unwrap_or_else(PoisonError::into_inner);
+                let new = |n: &Note| n.logo.is_empty() && !n.app.is_empty();
+                if notes
+                    .iter()
+                    .any(|n| new(n) && !keys.contains_key(&n.app.to_lowercase()))
+                {
+                    let (apps, _) = shell::catalog::load();
+                    for n in notes.iter().filter(|n| new(n)) {
+                        let found = apps.iter().find(|a| a.name.eq_ignore_ascii_case(&n.app));
+                        let key = found.map(|a| a.key.clone()).unwrap_or_default();
+                        keys.insert(n.app.to_lowercase(), key);
+                    }
+                }
                 for n in notes.iter_mut().filter(|n| n.logo.is_empty()) {
-                    if let Some(a) = apps.iter().find(|a| a.name.eq_ignore_ascii_case(&n.app)) {
-                        n.key = a.key.clone();
+                    if let Some(key) = keys.get(&n.app.to_lowercase()) {
+                        n.key = key.clone();
                     }
                 }
             }
@@ -1126,7 +1199,11 @@ impl Calendar {
         let Some((notes, icons)) = came else {
             return false;
         };
-        self.notes_due.set(false);
+        self.notes_loading.set(false);
+        self.notes_known.set(true);
+        if self.notes_again.replace(false) {
+            self.load_notes();
+        }
         {
             let mut known = self.icons.borrow_mut();
             for (key, icon) in icons {
@@ -1271,11 +1348,34 @@ impl Calendar {
             .collect()
     }
 
+    /// The whole card of the notifications in one picture (`picture`).
+    #[cfg(test)]
     fn paint_notes(&self, p: &Painter, n: &Notes, c: &Palette) {
-        let hot = self.fade.hover();
-        let lit = |spot: Spot, r: Rect| hot.fill(p, spot, r, 4.0, c.hover);
         p.fill(n.card, 10.0, card_fill(c));
         p.outline(n.card, 10.0, card_stroke(c));
+        self.paint_notes_head(p, n, c);
+        let notes = self.notes.borrow();
+        if notes.is_empty() {
+            let y = n.list.y + ((n.list.h - NOTES_EMPTY) / 2.0).max(0.0);
+            p.at(n.list.x, y, |p| self.paint_empty(p, n, c));
+            return;
+        }
+        p.clip(Rect::new(n.card.x, n.list.y, n.card.w, n.list.h), |p| {
+            for (note, (_, r)) in notes.iter().zip(self.note_places(n)) {
+                if r.y <= n.list.y + n.list.h && r.y + r.h >= n.list.y {
+                    self.paint_note(p, note, r, c);
+                }
+            }
+        });
+        p.at(n.list.x + n.list.w + 1.0, n.list.y, |p| {
+            self.paint_bar(p, n, c)
+        });
+    }
+
+    /// The head of the card of the notifications: its title, "Clear all" and the bell of Do not disturb.
+    fn paint_notes_head(&self, p: &Painter, n: &Notes, c: &Palette) {
+        let hot = self.fade.hover();
+        let lit = |spot: Spot, r: Rect| hot.fill(p, spot, r, 4.0, c.hover);
         let head = Rect::new(n.card.x + 12.0, n.quiet.y, 200.0, n.quiet.h);
         let count = self.notes.borrow().len();
         let more = n.total > n.list.h + 1.0;
@@ -1290,10 +1390,9 @@ impl Calendar {
             p.text(t("Clear all"), r, CLEAR, c.text);
         }
         lit(Spot::Quiet, n.quiet);
-        let quiet = system::quiet::is_on();
         let bell = Rect::new(n.quiet.x + 8.0, n.quiet.y + 6.0, 18.0, 18.0);
         p.glyph('\u{EA8F}', bell, 15.0, c.text);
-        if quiet {
+        if system::quiet::is_on() {
             // the bell crossed out
             for i in 0..14 {
                 let d = 2.0 + i as f32;
@@ -1304,75 +1403,78 @@ impl Calendar {
                 );
             }
         }
-        let notes = self.notes.borrow();
-        if notes.is_empty() {
-            let text = if quiet {
-                t("Do not disturb is on")
-            } else {
-                t("No new notifications")
-            };
-            p.text(text, n.list, EMPTY, c.text2);
+    }
+
+    /// "No new notifications" in the middle of the list (at 0, 0: the top left of the list).
+    fn paint_empty(&self, p: &Painter, n: &Notes, c: &Palette) {
+        let text = if system::quiet::is_on() {
+            t("Do not disturb is on")
+        } else {
+            t("No new notifications")
+        };
+        p.text(
+            text,
+            Rect::new(0.0, 0.0, n.list.w, NOTES_EMPTY),
+            EMPTY,
+            c.text2,
+        );
+    }
+
+    /// One notification at `r`.
+    fn paint_note(&self, p: &Painter, note: &Note, r: Rect, c: &Palette) {
+        let hot = self.fade.hover();
+        let px = (22.0 * self.window.scale()).round() as u32;
+        p.fill(r, 8.0, band(c));
+        let x = r.x + 10.0;
+        let head = Rect::new(x, r.y + 6.0, r.w - 14.0, 24.0);
+        let logo = Rect::new(head.x, head.y + 1.0, 22.0, 22.0);
+        let app_x = match self.icon(note, px) {
+            Some(pixels) => {
+                p.picture(&pixels, logo);
+                logo.x + 30.0
+            }
+            None => head.x,
+        };
+        let close = Rect::new(head.x + head.w - 24.0, head.y, 24.0, 24.0);
+        hot.fill(p, Spot::Dismiss(note.id), close, 4.0, c.hover);
+        p.glyph('\u{E711}', close, 10.0, c.text);
+        let time = notifications::time_text(note.time);
+        let time_w = p.gfx.measure(&time, NOTE_TIME);
+        let time_r = Rect::new(close.x - 6.0 - time_w, head.y, time_w, head.h);
+        p.text(&time, time_r, NOTE_TIME, c.text3);
+        let app = Rect::new(app_x, head.y, time_r.x - 6.0 - app_x, head.h);
+        p.text(&note.app, app, NOTE_APP, c.text2);
+        let mut y = head.y + head.h + 2.0;
+        p.text(
+            &note.title,
+            Rect::new(x, y, r.w - 14.0, 18.0),
+            NOTE_TITLE,
+            c.text,
+        );
+        y += 20.0;
+        if !note.text.is_empty() {
+            let bottom = r.y + r.h - 8.0;
+            let text = Rect::new(x, y, r.w - 14.0, (bottom - y).max(0.0));
+            p.text_wrapped_cut(&note_text(note), text, NOTE_TEXT, c.text2);
+        }
+    }
+
+    /// More notifications than fit: a thin scroll bar beside the list, as in the notification center of Windows (at
+    /// 0, 0: the top of the list).
+    fn paint_bar(&self, p: &Painter, n: &Notes, c: &Palette) {
+        if n.total <= n.list.h + 1.0 {
             return;
         }
-        let px = (22.0 * self.window.scale()).round() as u32;
-        p.clip(Rect::new(n.card.x, n.list.y, n.card.w, n.list.h), |p| {
-            for (note, (id, r)) in notes.iter().zip(self.note_places(n)) {
-                if r.y > n.list.y + n.list.h || r.y + r.h < n.list.y {
-                    continue;
-                }
-                p.fill(r, 8.0, band(c));
-                let x = r.x + 10.0;
-                let head = Rect::new(x, r.y + 6.0, r.w - 14.0, 24.0);
-                let logo = Rect::new(head.x, head.y + 1.0, 22.0, 22.0);
-                let app_x = match self.icon(note, px) {
-                    Some(pixels) => {
-                        p.picture(&pixels, logo);
-                        logo.x + 30.0
-                    }
-                    None => head.x,
-                };
-                let close = Rect::new(head.x + head.w - 24.0, head.y, 24.0, 24.0);
-                lit(Spot::Dismiss(id), close);
-                p.glyph('\u{E711}', close, 10.0, c.text);
-                let time = notifications::time_text(note.time);
-                let time_w = p.gfx.measure(&time, NOTE_TIME);
-                let time_r = Rect::new(close.x - 6.0 - time_w, head.y, time_w, head.h);
-                p.text(&time, time_r, NOTE_TIME, c.text3);
-                let app = Rect::new(app_x, head.y, time_r.x - 6.0 - app_x, head.h);
-                p.text(&note.app, app, NOTE_APP, c.text2);
-                let mut y = head.y + head.h + 2.0;
-                p.text(
-                    &note.title,
-                    Rect::new(x, y, r.w - 14.0, 18.0),
-                    NOTE_TITLE,
-                    c.text,
-                );
-                y += 20.0;
-                if !note.text.is_empty() {
-                    let bottom = r.y + r.h - 8.0;
-                    let text = Rect::new(x, y, r.w - 14.0, (bottom - y).max(0.0));
-                    p.text_wrapped_cut(&note_text(note), text, NOTE_TEXT, c.text2);
-                }
-            }
-        });
-        // more than fit: a thin scroll bar beside the list, as in the notification center of Windows
-        if more {
-            let track = Rect::new(
-                n.list.x + n.list.w + 1.0,
-                n.list.y + 2.0,
-                SCROLL_BAR,
-                n.list.h - 4.0,
-            );
-            let thumb_h = (track.h * n.list.h / n.total).max(24.0).min(track.h);
-            let most = (n.total - n.list.h).max(1.0);
-            let y = track.y + (track.h - thumb_h) * (self.scroll.get() / most).clamp(0.0, 1.0);
-            p.fill(track, SCROLL_BAR / 2.0, c.text3.with_alpha(40));
-            p.fill(
-                Rect::new(track.x, y, SCROLL_BAR, thumb_h),
-                SCROLL_BAR / 2.0,
-                c.text3,
-            );
-        }
+        let track = Rect::new(0.0, 2.0, SCROLL_BAR, n.list.h - 4.0);
+        let thumb_h = (track.h * n.list.h / n.total).max(24.0).min(track.h);
+        let most = (n.total - n.list.h).max(1.0);
+        let y = track.y + (track.h - thumb_h) * (self.scroll.get() / most).clamp(0.0, 1.0);
+        p.fill(track, SCROLL_BAR / 2.0, c.text3.with_alpha(40));
+        p.fill(
+            Rect::new(track.x, y, SCROLL_BAR, thumb_h),
+            SCROLL_BAR / 2.0,
+            c.text3,
+        );
     }
 
     /// The labels of the month and the year: the year alone, or the twelve years, while picking.
@@ -1408,7 +1510,8 @@ impl Calendar {
         frame(self.notes_frame(width, most), width, shape())
     }
 
-    /// The bottom where it was, its height for what it shows.
+    /// The bottom where it was, its height for what it shows. Shown, the window changes smoothly: the panel and every
+    /// part move together, so what stays on the screen stands still.
     fn place(&self) -> Result<()> {
         let at = self.at.get();
         let (work, scale) = monitor_work_area(Some(at));
@@ -1423,90 +1526,236 @@ impl Calendar {
         );
         let gap = (10.0 * scale) as i32;
         let rect = self.side.get().rect(at, w, h, work, gap);
-        // the surface is as tall as the monitor: another height (a month of six weeks, more events) only changes the
-        // size of the window, drawn first; a new surface each time left the window empty for a moment (it blinked)
-        let (lw, lh, ls) = self.surface.get();
-        if self.back.borrow().is_none() || lw != f.width || lh < f.height || ls != scale {
-            let tall = ((work.bottom - work.top) as f32 / scale).max(f.height);
-            let ui = self.window.ui();
-            let back = Layer::new(ui, f.width, tall, scale)?;
-            *self.back.borrow_mut() = Some(back);
-            self.redraw()?;
-            self.window.clear()?;
-            if let Some(back) = &*self.back.borrow() {
-                self.window.add(&back.visual()?)?;
-            }
-            self.surface.set((f.width, tall, scale));
-        } else {
-            self.redraw()?;
+        // the window: a column of the work area as wide as the panel with its shadow; the panel changes in it
+        let m = panel_room(scale);
+        let room = RECT {
+            left: rect.left - m,
+            top: work.top.min(rect.top - m),
+            right: rect.right + m,
+            bottom: work.bottom.max(rect.bottom),
+        };
+        let moved = self.room.replace(room) != room;
+        if moved {
+            self.window.place(room);
         }
-        // another height (a month of six weeks, notifications came or went, a day with events): it grows or shrinks
-        // smoothly from the edge it stands on, as the control center (the user, 2026-12-07)
-        let shown = self.shown.get().filter(|_| self.window.visible());
-        let grows = shown.and_then(|now| {
-            let same_edge = now.bottom == rect.bottom || now.top == rect.top;
-            let only_height = now.left == rect.left && now.right == rect.right && same_edge;
-            (only_height && self.window.ui().speed() > 0.0 && now != rect).then_some(now)
-        });
-        match grows {
-            Some(now) => {
-                if self.growing.get().is_none_or(|g| g.to != rect) {
-                    self.growing.set(Some(crate::control::Grow::new(now, rect)));
-                    self.window.timer(GROW_TIMER, ui::fade::FRAME_MS);
-                }
-                self.hold_content(now, rect);
+        let fresh = self.make_parts(&f)?;
+        let shown = self.window.visible() && !moved && !fresh;
+        let length = if shown {
+            MOVE_MS * self.window.ui().speed()
+        } else {
+            0.0
+        };
+        self.arrange(&f, length)?;
+        let panel = RECT {
+            left: rect.left - room.left,
+            top: rect.top - room.top,
+            right: rect.right - room.left,
+            bottom: rect.bottom - room.top,
+        };
+        self.window.set_panel(panel, length)?;
+        self.draw(true)
+    }
+
+    /// The parts for the width and the scale of the window, made again when they changed; true when made.
+    fn make_parts(&self, f: &Frame) -> Result<bool> {
+        let scale = self.window.scale();
+        let same = self
+            .parts
+            .borrow()
+            .as_ref()
+            .is_some_and(|p| p.width == f.width && p.scale == scale);
+        if same {
+            return Ok(false);
+        }
+        let ui = self.window.ui();
+        let (work, _) = monitor_work_area(Some(self.at.get()));
+        // as tall as the monitor: another height only moves them
+        let tall = ((work.bottom - work.top) as f32 / scale).max(f.height);
+        let parts = Parts {
+            width: f.width,
+            scale,
+            card: Plate::new(ui, 10.0, scale)?,
+            head: Layer::new(ui, f.width, NOTES_HEAD + 14.0, scale)?,
+            list: Group::new(ui, scale)?,
+            empty: Layer::new(ui, f.notes.card.w, NOTES_EMPTY, scale)?,
+            bar: Layer::new(ui, SCROLL_BAR, tall, scale)?,
+            calendar: Layer::new(ui, f.width, tall, scale)?,
+            grip: Layer::new(ui, 22.0, 22.0, scale)?,
+            notes: HashMap::new(),
+            leaving: vec![],
+        };
+        self.window.clear()?;
+        for v in [
+            parts.card.visual()?,
+            parts.head.visual()?,
+            parts.list.visual()?,
+            parts.calendar.visual()?,
+            parts.grip.visual()?,
+        ] {
+            self.window.add(&v)?;
+        }
+        parts.list.add(&parts.empty.visual()?)?;
+        parts.list.add_fixed(&parts.bar.visual()?)?;
+        *self.parts.borrow_mut() = Some(parts);
+        Ok(true)
+    }
+
+    /// Every part to its place in `f`, for `length` ms (0: at once).
+    fn arrange(&self, f: &Frame, length: f32) -> Result<()> {
+        let mut parts = self.parts.borrow_mut();
+        let Some(p) = parts.as_mut() else {
+            return Ok(());
+        };
+        let n = &f.notes;
+        p.card.set(n.card, length)?;
+        p.head.go(0.0, n.card.y, length)?;
+        p.list
+            .set(Rect::new(n.card.x, n.list.y, n.card.w, n.list.h), length)?;
+        p.list.scroll_to(self.scroll.get(), length)?;
+        let empty = self.notes.borrow().is_empty();
+        let middle = ((n.list.h - NOTES_EMPTY) / 2.0).max(0.0);
+        p.empty.go(n.list.x - n.card.x, middle, length)?;
+        p.empty.fade(if empty { 1.0 } else { 0.0 }, length)?;
+        p.bar.place(n.list.x + n.list.w + 1.0 - n.card.x, 0.0)?;
+        p.calendar.go(0.0, f.card.y, length)?;
+        match self.grip(f.height) {
+            Some(g) => {
+                p.grip.go(g.x, g.y, length)?;
+                p.grip.set_opacity(1.0)?;
             }
-            None if shown == Some(rect) && self.growing.get().is_none() => {}
-            None => {
-                self.growing.set(None);
-                self.window.stop_timer(GROW_TIMER);
-                self.shown.set(Some(rect));
-                self.hold_content(rect, rect);
-                self.window.place(rect);
+            None => p.grip.set_opacity(0.0)?,
+        }
+        // the notifications: a new one comes in from above, one dismissed slides away, the others move to their places
+        let ui = self.window.ui();
+        let x = n.list.x - n.card.x;
+        let mut y = 0.0;
+        let gfx = ui.gfx();
+        let notes = self.notes.borrow();
+        let mut places = vec![];
+        for note in notes.iter() {
+            let h = note_height(gfx, n.list.w - 14.0, note);
+            places.push((note.id, y, h));
+            y += h + NOTE_GAP;
+        }
+        let gone: Vec<u32> = p
+            .notes
+            .keys()
+            .filter(|id| !places.iter().any(|(i, _, _)| i == *id))
+            .copied()
+            .collect();
+        for id in gone {
+            let Some(old) = p.notes.remove(&id) else {
+                continue;
+            };
+            if length > 0.0 {
+                // gone before the ones below are where it was
+                old.layer.go(x + 64.0, old.y, length)?;
+                old.layer.fade(0.0, length * 0.45)?;
+                p.leaving.push(old.layer);
+                self.window.timer(LEAVE_TIMER, length as u32 + 80);
+            } else {
+                p.list.remove(&old.layer.visual()?)?;
+            }
+        }
+        for (id, y, h) in places {
+            if let Some(part) = p.notes.get_mut(&id)
+                && part.w == n.list.w
+                && part.h == h
+            {
+                part.layer.go(x, y, length)?;
+                part.y = y;
+                continue;
+            }
+            let fresh = match p.notes.remove(&id) {
+                Some(old) => {
+                    p.list.remove(&old.layer.visual()?)?;
+                    false
+                }
+                None => true,
+            };
+            let layer = Layer::new(ui, n.list.w, h, p.scale)?;
+            p.list.add(&layer.visual()?)?;
+            if fresh && length > 0.0 {
+                layer.place(x, y - 16.0)?;
+                layer.set_opacity(0.0)?;
+                layer.go(x, y, length)?;
+                layer.fade(1.0, length)?;
+            } else {
+                layer.place(x, y)?;
+            }
+            p.notes.insert(
+                id,
+                NotePart {
+                    layer,
+                    w: n.list.w,
+                    h,
+                    y,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    /// The notifications dismissed faded out: their parts go.
+    fn drop_leaving(&self) -> Result<()> {
+        self.window.stop_timer(LEAVE_TIMER);
+        if let Some(p) = self.parts.borrow_mut().as_mut() {
+            for layer in p.leaving.drain(..) {
+                p.list.remove(&layer.visual()?)?;
             }
         }
         Ok(())
     }
 
-    /// The content (drawn for the window at `to`) stays where it will be on the screen while the window at `now` grows
-    /// or shrinks around it: the edges only uncover or cover it. Drawn from the top, it moved with the top edge and its
-    /// bottom was cut off till the end (the user, 2026-12-14: the calendar and its notifications did not move smoothly).
-    fn hold_content(&self, now: RECT, to: RECT) {
-        let scale = self.window.scale();
-        let y = (to.top - now.top) as f32 / scale;
-        if let Some(back) = &*self.back.borrow() {
-            let _ = back.place(0.0, y);
-        }
-    }
-
-    /// A frame of the window growing or shrinking.
-    fn grow_step(&self) {
-        let Some(g) = self.growing.get() else {
-            self.window.stop_timer(GROW_TIMER);
-            return;
-        };
-        let (r, done) = g.at(self.window.ui().speed());
-        if self.shown.get() != Some(r) {
-            self.shown.set(Some(r));
-            // the content first: moved with the edge in the same frame, it does not shake
-            self.hold_content(r, g.to);
-            self.window.place(r);
-        }
-        if done {
-            self.growing.set(None);
-            self.window.stop_timer(GROW_TIMER);
-        }
-    }
-
     fn redraw(&self) -> Result<()> {
-        let back = self.back.borrow();
-        let Some(back) = back.as_ref() else {
+        self.draw(false)
+    }
+
+    /// Draws the parts again; the notifications only with `all`, else those whose highlight changes.
+    fn draw(&self, all: bool) -> Result<()> {
+        let parts = self.parts.borrow();
+        let Some(p) = parts.as_ref() else {
             return Ok(());
         };
         let ui = self.window.ui();
         let (c, f) = (ui.palette(), self.frame());
         self.fade.follow(self.hot.get());
-        back.draw(ui, |p| self.paint(p, &f, &c))?;
+        let n = &f.notes;
+        p.card.colors(card_fill(&c), card_stroke(&c))?;
+        p.head.draw(ui, |q| {
+            q.at(0.0, -n.card.y, |q| self.paint_notes_head(q, n, &c))
+        })?;
+        p.empty.draw(ui, |q| self.paint_empty(q, n, &c))?;
+        p.bar.draw(ui, |q| self.paint_bar(q, n, &c))?;
+        p.calendar.draw(ui, |q| {
+            q.at(0.0, -f.card.y, |q| self.paint_calendar(q, &f, &c))
+        })?;
+        if let Some(g) = self.grip(f.height) {
+            p.grip.draw(ui, |q| {
+                q.at(-g.x, -g.y, |q| self.paint_grip(q, f.height, c.text2));
+            })?;
+        }
+        let hot: HashSet<u32> = self
+            .fade
+            .hover()
+            .parts()
+            .filter_map(|(spot, _)| match spot {
+                Spot::Dismiss(id) => Some(id),
+                _ => None,
+            })
+            .collect();
+        let before = self.drawn_hot.replace(hot.clone());
+        for note in self.notes.borrow().iter() {
+            let id = note.id;
+            if !(all || hot.contains(&id) || before.contains(&id)) {
+                continue;
+            }
+            if let Some(part) = p.notes.get(&id) {
+                let r = Rect::new(n.list.x, 0.0, part.w, part.h);
+                part.layer
+                    .draw(ui, |q| q.at(-r.x, 0.0, |q| self.paint_note(q, note, r, &c)))?;
+            }
+        }
         // the highlight still changing: drawn again in a moment
         if self.fade.running() {
             self.window.timer(FADE_TIMER, ui::fade::FRAME_MS);
@@ -1572,11 +1821,19 @@ impl Calendar {
         gfx.off_screen(f.width, f.height, 1.5, back, |p| self.paint(p, &f, c))
     }
 
+    /// The whole window in one picture (`picture`).
+    #[cfg(test)]
     fn paint(&self, p: &Painter, f: &Frame, c: &Palette) {
+        self.paint_notes(p, &f.notes, c);
+        self.paint_calendar(p, f, c);
+        self.paint_grip(p, f.height, c.text2);
+    }
+
+    /// The card of the calendar.
+    fn paint_calendar(&self, p: &Painter, f: &Frame, c: &Palette) {
         let v = self.view.get();
         let hot = self.fade.hover();
         let lit = |spot: Spot, r: Rect, radius: f32| hot.fill(p, spot, r, radius, c.hover);
-        self.paint_notes(p, &f.notes, c);
         p.fill(f.card, 10.0, card_fill(c));
         p.outline(f.card, 10.0, card_stroke(c));
         let text = today_text(v.today);
@@ -1645,7 +1902,6 @@ impl Calendar {
                 }
             }
         }
-        self.paint_grip(p, f.height, c.text2);
     }
 
     fn paint_days(&self, p: &Painter, b: &Body, v: &View, c: &Palette) {
@@ -1886,10 +2142,7 @@ impl Handler for Calendar {
             }
             Event::Timer(FADE_TIMER) => self.redraw(),
             Event::Timer(OPEN_TIMER) => self.open_now(),
-            Event::Timer(GROW_TIMER) => {
-                self.grow_step();
-                Ok(())
-            }
+            Event::Timer(LEAVE_TIMER) => self.drop_leaving(),
             Event::Wake => {
                 let notes = self.take_notes();
                 let events = self.take_events();
@@ -1936,6 +2189,11 @@ impl Handler for Calendar {
                 let most = (n.total - n.list.h).max(0.0);
                 self.scroll
                     .set((self.scroll.get() - w * 60.0).clamp(0.0, most));
+                if let Some(p) = self.parts.borrow().as_ref() {
+                    let _ = p
+                        .list
+                        .scroll_to(self.scroll.get(), SCROLL_MS * self.window.ui().speed());
+                }
                 self.redraw()
             }
             Event::Wheel(w) if !self.folded.get() => {
@@ -1944,7 +2202,7 @@ impl Handler for Calendar {
                 self.view.set(v);
                 self.refresh()
             }
-            Event::Theme => self.redraw(),
+            Event::Theme => self.draw(true),
             _ => Ok(()),
         };
         if let Err(err) = result {
