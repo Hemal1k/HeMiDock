@@ -198,13 +198,13 @@ pub struct SettingsWindow {
 const CITY_TIMER: usize = 41;
 /// Draws again while a highlight or a switch moves.
 const FADE_TIMER: usize = 42;
-/// The end of the light of a setting found (`flashed`), 1.6 s as the original.
+/// The end of the light of a setting found (`flashed`), 1.6 s.
 const FLASH_TIMER: usize = 43;
 
 impl SettingsWindow {
     pub fn new(ui: &Rc<Ui>) -> Result<Rc<SettingsWindow>> {
         let window = Window::new(ui, TITLE, WindowKind::Normal)?;
-        // as `MicaBackdrop` of the original
+        // Mica of Windows 11
         window.use_mica();
         let me = Rc::new(SettingsWindow {
             me: RefCell::default(),

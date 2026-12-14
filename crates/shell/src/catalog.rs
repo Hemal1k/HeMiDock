@@ -295,7 +295,7 @@ fn order(a: &App, b: &App) -> std::cmp::Ordering {
         .then_with(|| a.name.cmp(&b.name))
 }
 
-/// The file in the name of an app (`StartMenuFile` of the original): `shell:AppsFolder\{known folder}\dsa.msc` with
+/// The file in the name of an app: `shell:AppsFolder\{known folder}\dsa.msc` with
 /// the folder written out, or the rest as it is.
 pub fn start_menu_file(key: &str) -> String {
     const PREFIX: &str = "shell:AppsFolder\\";

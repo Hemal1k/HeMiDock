@@ -1,4 +1,4 @@
-//! New versions from the releases of the project on GitHub (`Updater` of the original): checked a moment after the start
+//! New versions from the releases of the project on GitHub: checked a moment after the start
 //! and then as often as chosen, only by the production build and only without HeMi Launcher (then the updates are its
 //! job). A newer one shows among the signs of the status icons; an installed dock downloads its installer, checks it
 //! against `SHA256SUMS.txt` of the same release and runs it quietly (the dock ends, the installer starts it again), a
@@ -28,7 +28,7 @@ impl Release {
     }
 }
 
-/// "v1.17.2" or "1.17" → [1, 17, 2] / [1, 17, 0].
+/// "v2.3.2" or "2.3" → [2, 3, 2] / [2, 3, 0].
 pub fn parse_version(tag: &str) -> Option<[u32; 3]> {
     let mut parts = tag.trim().trim_start_matches(['v', 'V']).split('.');
     let mut v = [0u32; 3];
@@ -251,7 +251,7 @@ mod tests {
 
     #[test]
     fn versions_and_releases() {
-        assert_eq!(parse_version("v1.17.2"), Some([1, 17, 2]));
+        assert_eq!(parse_version("v2.3.2"), Some([2, 3, 2]));
         assert_eq!(parse_version("2.0"), Some([2, 0, 0]));
         assert_eq!(parse_version("x"), None);
         let json = r#"{"tag_name":"v9.1.0","name":"HeMiDock 9.1","html_url":"https://github.com/Hemal1k/HeMiDock/releases/tag/v9.1.0",

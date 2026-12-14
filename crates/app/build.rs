@@ -1,5 +1,4 @@
-// Embeds the icon, the version info and the manifest into the exe (as `ApplicationIcon` and `app.manifest` of the
-// original). Both builds are named HeMiDock.
+// Embeds the icon, the version info and the manifest into the exe . Both builds are named HeMiDock.
 fn main() {
     println!("cargo:rerun-if-changed=../../assets/HeMiDock.ico");
     println!("cargo:rerun-if-changed=build.rs");

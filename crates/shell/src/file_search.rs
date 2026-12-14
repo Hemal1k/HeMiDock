@@ -1,4 +1,4 @@
-//! Files and folders from the index of Windows Search, by their name, as `SearchEngine.Files` of the original: the same
+//! Files and folders from the index of Windows Search, by their name: the same
 //! SQL through OLE DB (`Search.CollatorDSO`). Waits for the index: not on the thread of the windows.
 
 use windows::Win32::System::Com::{

@@ -1,5 +1,5 @@
 //! The settings file of HeMiDock (Settings → Settings file): an export with the pinned apps of the dock and Start, and
-//! the import of one. As PinTransfer of the original: files of the app the pins use go into the file itself, paths in
+//! the import of one. Files of the app the pins use go into the file itself, paths in
 //! the folder of the app and in the user folder are written relative to them (the user name may differ on another PC).
 
 use crate::start::model::Own;

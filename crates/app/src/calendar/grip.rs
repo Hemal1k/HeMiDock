@@ -1,4 +1,4 @@
-//! Edit mode of the calendar (`CalendarWindow` of the original): a grip in the corner away from the dock sets its width
+//! Edit mode of the calendar: a grip in the corner away from the dock sets its width
 //! and the height of the notifications with the mouse.
 
 use super::Calendar;
@@ -33,7 +33,7 @@ impl Calendar {
         Some(Rect::new(3.0, y, 22.0, 22.0))
     }
 
-    /// Two short slanted lines, as the original draws them.
+    /// Two short slanted lines.
     pub(super) fn paint_grip(&self, p: &Painter, height: f32, c: Color) {
         let Some(g) = self.grip(height) else {
             return;

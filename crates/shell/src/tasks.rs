@@ -323,7 +323,7 @@ fn belongs(h: HWND) -> bool {
     left_out_why(h).is_none()
 }
 
-/// Why a window is not on the taskbar (`getShowInTaskbar` and `CanAddToTaskbar` of the original), none when it is.
+/// Why a window is not on the taskbar, none when it is.
 fn left_out_why(h: HWND) -> Option<&'static str> {
     // SAFETY: plain calls, they fail for a window that is gone.
     unsafe {

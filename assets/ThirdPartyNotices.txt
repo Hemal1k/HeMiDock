@@ -119,9 +119,9 @@ https://github.com/cairoshell/ManagedShell
 Copyright (c) the ManagedShell contributors
 Licensed under the Apache License, Version 2.0 (full text below).
 
-The Rust version of HeMiDock (2026-12) carries over the behaviour of the parts the .NET version took from ManagedShell
-(ManagedShell.Interop, ManagedShell.Common, ManagedShell.WindowsTray, ManagedShell.WindowsTasks, ManagedShell.UWPInterop,
-ExplorerHelper and AppBarManager), written again in Rust: the notification area, the windows of apps and the app bar.
+HeMiDock carries over the behaviour of parts of ManagedShell (ManagedShell.Interop, ManagedShell.Common,
+ManagedShell.WindowsTray, ManagedShell.WindowsTasks, ManagedShell.UWPInterop, ExplorerHelper and AppBarManager), written
+in Rust: the notification area, the windows of apps and the app bar.
 
 ==================================================================================================================
 ManagedShell – LICENSE (Apache License 2.0)

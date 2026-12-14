@@ -1,4 +1,4 @@
-//! Things dragged onto the dock from other programs (`Root_Drop`, `Bin_Drop` and the drop on an app of the original):
+//! Things dragged onto the dock from other programs:
 //! files and links are pinned, files dropped on an app open with it (on a folder: the folder opens), files dropped on
 //! the Recycle Bin go there.
 

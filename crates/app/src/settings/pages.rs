@@ -107,7 +107,7 @@ pub const LICENSES: &str = "licenses";
 /// The notices of the components (written by `notices.ps1`), also inside the exe.
 const NOTICES: &str = include_str!("../../../../assets/ThirdPartyNotices.txt");
 
-/// `Assets\ThirdPartyNotices.txt` beside the exe as in the original; without it (a build not installed) a copy of the
+/// `Assets\ThirdPartyNotices.txt` beside the exe; without it (a build not installed) a copy of the
 /// one in the exe in the temporary folder.
 pub fn open_licenses() {
     let beside = std::env::current_exe()
@@ -694,7 +694,7 @@ fn dock(r: &mut Rows, f: &Facts) {
     r.header("Look of the dock");
     r.slider("Corner radius", "Rounding", [0.0, 40.0, 1.0], " px")
         .when(free);
-    // "Shadow": the shadow of Windows under the dock, on or off (the slider of the original never drew anything)
+    // "Shadow": the shadow of Windows under the dock, on or off
     r.toggle("Shadow", None, "DockShadowOn");
     let hover = ["Magnification", "Highlight", "Magnification and highlight"];
     r.choice("Animation under the mouse", "HoverEffect", &hover)
@@ -1055,7 +1055,7 @@ pub fn value(s: &Settings, key: &str, windows_light: bool) -> f64 {
         "ZoneLayoutChoice" => logic::zones::choice_of(s.zone_layout) as f64,
         "NoOutline" => f64::from(u8::from(!s.dock_outline)),
         "DockShadowOn" => f64::from(u8::from(s.dock_shadow > 0.0)),
-        // kept by Windows, not in the settings (`StartAtSignIn` of the original)
+        // kept by Windows, not in the settings
         "StartAtSignIn" => f64::from(u8::from(crate::autostart::is_on())),
         "Transparency" => 100.0 - s.background_opacity,
         "SysIconsPlace" => f64::from(u8::from(s.sys_icons_on_bar)),
@@ -1105,7 +1105,7 @@ pub fn set_value(s: &mut Settings, key: &str, v: f64) -> Also {
             s.set("ZoneLayout", &number(logic::zones::layout_of(n as usize)));
         }
         "NoOutline" => s.dock_outline = v == 0.0,
-        // on: the default of the original
+        // on by default
         "DockShadowOn" => s.dock_shadow = if v != 0.0 { 35.0 } else { 0.0 },
         "StartAtSignIn" => crate::autostart::set(v != 0.0),
         "Transparency" => {

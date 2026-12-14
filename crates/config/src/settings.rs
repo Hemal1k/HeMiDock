@@ -80,7 +80,7 @@ impl Field for String {
 }
 
 // The defaults follow the layout of the user (2026-12-07): sizes, look, Start, calendar and top bar from the real
-// settings; what depends on the PC (battery, hardware, light mode, shortcuts, zones) keeps the default of the original.
+// settings; what depends on the PC (battery, hardware, light mode, shortcuts, zones) keeps its default.
 macro_rules! settings {
     ($($(#[$doc:meta])* $name:ident $key:ident: $kind:ty = $default:literal $(in $low:literal ..= $high:literal)? ,)*) => {
         #[derive(Clone, Debug, PartialEq)]

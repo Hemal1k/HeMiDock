@@ -313,7 +313,7 @@ impl Signs {
                 }
                 Sign::Battery(b) => self.battery(p, *b, x, middle, c),
                 Sign::AppUpdate => {
-                    // drawn as the original: 21 × 16 units
+                    // drawn: 21 × 16 units
                     let u = self.size / 16.0;
                     let (left, top) = (x, middle - 8.0 * u);
                     let at = |px: f32, py: f32| (left + px * u, top + py * u);
@@ -356,7 +356,7 @@ impl Signs {
                     p.glyph(shield, square, w, color);
                     // inside: a check when all is well, × when no antivirus is on
                     if *state == 0 {
-                        // the check drawn as in the original (the check of the font was thinner than the shield and sat
+                        // the check drawn by hand (the check of the font was thinner than the shield and sat
                         // low): half the icon, half a point above the middle, with the line of the shield
                         let (h, cx, cy) = (w * 0.5, x + w / 2.0, middle - 0.5);
                         let points = [
@@ -474,7 +474,7 @@ pub fn explain(now: &Status) -> String {
             lines.push(format!("{}: {}", t(what), apps.join(", ")));
         }
     }
-    // as the original: a waiting restart first, the connected Bluetooth devices with their charge last
+    // a waiting restart first, the connected Bluetooth devices with their charge last
     if now.update_restart {
         lines.insert(0, t("Updates of Windows: restart to finish them").into());
     }

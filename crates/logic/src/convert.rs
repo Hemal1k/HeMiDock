@@ -158,8 +158,8 @@ fn question(text: &str) -> Option<(f64, &str, Option<&str>)> {
     if text.starts_with('-') {
         value = -value;
     }
-    // another number is a calculation, not a unit; a 2 or 3 right after a letter is a unit (m2, cm3), which the
-    // original refused although it has their names (asked: the Rust version knows them)
+    // another number is a calculation, not a unit; a 2 or 3 right after a letter is a unit (m2, cm3), known by
+    // their names too
     let chars: Vec<char> = rest.chars().collect();
     let power = |i: usize| {
         matches!(chars[i], '2' | '3')

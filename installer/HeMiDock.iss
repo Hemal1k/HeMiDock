@@ -1,7 +1,6 @@
 ﻿; HeMiDock installer (Inno Setup 6), built by release.ps1:
 ;   ISCC /DAppVersion=2.0.0 /DAppExe=<HeMiDock.exe> [/DAppExeArm=<HeMiDock.exe for ARM64>] /DOutputDir=<folder>
-; The same AppId, folders, registry values and switches as the earlier .NET versions, so it installs over them (an
-; update) and their updater finds it. The files of the .NET version are deleted before the new ones come.
+; A new version installs over the one before (an update) with the same AppId, folders, registry values and switches.
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
@@ -71,18 +70,6 @@ en.StartAtSignIn=Start HeMiDock when I sign in to Windows
 cs.Startup=Spouštění:
 cs.StartAtSignIn=Spustit HeMiDock při přihlášení do Windows
 
-[InstallDelete]
-; the .NET / WinUI version over which this one installs: its libraries and runtime files (the settings in Config and the
-; logs in Logs beside them stay)
-Type: files; Name: "{app}\*.dll"
-Type: files; Name: "{app}\*.pri"
-Type: files; Name: "{app}\*.winmd"
-Type: files; Name: "{app}\*.pdb"
-Type: files; Name: "{app}\HeMiDock.deps.json"
-Type: files; Name: "{app}\HeMiDock.runtimeconfig.json"
-Type: filesandordirs; Name: "{app}\runtimes"
-Type: filesandordirs; Name: "{app}\Microsoft.UI.Xaml"
-
 [Files]
 #if AppExeArm != ""
 Source: "{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion; Check: not IsArm64
@@ -121,7 +108,6 @@ Type: files; Name: "{userstartup}\HeMiDock.lnk"
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "HeMiDock"; Flags: uninsdeletevalue dontcreatekey
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "HeMiDock.WinUI"; Flags: uninsdeletevalue dontcreatekey
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"; ValueType: none; ValueName: "HeMiDock"; Flags: uninsdeletevalue dontcreatekey
 Root: HKCU; Subkey: "Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache"; ValueType: none; ValueName: "{app}\HeMiDock.exe.FriendlyAppName"; Flags: uninsdeletevalue dontcreatekey
 Root: HKCU; Subkey: "Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache"; ValueType: none; ValueName: "{app}\HeMiDock.exe.ApplicationCompany"; Flags: uninsdeletevalue dontcreatekey

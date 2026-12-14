@@ -1,4 +1,4 @@
-//! The button of the removable drives (`UsbButton` of the original): shown while a USB stick, card or outer disk is
+//! The button of the removable drives: shown while a USB stick, card or outer disk is
 //! connected; its menu opens the volumes and ejects a device, as the icon of Windows does.
 
 use super::{Dock, Part};

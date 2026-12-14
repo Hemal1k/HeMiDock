@@ -1,4 +1,4 @@
-//! The start at sign-in and "Pin to Start" in Explorer (`Autostart` and `ExplorerVerb` of the original), under the names
+//! The start at sign-in and "Pin to Start" in Explorer, under the names
 //! of HeMiDock. Only the production build writes them: a test build would take them away from the installed dock, so
 //! there everything here does nothing.
 
@@ -17,7 +17,6 @@ const VALUE_NAME: &str = "HeMiDock";
 const APPROVED_FOLDER: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder";
 const LINK: &str = "HeMiDock.lnk";
-const BETA_NAME: &str = "HeMiDock.WinUI";
 pub const STARTUP_ARG: &str = "--startup";
 
 // ───────────────────────── the registry of the user ─────────────────────────
@@ -139,7 +138,7 @@ fn task_name() -> String {
 
 /// Switched off in Task Manager → Startup apps: Windows keeps the Run value and marks it (the first byte odd = off).
 /// What was chosen in the installer (Updates: look for them, install them): it writes it to HKCU\Software\HeMi\HeMiDock
-/// instead of starting the app; taken into the settings once and removed (`TakeSetupChoice` of the original). True when
+/// instead of starting the app; taken into the settings once and removed. True when
 /// something was taken.
 pub fn take_setup_choice(check: &mut bool, install: &mut bool) -> bool {
     if !PRODUCTION {
@@ -199,7 +198,6 @@ fn com() {
 /// What older versions wrote goes: the Run values, the task, and the delay of the startup apps gets its value back.
 fn remove_old() {
     delete_value(RUN_KEY, VALUE_NAME);
-    delete_value(RUN_KEY, BETA_NAME);
     delete_value(APPROVED_KEY, VALUE_NAME);
     delete_task();
     restore_startup_delay();
@@ -212,7 +210,7 @@ pub fn set(on: bool) {
     }
     // switched here: a switch-off of Task Manager is gone too
     delete_value(APPROVED_FOLDER, LINK);
-    if read_text(RUN_KEY, VALUE_NAME).is_some() || read_text(RUN_KEY, BETA_NAME).is_some() {
+    if read_text(RUN_KEY, VALUE_NAME).is_some() {
         remove_old();
     }
     if on {
@@ -229,7 +227,7 @@ pub fn take_over() {
         return;
     }
     let exe = exe();
-    let old = read_text(RUN_KEY, VALUE_NAME).or_else(|| read_text(RUN_KEY, BETA_NAME));
+    let old = read_text(RUN_KEY, VALUE_NAME);
     if old.is_some() {
         let off = first_byte(APPROVED_KEY, VALUE_NAME).is_some_and(|b| b & 1 == 1);
         remove_old();

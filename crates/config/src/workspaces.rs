@@ -1,4 +1,4 @@
-//! `workspaces.json`: the open apps and the places of their windows under a name (WindowManager of the original).
+//! `workspaces.json`: the open apps and the places of their windows under a name.
 
 use serde_json::{Map, Value, json};
 

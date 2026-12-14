@@ -45,7 +45,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::Result;
 use windows_numerics::Vector2;
 
-/// When the notifications were looked at last, as the original keeps it: .NET ticks (100 ns since the year 1).
+/// When the notifications were looked at last: ticks (100 ns since the year 1).
 mod drops;
 mod second;
 mod sizing;
@@ -91,13 +91,13 @@ const ARMED: Duration = Duration::from_secs(5);
 
 const SEEN_FILE: &str = "notifications-seen.txt";
 /// From the year 1 to 1601 in 100 ns.
-const DOTNET_1601: i64 = 504_911_232_000_000_000;
+const YEAR_1_TO_1601: i64 = 504_911_232_000_000_000;
 
 /// The first run: the old notifications are not new.
 fn read_seen(file: &Path) -> i64 {
     let text = std::fs::read_to_string(file).unwrap_or_default();
     match text.trim().parse::<i64>() {
-        Ok(ticks) => ticks - DOTNET_1601,
+        Ok(ticks) => ticks - YEAR_1_TO_1601,
         Err(_) => system::notifications::now(),
     }
 }
@@ -466,7 +466,7 @@ impl Look {
     /// Its place stays while it is empty: the dock did not change its length whenever the last notification went.
     fn badge_width(&self, gfx: &Gfx) -> f32 {
         self.badge.get().map_or(0.0, |n| {
-            // 8 before it, the tinted box (at least 22 wide, as `MinWidth` of the original), BADGE_AFTER after it (the
+            // 8 before it, the tinted box (at least 22 wide), BADGE_AFTER after it (the
             // user, 2026-12-10: less room between the clock and the end of the dock)
             8.0 + BADGE_AFTER + (gfx.measure(&badge_text(n), BADGE) + 12.0).max(22.0)
         })
@@ -701,7 +701,7 @@ struct Layers {
     glide: Vec<(String, Vector2)>,
     /// Where a dragged icon goes.
     line: Layer,
-    /// A dragged icon of the notification area, with the mouse (the drag image of the original).
+    /// A dragged icon of the notification area, with the mouse.
     ghost: Layer,
     /// The tray icons and the arrow.
     tray: Layer,
@@ -914,7 +914,7 @@ const CYCLE: usize = 7;
 /// The monitors changed: the docks are placed again a few times.
 const SETTLE: usize = 8;
 /// Windows changes the monitors in steps (the work area, the scaling, the bars of other apps come later): placed only
-/// at once, a dock stayed where the old monitor had its edge (`Settle` of the original: after 0.3, 1, 2.5 and 5 s more).
+/// at once, a dock stayed where the old monitor had its edge (again after 0.3, 1, 2.5 and 5 s).
 const SETTLE_MS: [u32; 4] = [300, 1000, 2500, 5000];
 /// The rounds of `--cycle`, each opens and closes Start, the control center and the calendar.
 const CYCLE_ROUNDS: u32 = 24;
@@ -941,7 +941,7 @@ impl Dock {
         shell::virtual_desktops::watch(move || desks_waker.wake());
         watch_mail(window.waker());
         apply_keys(&settings);
-        // the quick search has a shortcut by default, so the hook is always on, as in the original; only in place of
+        // the quick search has a shortcut by default, so the hook is always on; only in place of
         // the taskbar while this is a test
         let keys = taskbar
             .is_some()
@@ -1271,8 +1271,8 @@ impl Dock {
         if let Some(t) = self.tray() {
             let look = self.look();
             let px = (look.sizes.tray_icon * scale).round() as u32;
-            // the icon of Windows Security goes only while the shield shows its state (`IsSecurityShownApart` of the
-            // original: Defender on or no antivirus at all); with another antivirus it stays in the area
+            // the icon of Windows Security goes only while the shield shows its state (Defender on or no
+            // antivirus at all); with another antivirus it stays in the area
             let antivirus = self.watch.last().antivirus;
             let apart =
                 look.settings.show_security && antivirus.is_some_and(|a| a.defender || a.none);
@@ -1582,7 +1582,7 @@ impl Dock {
         self.window
             .ui()
             .set_look(s.glass_mode, lighter, s.background_opacity);
-        // "Shadow" (never drawn by the original): the small soft shadow of Windows around the dock, Start, the pop-ups
+        // "Shadow": the small soft shadow of Windows around the dock, Start, the pop-ups
         // and the menus, or none
         self.window.ui().set_shadow(s.dock_shadow > 0.0);
         self.window.ui().set_theme(s.theme_mode, own_accent(s));
@@ -1603,7 +1603,7 @@ impl Dock {
         let now = system::notifications::now();
         self.seen.set(now);
         if self.save.is_some() {
-            let _ = std::fs::write(&self.seen_file, (now + DOTNET_1601).to_string());
+            let _ = std::fs::write(&self.seen_file, (now + YEAR_1_TO_1601).to_string());
         }
         self.update_badge()
     }
@@ -1706,7 +1706,7 @@ impl Dock {
         }
     }
 
-    /// The own updates (`Updater.Start` of the original): only the production build, only without HeMi Launcher; the
+    /// The own updates: only the production build, only without HeMi Launcher; the
     /// first look 30 s after the start, then as often as chosen. A found version shows among the signs; with "Install
     /// updates automatically" an installed dock installs it at once.
     fn watch_own_update(&self) -> Result<()> {
@@ -1771,7 +1771,7 @@ impl Dock {
     }
 
     /// The menus of the signs among the status icons: the waiting updates and Windows Security, as by their icons.
-    /// The menu of a status sign with one of its own (`StatusParts` of the original: the shield, the updates of
+    /// The menu of a status sign with one of its own (the shield, the updates of
     /// Windows, the new versions of the apps).
     fn status_menu(&self, only: status::Special) -> Vec<MenuItem> {
         use status::Special;
@@ -2676,7 +2676,7 @@ impl Dock {
                 .borrow_mut()
                 .sample(s.monitor_gpu || s.monitor_vram);
             self.sample.set(sample);
-            // one under another in a side dock, as the original
+            // one under another in a side dock
             let between = if crate::layout::vertical(&s) {
                 "
 "
@@ -2922,7 +2922,7 @@ impl Dock {
         if let (Some(r), Some(start)) = (&l.places.start, &l.start) {
             start.set_scale(zoom(r))?;
         }
-        // Show desktop grows by a quarter under the mouse, at once (`DesktopButton` of the original); its layer is the
+        // Show desktop grows by a quarter under the mouse, at once; its layer is the
         // last of the buttons
         if l.places.desktop.is_some()
             && let Some(desktop) = l.buttons.last()
@@ -3637,7 +3637,7 @@ impl Dock {
         }
     }
 
-    /// `--cycle` (`MemoryCycle`, debug only in the original): after 4 s, 24 rounds of opening Start, the control center
+    /// `--cycle` (debug only): after 4 s, 24 rounds of opening Start, the control center
     /// and the calendar (each open 1.2 s, then 0.4 s closed); memory, handles and GDI objects go into the log after the
     /// rounds 1, 8, 16 and 24.
     pub fn start_cycle(&self) {
@@ -3650,7 +3650,7 @@ impl Dock {
             self.window.stop_timer(CYCLE);
             return Ok(());
         };
-        // the rounds of the original with all three, then 16 rounds of each alone (which of them keeps something)
+        // the rounds with all three, then 16 rounds of each alone (which of them keeps something)
         const ALL: u32 = CYCLE_ROUNDS * 6;
         const ALONE: u32 = 16 * 2;
         let (round, part, closing) = if step < ALL {
@@ -3730,7 +3730,7 @@ impl Dock {
                         widget = Widget::Toggle(on);
                         String::new()
                     }
-                    // as the original: the row says so, no switch that does nothing
+                    // the row says so, no switch that does nothing
                     None => t("Not available on this PC").to_string(),
                 },
                 Kind::Action if c.confirm => {
@@ -3910,7 +3910,7 @@ impl Dock {
     fn open_windows(&self) -> Vec<(isize, String)> {
         let look = self.look();
         let windows = look.entries.iter().flat_map(|e| &e.windows);
-        // not the windows of this app (settings, a dialog), as the original
+        // not the windows of this app (settings, a dialog)
         let me = std::env::current_exe().unwrap_or_default();
         windows
             .filter(|w| !w.program.is_empty())
@@ -4183,7 +4183,7 @@ impl Dock {
                 items.push(MenuItem::new(glyph, t(id), run));
             }
         }
-        // as Windows and the original: the power items in one submenu "Shut down or sign out", then Desktop
+        // as Windows: the power items in one submenu "Shut down or sign out", then Desktop
         let power: Vec<MenuItem> = crate::start::shown_power(s)
             .concat()
             .into_iter()
@@ -4206,7 +4206,7 @@ impl Dock {
         items
     }
 
-    /// The window to its new place (`MoveTo` of the original): only its length changing (an app opened or closed) goes
+    /// The window to its new place: only its length changing (an app opened or closed) goes
     /// smoothly, 300 ms with a soft start and stop (220 ms and only a soft stop for a new goal in the middle); the
     /// content is drawn for the new place at once and kept where it will be on the screen, so the icons do not jump
     /// while the glass grows or shrinks around them. The first placement, another edge or thickness and animations off
@@ -4342,8 +4342,7 @@ impl Dock {
         Ok(())
     }
 
-    /// A press on the dock (also the one on the second monitor) closes the open pop-ups, as the windows of WinUI closed
-    /// when the original dock took the focus; the one the pressed part opens stays: its click closes it (a toggle).
+    /// A press on the dock (also the one on the second monitor) closes the open pop-ups; the one the pressed part opens stays: its click closes it (a toggle).
     pub(crate) fn dismiss_popups(&self, button: Button, part: Option<Part>) {
         let keep = match (button, part) {
             (_, Some(Part::Status)) => Keep::Control,
@@ -4448,7 +4447,7 @@ impl Dock {
         }
         let r = part.and_then(|p| self.layers().and_then(|l| place_of(&l.places, p)));
         match (part, r) {
-            // the right button on the status icons opens the control center too, as in the original
+            // the right button on the status icons opens the control center too
             // (`StatusButton.RightTapped`); the shield and the update signs have menus of their own
             (Some(Part::Status), Some(r)) => {
                 let (mx, my) = at;
@@ -4559,7 +4558,7 @@ impl Dock {
             let dragged = l.apps[d.entry].visual()?;
             self.window.to_top(&dragged)?;
             l.apps[d.entry].set_scale(DRAG_LIFT)?;
-            // the others glide aside (the line of the original marked the place)
+            // the others glide aside
             let length = DRAG_GLIDE * self.window.ui().speed();
             for (i, a) in l.apps.iter().chain(&l.app_marks).enumerate() {
                 if i != d.entry && i != d.entry + l.apps.len() {
@@ -5283,7 +5282,7 @@ pub fn moon_at_clock(s: &Settings) -> bool {
 
 pub const OPEN: [&str; 5] = ["start", "search", "control", "calendar", "settings"];
 
-/// The pages of the settings `--open settings:<page>` opens (the ids of the original), asked for as `SETTINGS_PAGE` +
+/// The pages of the settings `--open settings:<page>` opens, asked for as `SETTINGS_PAGE` +
 /// their place here.
 pub const SETTINGS_PAGES: [&str; 11] = [
     "general", "windows", "search", "dock", "topbar", "start", "status", "quick", "clock", "keys",
@@ -5340,7 +5339,7 @@ fn dock_monitor(s: &Settings) -> Option<POINT> {
 }
 
 /// The monitor chosen for the status icons and the clock when it is another one than that of the dock and is connected
-/// (`StatusMonitor` 2 and more; not connected: they stay on the dock, as in the original).
+/// (`StatusMonitor` 2 and more; not connected: they stay on the dock).
 fn status_monitor(s: &Settings) -> Option<POINT> {
     let i = usize::try_from(s.status_monitor - 2).ok()?;
     let p = *ui::monitor_points().get(i)?;
@@ -5349,8 +5348,7 @@ fn status_monitor(s: &Settings) -> Option<POINT> {
 }
 
 /// The menu of the clock on the right button, as the clock of the taskbar of Windows has it (`Clock_RightTapped`).
-/// The icon of a dock entry; without one of its own (an app Windows gives none for) the icon of the program it runs, as
-/// the original.
+/// The icon of a dock entry; without one of its own (an app Windows gives none for) the icon of the program it runs.
 fn entry_icon(e: &Entry, px: u32) -> Option<ui::Pixels> {
     let what = || format!("the icon of {}", crate::diag::file_name(&e.icon));
     crate::diag::step(what, || entry_icon_read(e, px))

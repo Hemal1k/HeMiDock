@@ -32,8 +32,8 @@ impl IAudioEndpointVolumeCallback_Impl for Listener_Impl {
     }
 }
 
-/// Told by Windows when another device becomes the default or a device comes or goes: read at once (the slider of
-/// the microphone kept the level of the device before, 1.13.0 of the original).
+/// Told by Windows when another device becomes the default or a device comes or goes: read at once (else the slider
+/// of the microphone would keep the level of the device before).
 #[implement(IMMNotificationClient)]
 struct DeviceWatch(Sender<Ask>);
 

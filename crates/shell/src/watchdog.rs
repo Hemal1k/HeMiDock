@@ -1,6 +1,6 @@
 //! A second process that waits for the dock and brings the taskbar back when the dock crashed or was killed.
 //!
-//! The test version does not start the dock again (HeMiDock does): the original would come back at the same time.
+//! The test version does not start the dock again (HeMiDock does): the installed dock would come back at the same time.
 
 use crate::TaskbarState;
 use std::process::{Command, Stdio};

@@ -34,7 +34,7 @@ pub struct Prompt {
 impl Prompt {
     pub fn new(ui: &Rc<Ui>) -> Result<Rc<Prompt>> {
         let window = Window::new(ui, logic::brand::NAME, WindowKind::Dialog)?;
-        // as `MicaBackdrop` of the original
+        // Mica of Windows 11
         window.use_mica();
         let me = Rc::new(Prompt {
             window,

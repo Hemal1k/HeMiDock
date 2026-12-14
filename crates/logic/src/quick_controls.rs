@@ -1,4 +1,4 @@
-//! The system controls the search finds (`QuickControls` of the original): "wifi" gives its switch, "lock" the action.
+//! The system controls the search finds: "wifi" gives its switch, "lock" the action.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {

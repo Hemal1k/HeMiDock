@@ -1,4 +1,4 @@
-//! A window for an own zone layout (ZoneEditor of the original): its name and a picture of the screen in its
+//! A window for an own zone layout: its name and a picture of the screen in its
 //! proportions. A click divides a zone at the mouse into columns or rows as chosen above it (the right button the other
 //! way); a line under the mouse shows where. The lines between zones are dragged to set their sizes (by 1 %, the share
 //! is shown while dragging). Back undoes, Start again begins with the whole screen; OK or Enter confirms.

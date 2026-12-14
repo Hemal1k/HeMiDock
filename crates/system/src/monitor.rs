@@ -1,4 +1,4 @@
-//! The system monitor (SystemMonitor of the original): processor and memory in %, the graphics card (its 3D engines, as
+//! The system monitor: processor and memory in %, the graphics card (its 3D engines, as
 //! Task Manager) and its memory, and the network speed down and up.
 
 use windows::Win32::Foundation::FILETIME;

@@ -1,5 +1,4 @@
-//! Two watches of the windows of other apps on a thread of its own, as `WindowPlaces` and `WindowOutlines` of the
-//! original:
+//! Two watches of the windows of other apps on a thread of its own:
 //!
 //! - Windows keeps a window that opens out of the strip the dock reserves: a window closed reaching into it (Outlook,
 //!   File Explorer by the bottom edge) came back moved up. The last place of every window is kept; a new window of the

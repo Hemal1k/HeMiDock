@@ -1,4 +1,4 @@
-//! The system controls as rows of the search (Start and the quick search), as the original's `QuickControlView`: the
+//! The system controls as rows of the search (Start and the quick search): the
 //! name whole and right of it the slider with its value, the switch with "On" / "Off", or the buttons of a choice
 //! sharing the width the name leaves (long names of devices end with "…"; the buttons with signs drop their names when
 //! those do not fit). An action has only its line under the name.

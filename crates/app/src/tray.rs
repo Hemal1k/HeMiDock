@@ -37,7 +37,7 @@ impl Item {
 }
 
 /// The arrow to the hidden icons on the dock: a chevron drawn with a line of 1.7 points, thicker than the glyph of the
-/// font (`OverflowGlyph` of the original), pointing where they open: `edge` is the side of the dock (0 bottom, 1 left,
+/// font, pointing where they open: `edge` is the side of the dock (0 bottom, 1 left,
 /// 2 right, 3 top).
 pub fn paint_arrow(p: &Painter, r: Rect, edge: i32, c: Color) {
     let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);

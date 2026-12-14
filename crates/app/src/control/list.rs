@@ -469,7 +469,7 @@ impl Page {
     }
 }
 
-/// `PlannedShutdown` of the settings: when it was planned and when it comes, as local ticks of .NET.
+/// `PlannedShutdown` of the settings: when it was planned and when it comes, as local ticks (100 ns since the year 1).
 pub fn planned_text(now: SystemTime, at: SystemTime) -> String {
     let ticks = system::locale::local_ticks;
     match (ticks(now), ticks(at)) {

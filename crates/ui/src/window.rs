@@ -1002,7 +1002,7 @@ impl Window {
 
     /// In front, also when it does not take the keyboard by itself.
     /// To the front with the keyboard, also when the dock did not get the last input (Start by the Win key over a
-    /// game): as `Fg.Force` of the original, joined to the input of the window in front, else a short Alt.
+    /// game): joined to the input of the window in front, else a short Alt.
     pub fn activate(&self) {
         // SAFETY: plain calls; the threads are always separated again.
         unsafe {
@@ -1031,7 +1031,7 @@ impl Window {
 
     /// The pop-up lost the focus: true when the window in front took it back right after the opening (a full-screen
     /// game, or another app a moment after the dock let go of its input): then it is taken back once, the pop-up stays
-    /// open (1.17.0 of the original: Start by the Win key closed at once, unseen). A click elsewhere is no such case.
+    /// open (else Start by the Win key could close at once, unseen). A click elsewhere is no such case.
     pub fn focus_lost_early(&self) -> bool {
         // SAFETY: plain calls.
         let clicked = unsafe {
@@ -1401,7 +1401,7 @@ pub fn monitor_points() -> Vec<POINT> {
         .collect()
 }
 
-/// The monitors: the main one first, the others from the left (as `Monitors.All` of the original).
+/// The monitors: the main one first, the others from the left.
 fn monitors() -> Vec<RECT> {
     unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, list: LPARAM) -> BOOL {
         let mut info = MONITORINFO {

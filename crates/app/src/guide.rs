@@ -1,4 +1,4 @@
-//! The guide of the first start (later from Settings → General), as the original's `SetupWindow`: four steps (welcome,
+//! The guide of the first start (later from Settings → General): four steps (welcome,
 //! a ready-made look, the basic options, what the app can do), Skip / Back / Next at the bottom. Everything applies at
 //! once on the dock behind it; closed, the settings say the guide was done.
 
@@ -260,7 +260,7 @@ fn options(battery: bool, zone_names: &[String]) -> Vec<OptRow> {
             "StartLayout",
             &["Modern", "Two columns", "Full screen"],
         ),
-        // all six places (the original offered five: "Bottom left" chose a place out of its list)
+        // all six places
         choice(
             "Notification position",
             "ToastPosition",
@@ -338,14 +338,14 @@ pub struct Guide {
     /// The slider dragged now: its row.
     dragged: Cell<Option<usize>>,
     on_change: RefCell<Option<Change>>,
-    /// The icon of the app at the top of the first page (`Assets\HeMiDock.png` of the original).
+    /// The icon of the app at the top of the first page.
     logo: Option<ui::Pixels>,
 }
 
 impl Guide {
     pub fn new(ui: &Rc<Ui>) -> Result<Rc<Guide>> {
         let window = Window::new(ui, t("Setup guide"), WindowKind::Normal)?;
-        // as `MicaBackdrop` of the original
+        // Mica of Windows 11
         window.use_mica();
         let guide = Rc::new(Guide {
             me: RefCell::default(),
@@ -402,7 +402,7 @@ impl Guide {
             bottom: top + h,
         });
         self.window.show();
-        // over the other windows, as the original
+        // over the other windows
         // SAFETY: a window of this process.
         unsafe {
             use windows::Win32::UI::WindowsAndMessaging::*;
@@ -678,7 +678,7 @@ impl Guide {
         let hot = self.fade.hover();
         match piece {
             Piece::Intro => {
-                // the icon of the app, 64 × 64 as in the original
+                // the icon of the app, 64 × 64
                 let logo = Rect::new(r.x, r.y, 64.0, 64.0);
                 match &self.logo {
                     Some(icon) => p.picture(icon, logo),

@@ -1,4 +1,4 @@
-//! Virtual desktops (VirtualDesktops of the original): their order, names and the current one from the registry of
+//! Virtual desktops: their order, names and the current one from the registry of
 //! Explorer, and Ctrl+Win with the arrows, D and F4 to switch, add and close them (the keyboard hook ignores injected
 //! keys, so nothing of the dock reacts to them).
 

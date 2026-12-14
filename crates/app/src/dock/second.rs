@@ -1,4 +1,4 @@
-//! The docks of the other monitors (`DockAllMonitors`, as `ArrangeDocks` of the original): the same apps as the dock of
+//! The docks of the other monitors (`DockAllMonitors`): the same apps as the dock of
 //! the main monitor, Start and the buttons, and the clock when there is no top bar; the notification area and the
 //! status icons only with `StatusMonitor` 1 (else they stay on the main dock). Everything they do goes through the main
 //! dock (its apps, Start, menus, control center and calendar), only placed at this monitor.

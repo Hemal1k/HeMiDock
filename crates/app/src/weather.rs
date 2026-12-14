@@ -1,5 +1,5 @@
 //! The weather of a chosen city among the status icons, from the free service Open-Meteo (only while it is switched on),
-//! as Weather of the original: the place is looked up once for each city, the weather every 30 minutes.
+//! the place is looked up once for each city, the weather every 30 minutes.
 
 use logic::text::{t, t1};
 use serde_json::Value;

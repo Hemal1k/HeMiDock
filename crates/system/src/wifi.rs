@@ -396,7 +396,7 @@ fn netsh(args: &str) -> bool {
     false
 }
 
-/// Connects through netsh, as the original does when Windows refuses the app (`WifiFallback`): with a key, first a
+/// Connects through netsh when Windows refuses the app: with a key, first a
 /// profile of the network (in a folder of its own, only as long as netsh reads it).
 fn fallback(
     ssid: &str,

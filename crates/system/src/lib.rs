@@ -53,7 +53,7 @@ pub(crate) fn on_battery() -> bool {
     battery().is_some_and(|b| !b.plugged)
 }
 
-/// `--simulate` (debug only in the original, `Simulation`): hardware this PC does not have, for a test –
+/// `--simulate` (test builds only): hardware this PC does not have, for a test –
 /// `battery=34,charging,saver` (a battery at 34 %, on the charger, battery saver on) and `oldgpu` (an old graphics
 /// driver). Set once at the start; without it nothing changes.
 static SIMULATED: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();

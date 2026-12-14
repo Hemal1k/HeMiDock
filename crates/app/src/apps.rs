@@ -287,7 +287,7 @@ pub enum DragTo {
 /// Where the dragged entry goes when let go at `x`, and its slot: before which of the other entries (the entries without
 /// it, in their order) it is put. `places` are the icons of `entries` lying along the dock; the pins are left of the
 /// other apps. A pin stays among the pins; a running app goes among the running ones or, let go among the pins, is
-/// pinned there (`PinPlace` of the original, which only moved it among the running ones).
+/// pinned there.
 pub fn drag_place(
     entries: &[Entry],
     places: &[ui::Rect],

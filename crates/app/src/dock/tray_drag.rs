@@ -1,4 +1,4 @@
-//! The icons of the notification area moved by the user (`TrayView` of the original): dragged to another place among
+//! The icons of the notification area moved by the user: dragged to another place among
 //! the icons, into the arrow (hidden), out of the window of the hidden icons back into the dock, or switched with
 //! Ctrl + click. The order is kept in `tray.json` (written only into the test copy).
 

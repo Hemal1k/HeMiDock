@@ -1,6 +1,6 @@
 //! Window zones: a window dragged with the chosen key held falls into a part of the work area of its monitor. While it is
 //! dragged the zones show over everything (the one under the mouse stronger), in a layered window that is click-through
-//! and never active, its picture drawn pixel by pixel as in the original.
+//! and never active, its picture drawn pixel by pixel.
 
 use logic::zones::{Zone, zone_at};
 use std::cell::RefCell;

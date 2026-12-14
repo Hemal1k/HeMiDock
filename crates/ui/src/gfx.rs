@@ -337,7 +337,7 @@ impl Pixels {
         }
     }
 
-    /// Without the empty (transparent) margin around (as `Pictures.Trim` of the original), kept square.
+    /// Without the empty (transparent) margin around, kept square.
     pub fn trimmed(self) -> Pixels {
         let seen = |x: u32, y: u32| self.data[((y * self.w + x) * 4 + 3) as usize] > 8;
         let (mut left, mut top, mut right, mut bottom) = (self.w, self.h, 0, 0);
@@ -371,8 +371,8 @@ impl Pixels {
         Pixels::new(side, side, data)
     }
 
-    /// Exactly `size` × `size`: halved with an average as long as it is twice as big, then linear (the built-in scaling of
-    /// WinUI made light dots on the edges of icons).
+    /// Exactly `size` × `size`: halved with an average as long as it is twice as big, then linear (a plain scaling made light
+    /// dots on the edges of icons).
     pub fn scaled(mut self, size: u32) -> Pixels {
         while self.w >= size * 2 && self.h >= size * 2 && self.w > 1 && self.h > 1 {
             let (w, h) = (self.w / 2, self.h / 2);

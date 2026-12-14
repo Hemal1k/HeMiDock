@@ -41,7 +41,7 @@ pub fn active(profiles: &[String]) -> Option<String> {
 
 fn run(program: &str, args: &[&str]) {
     use std::os::windows::process::CommandExt;
-    // without a console window, as `Fg.Run` of the original
+    // without a console window
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let run = std::process::Command::new(program)
         .args(args)

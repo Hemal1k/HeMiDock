@@ -1,4 +1,4 @@
-//! Removable drives (`RemovableDrives` of the original): USB sticks, cards and outer disks with their volumes, and
+//! Removable drives: USB sticks, cards and outer disks with their volumes, and
 //! ejecting a device safely through the shell, as "Eject" in Explorer does.
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE};

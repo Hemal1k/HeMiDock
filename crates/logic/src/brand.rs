@@ -3,13 +3,13 @@
 //! start). With the feature `production` the program also takes what HeMiDock keeps outside itself: its data folder, the
 //! start at sign-in, the verb of Explorer and the updates.
 
-/// Built to replace the original (`cargo build --features production`).
+/// The build that is released (`cargo build --features production`).
 pub const PRODUCTION: bool = cfg!(feature = "production");
 
 /// The name in titles, logs and texts.
 pub const NAME: &str = "HeMiDock";
 
-/// The mutex of the running dock, the one of the original: one dock at a time.
+/// The mutex of the running dock, also of the installed one: one dock at a time.
 pub const MUTEX: &str = "HeMiDock_SingleInstance";
 
 /// The app id of its notifications.

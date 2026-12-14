@@ -1,4 +1,4 @@
-//! The editor of own zone layouts (ZoneEditor of the original): a click divides a zone at the mouse, the lines between
+//! The editor of own zone layouts: a click divides a zone at the mouse, the lines between
 //! zones are dragged; all in shares of the screen, by 1 %, no zone smaller than 5 %.
 
 use crate::zones::{Zone, own_layouts};

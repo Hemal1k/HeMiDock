@@ -1,4 +1,4 @@
-//! One language for all HeMi apps (`SharedLanguage` of the original): `%AppData%\HeMi\language.txt` holds auto, en or
+//! One language for all HeMi apps: `%AppData%\HeMi\language.txt` holds auto, en or
 //! cs. A language picked in any HeMi app is written there and the running apps switch to it at once, without a restart.
 //! At the start the shared language wins over the own setting. Only the production build writes the file: it is the
 //! real file of all HeMi apps, the test version only reads it.

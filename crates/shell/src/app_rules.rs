@@ -1,6 +1,6 @@
 //! Where the windows of chosen apps open (`AppRules`): in a zone of the current layout or maximized. A window is put
 //! into its zone already when it is created (not shown yet), again when it is shown, and checked twice more in case
-//! the app moves it itself a moment later (at 120 and 360 ms), as AppRules of the original.
+//! the app moves it itself a moment later (at 120 and 360 ms).
 
 use crate::zones::place_in_zone;
 use logic::zones::{MAXIMIZED, Zone};

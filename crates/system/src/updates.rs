@@ -1,4 +1,4 @@
-//! Updates of Windows waiting for a restart, and shutting down with them installed (`SystemPower` of the original).
+//! Updates of Windows waiting for a restart, and shutting down with them installed.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -70,7 +70,7 @@ fn read_pending() -> bool {
     false
 }
 
-/// The update orchestrator of Windows (not documented; the same calls as Open-Shell and the original).
+/// The update orchestrator of Windows (not documented; the same calls as Open-Shell).
 const ORCHESTRATOR: GUID = GUID::from_u128(0xB91D5831_B1BD_4608_8198_D72E155020F7);
 const ORCHESTRATOR_IID: GUID = GUID::from_u128(0x07F3AFAC_7C8A_4CE7_A5E0_3D24EE8A77E0);
 /// IUxUpdateManager of Windows 10 and of Windows 11 and the place of SetAndModifyShutdownFlags among their methods.

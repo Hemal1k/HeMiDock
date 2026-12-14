@@ -36,10 +36,10 @@ fn local(at: std::time::SystemTime) -> Option<windows::Win32::Foundation::SYSTEM
     Some(local)
 }
 
-/// .NET counts from the year 1, Windows from 1601.
-const DOTNET_1601: i64 = 504_911_232_000_000_000;
+/// The ticks of the settings count from the year 1, Windows from 1601.
+const YEAR_1_TO_1601: i64 = 504_911_232_000_000_000;
 
-/// The moment as `DateTime.Now.Ticks` of .NET: the local time in 100 ns from the year 1.
+/// The moment in ticks: the local time in 100 ns from the year 1.
 pub fn local_ticks(at: std::time::SystemTime) -> Option<i64> {
     use windows::Win32::Foundation::FILETIME;
     use windows::Win32::System::Time::SystemTimeToFileTime;
@@ -48,16 +48,16 @@ pub fn local_ticks(at: std::time::SystemTime) -> Option<i64> {
     // SAFETY: local structs.
     unsafe { SystemTimeToFileTime(&local, &mut file) }.ok()?;
     let ticks = (u64::from(file.dwHighDateTime) << 32) | u64::from(file.dwLowDateTime);
-    Some(ticks as i64 + DOTNET_1601)
+    Some(ticks as i64 + YEAR_1_TO_1601)
 }
 
-/// The moment of `DateTime.Ticks` of .NET in the local time.
+/// The moment of ticks in the local time.
 pub fn from_local_ticks(ticks: i64) -> Option<std::time::SystemTime> {
     use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
     use windows::Win32::System::Time::{
         FileTimeToSystemTime, SystemTimeToFileTime, TzSpecificLocalTimeToSystemTime,
     };
-    let windows = u64::try_from(ticks - DOTNET_1601).ok()?;
+    let windows = u64::try_from(ticks - YEAR_1_TO_1601).ok()?;
     let file = FILETIME {
         dwLowDateTime: windows as u32,
         dwHighDateTime: (windows >> 32) as u32,

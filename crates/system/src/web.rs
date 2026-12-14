@@ -10,7 +10,7 @@ use windows::Win32::System::Time::{
 use windows::core::{HSTRING, Result};
 
 /// A client that asks for the text as it is: with compression WinINet fails on the `deflate` of Open-Meteo
-/// (0x80072F8F); the `HttpClient` of .NET in the original does not ask for compression either.
+/// (0x80072F8F).
 fn client() -> Result<HttpClient> {
     let filter = HttpBaseProtocolFilter::new()?;
     filter.SetAutomaticDecompression(false)?;
@@ -24,7 +24,7 @@ pub fn get_text(address: &str) -> Result<String> {
     Ok(client.GetStringAsync(&uri)?.join()?.to_string())
 }
 
-/// Text from the API of GitHub, which wants a name of the client (`HeMiDock-Updater`, as the original) and its kind of
+/// Text from the API of GitHub, which wants a name of the client (`HeMiDock-Updater`) and its kind of
 /// JSON. Waits for the answer: not on the thread of the windows.
 pub fn get_github(address: &str) -> Result<String> {
     let uri = Uri::CreateUri(&HSTRING::from(address))?;

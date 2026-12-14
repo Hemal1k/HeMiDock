@@ -99,7 +99,7 @@ pub enum Page {
     All,
 }
 
-/// Own name and picture of a pin, or a group of pins (`startpins-own.json`, edit mode of the original).
+/// Own name and picture of a pin, or a group of pins (`startpins-own.json`, edit mode).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Own {
     pub name: Option<String>,
@@ -187,7 +187,7 @@ pub struct Model {
     pub page: Page,
     /// Paths of the opened folders.
     pub open: HashSet<String>,
-    /// The looks Modern and Full screen: a folder or a group open as a page of its own (`OpenFolder` of the original).
+    /// The looks Modern and Full screen: a folder or a group open as a page of its own.
     pub folder: Option<String>,
     /// How often an app was started from the dock (`app-usage.json`).
     pub usage: HashMap<String, u32>,
@@ -388,7 +388,7 @@ const MOST_APPS: usize = 8;
 
 impl Model {
     /// Pins of apps Windows does not know any more point to the app of the same shortcut (by its program or its
-    /// name), as `StartPins.RepairStale` of the original; `known` = the shell has a name for the key. True when changed.
+    /// name); `known` = the shell has a name for the key. True when changed.
     pub fn repair_stale(&mut self, known: impl Fn(&str) -> bool) -> bool {
         const PREFIX: &str = "shell:AppsFolder\\";
         let mut changed = false;

@@ -1,4 +1,4 @@
-//! The settings, Control Panel parts and tools of Windows the search of Start finds, as `SettingDefs` of the original.
+//! The settings, Control Panel parts and tools of Windows the search of Start finds.
 
 use crate::search::{score, simple};
 

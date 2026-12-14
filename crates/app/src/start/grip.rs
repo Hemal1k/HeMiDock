@@ -1,4 +1,4 @@
-//! Edit mode of Start (`StartWindow` of the original): a grip in the upper right corner sets the height (and the width
+//! Edit mode of Start: a grip in the upper right corner sets the height (and the width
 //! in the look Modern), a line at the inner edge of the side column its width (Two columns).
 
 use super::{Look, Start};

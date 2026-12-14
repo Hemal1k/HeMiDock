@@ -1,4 +1,4 @@
-//! Notifications of Windows at the clock or in another corner of the screen (`ToastMover` of the original). Windows
+//! Notifications of Windows at the clock or in another corner of the screen. Windows
 //! shows them in its own window ("New notification" of ShellExperienceHost) and puts it back into the corner for every
 //! notification: it is watched with window events on a thread of its own and moved at once, to where the calendar
 //! opens. The notifications Steam and Teams draw themselves are moved too.
@@ -61,7 +61,7 @@ const STILL: std::time::Duration = std::time::Duration::from_millis(70);
 /// How often the waiting windows are looked at (the hook thread).
 const TICK_MS: u32 = 15;
 
-/// The place used now (`ToastPlace` of the original): automatic = at the clock of a bottom dock, top right with the top
+/// The place used now: automatic = at the clock of a bottom dock, top right with the top
 /// bar, otherwise where Windows has them; at the clock only where a pop-up fits above or below it.
 pub fn place_of(position: i32, top_bar: bool, dock_position: i32) -> i32 {
     let clock_fits = top_bar || dock_position == 0;

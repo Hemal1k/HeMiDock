@@ -99,7 +99,7 @@ fn options() -> Option<Options> {
             "--open" => o.open = Some(open_arg(args.next().as_deref().unwrap_or("settings"))?),
             // the older forms
             "--search" => o.open = Some(open_arg("search")?),
-            // "--settings=keys" of the original: that page
+            // "--settings=keys": that page
             s if s.starts_with("--settings") => {
                 let page = s.strip_prefix("--settings=").unwrap_or_default();
                 o.open = Some(open_arg(&format!("settings:{page}"))?)
@@ -273,7 +273,7 @@ fn start(o: Options) -> Result<ExitCode> {
     }
     let taskbar = o.hide_taskbar.then(|| HiddenTaskbar::new(before));
     // what game mode slowed down is written beside the test copy, else into the temporary folder: never among the
-    // files of the original
+    // files of the installed dock
     let game_file = match &save {
         Some(folder) => folder.join("gamemode.txt"),
         None => std::env::temp_dir().join(format!("{TITLE}-gamemode.txt")),

@@ -12,7 +12,7 @@ pub use settings::{CALENDAR_NOTES_LEAST, Settings};
 use std::path::PathBuf;
 
 /// The folder of the settings: with the feature `production` the one of HeMiDock (`%AppData%\HeMi\HeMiDock\Config`,
-/// `DataFolder.Config` of the original), else the test copy.
+/// `Config`), else the test copy.
 pub fn data_folder() -> PathBuf {
     if cfg!(feature = "production")
         && let Some(roaming) = std::env::var_os("APPDATA")

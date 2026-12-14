@@ -259,7 +259,7 @@ fn squirrel(target: &str, arguments: &str) -> Option<String> {
         .map(|(_, f)| f.to_string_lossy().into_owned())
 }
 
-/// Runs a program of Windows without a window (`Fg.Run` of the original: `CreateNoWindow`): `shutdown.exe`,
+/// Runs a program of Windows without a window (`CreateNoWindow`): `shutdown.exe`,
 /// `rundll32.exe`, `MpCmdRun.exe` … Through the shell their console flashed up, also before the PC shut down.
 pub fn run_hidden(program: &str, arguments: &str) {
     use std::os::windows::process::CommandExt;

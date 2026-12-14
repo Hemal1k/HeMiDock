@@ -10,7 +10,7 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{GetIconInfo, HICON, ICONINFO};
 use windows::core::{HSTRING, Result};
 
-/// The icon of a file or of `shell:AppsFolder\…`, `size` pixels wide (`ShellItemIcon` of the original). An app without
+/// The icon of a file or of `shell:AppsFolder\…`, `size` pixels wide. An app without
 /// big icons (7-Zip, the icon of a Remote Desktop shortcut) comes back at 128 px as its small icon in the middle of a
 /// thin frame: then a smaller size is asked for, which the shell gives without the frame. The picture Windows gives
 /// when it has no icon (an empty program) counts as none.
@@ -55,7 +55,7 @@ fn shell_image(path: &str, ask: u32) -> Result<Pixels> {
     }
 }
 
-/// The shell's picture of a small icon blown up to a big size (`IsFramedSmallIcon` of the original): an opaque frame
+/// The shell's picture of a small icon blown up to a big size: an opaque frame
 /// along the edges, an empty ring inside it and the small icon in the middle. From every edge at 1/4, 1/2 and 3/4 of
 /// it inwards: a thin line at the same depth (a round or a rounded logo has none at 1/4), then an empty gap. With
 /// other display scaling the frame lies a few pixels inside and is fainter, so only the gap right behind the line
@@ -109,7 +109,7 @@ fn framed_small_icon(p: &Pixels) -> bool {
         && side(&|a, d| (w - 1 - d, a))
 }
 
-/// Specks around an icon (`RemoveStrayDots` of the original): with other display scaling the frame of a small icon
+/// Specks around an icon: with other display scaling the frame of a small icon
 /// blown up is too faint to be found and only its corners stay, white dots around the icon. Small groups of pixels apart
 /// from the drawing, outside the box of its biggest part, are cleared.
 fn remove_stray_dots(icon: &mut Pixels) {
@@ -196,7 +196,7 @@ fn remove_stray_dots(icon: &mut Pixels) {
     }
 }
 
-/// The picture Windows gives when it cannot read the icon of an app (`IsGeneric` of the original): the icon of an
+/// The picture Windows gives when it cannot read the icon of an app: the icon of an
 /// empty program, taken once per size. File Explorer got it for a while and kept it; it is no icon then.
 fn is_generic(icon: &Pixels) -> bool {
     use std::collections::HashMap;

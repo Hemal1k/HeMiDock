@@ -56,7 +56,7 @@ struct TileSize {
     icon: f32,
 }
 
-/// As the original: Modern as many tiles as fit (at least 3) with room for two lines of the name; Full screen bigger
+/// Modern as many tiles as fit (at least 3) with room for two lines of the name; Full screen bigger
 /// tiles, whole ones, at most 10 in a row and 82 % of the width.
 fn tile_size(s: &Settings, look: Look, width: f32) -> TileSize {
     let icon = s.start_icon_size as f32;
@@ -1222,7 +1222,7 @@ impl Start {
         {
             return;
         }
-        // after a short pause in typing, as the original: a search for each letter made the last one wait for the others
+        // after a short pause in typing: a search for each letter made the last one wait for the others
         *self.files_asked.borrow_mut() = query.to_string();
         self.window.timer(FILES_TIMER, 220);
     }
@@ -1477,7 +1477,7 @@ impl Start {
     }
 
     fn paint(&self, p: &Painter, f: &Frame, rows: &[Row], px: u32, c: &Palette) {
-        // full screen is always dark, as in the original: the apps stand out best on it
+        // full screen is always dark: the apps stand out best on it
         let dark = Palette::new(false, c.accent);
         let c = if f.look == Look::FullScreen { &dark } else { c };
         let s = self.settings.borrow();
@@ -1593,7 +1593,7 @@ impl Start {
             }
         } else {
             if let Some(card) = f.card {
-                // the apps stay behind the card, as in the original, quieter and without the mouse
+                // the apps stay behind the card, quieter and without the mouse
                 let home = self.model.borrow().home_rows();
                 let base = frame(&s, f.width, f.height, false);
                 p.clip(base.list, |p| {
@@ -1746,7 +1746,7 @@ impl Start {
                     } else {
                         self.paint_icon(p, item, icon, px, c);
                     }
-                    // the name in two lines at most, as the original
+                    // the name in two lines at most
                     let width = b.w - 8.0;
                     let (first, second) =
                         two_lines(&item.name, |s| p.gfx.measure(s, style) <= width);
@@ -2124,7 +2124,7 @@ impl Start {
         )
     }
 
-    /// Grid or list for all apps, as the original's menu of the button.
+    /// Grid or list for all apps, the menu of the button.
     fn view_menu(&self, at: Rect) {
         let grid = self.settings.borrow().start_apps_grid;
         let me = self.me.borrow().clone();

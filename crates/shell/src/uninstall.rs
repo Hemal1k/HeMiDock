@@ -1,4 +1,4 @@
-//! "Uninstall" of an app in Start, like the Start menu of Windows (`AppUninstall` of the original): a Store app is
+//! "Uninstall" of an app in Start, like the Start menu of Windows: a Store app is
 //! removed for this user (after a question), a classic program runs its own uninstaller (found in the Uninstall keys of
 //! the registry by its folder or icon); a program without one opens Installed apps of Settings.
 

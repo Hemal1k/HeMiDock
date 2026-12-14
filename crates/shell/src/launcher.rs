@@ -1,4 +1,4 @@
-//! HeMi Launcher: the new versions of the HeMi apps it found (`HeMiLauncher` of the original). Only read; the launcher
+//! HeMi Launcher: the new versions of the HeMi apps it found. Only read; the launcher
 //! itself shows and installs them.
 
 use windows::Win32::System::Registry::*;

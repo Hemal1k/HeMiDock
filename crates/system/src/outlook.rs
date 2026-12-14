@@ -1,4 +1,4 @@
-//! The classic Outlook through its automation interface (`OutlookCalendar` of the original): appointments for the
+//! The classic Outlook through its automation interface: appointments for the
 //! calendar of the clock, the unread mail of the inbox and the subjects of read mail. No sign-in, no internet; the new
 //! Outlook has no such interface. Outlook is a single-threaded COM server: every call here makes its own STA thread
 //! and waits for it, so call these off the thread of the windows.
@@ -292,7 +292,7 @@ fn read_folder(
     // Outlook wants this order: first sorted, then with repeated meetings as their single occurrences
     list.call("Sort", &[VARIANT::from("[Start]")])?;
     list.put("IncludeRecurrences", VARIANT::from(true))?;
-    // the filter without any region format (in UTC), as the original does when the format of the region fails
+    // the filter without any region format (in UTC) when the format of the region fails
     let filter = format!(
         "@SQL=\"urn:schemas:calendar:dtstart\" < '{}' AND \"urn:schemas:calendar:dtend\" > '{}'",
         minute_text(local_to_utc(to)),
@@ -414,7 +414,7 @@ pub struct MailNow {
     pub outlook: u32,
 }
 
-/// The envelope on Outlook (`UnreadMail` of the original): new mail is what came after Outlook was last in front; unread
+/// The envelope on Outlook: new mail is what came after Outlook was last in front; unread
 /// mail that was there before (seen, not read) does not count, like the overlay of Outlook on the taskbar of Windows.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct MailWatch {

@@ -137,7 +137,7 @@ type OutlookKey = (String, i64, String, String, usize);
 /// The appointments of Outlook by their subject and start: their id and store, to open them.
 static OUTLOOK_IDS: Mutex<Vec<OutlookKey>> = Mutex::new(vec![]);
 
-/// The colour of a calendar of Outlook, as the original: the first one in the accent colour, the others each their own.
+/// The colour of a calendar of Outlook: the first one in the accent colour, the others each their own.
 fn calendar_color(e: &ics::Event, accent: Color) -> Color {
     const COLORS: [u32; 6] = [0x3FB950, 0xD29922, 0xE5534B, 0xAF7BFF, 0x36D1C4, 0xFF7AB6];
     let calendar = {
@@ -874,7 +874,7 @@ impl Calendar {
         self.window.visible()
     }
 
-    /// The tip of an event of Outlook (the button of the original has it), above the mouse.
+    /// The tip of an event of Outlook, above the mouse.
     fn tip_for(&self, spot: Option<Spot>) {
         let outlook = match spot {
             Some(Spot::Event(n)) => self
@@ -906,7 +906,7 @@ impl Calendar {
         self.notes_due.set(true);
         std::thread::spawn(move || {
             let mut notes = notifications::load();
-            // without an icon by its id or a logo: a shortcut with the name of the app, as the original does
+            // without an icon by its id or a logo: a shortcut with the name of the app
             if let Some(notes) = &mut notes
                 && notes.iter().any(|n| n.logo.is_empty() && !n.app.is_empty())
             {

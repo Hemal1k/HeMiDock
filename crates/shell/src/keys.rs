@@ -43,7 +43,7 @@ pub static OPTIONS: Options = Options {
     record: AtomicBool::new(false),
 };
 
-/// The actions of the own shortcuts, as the original stores them.
+/// The actions of the own shortcuts, as they are stored.
 pub const ACTIONS: [&str; 15] = [
     "start",
     "spotlight",

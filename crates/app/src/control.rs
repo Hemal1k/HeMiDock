@@ -114,7 +114,7 @@ fn order<'a>(stored: &str, all: &[&'a str]) -> Vec<&'a str> {
     order
 }
 
-/// The hidden parts and quick buttons, as the original chooses them on a new installation (QuickLayout.ChooseDefault).
+/// The hidden parts and quick buttons on a new installation.
 fn hidden(s: &Settings, bluetooth: bool, mobile: bool) -> Vec<String> {
     if s.quick_hidden == "*" {
         let mut shown = vec!["net"];
@@ -333,7 +333,7 @@ struct Tile {
     name: String,
     state: String,
     on: bool,
-    /// Its own page in the original; here the page of the settings of Windows.
+    /// The page of the settings of Windows.
     arrow: Option<&'static str>,
 }
 
@@ -801,7 +801,7 @@ fn page_frame(page: &SoundPage) -> PageFrame {
     }
     cards.push(("Volume mixer", mixer));
     y += mixer.h + GAP;
-    // the inputs after the mixer, as in the original
+    // the inputs after the mixer
     // the level of the microphone on top of its devices
     let microphone = (!page.inputs.is_empty())
         .then(|| slider_row(Rect::new(PAD + 10.0, y + 24.0 + 8.0, inner_w - 22.0, 32.0)));
@@ -3035,7 +3035,7 @@ impl Control {
         }
     }
 
-    /// Enter on a choice of the search: its next option, as the original does.
+    /// Enter on a choice of the search: its next option.
     fn quick_next(&self, id: &str) {
         use system::power::Mode;
         match id {
@@ -3257,7 +3257,7 @@ pub(crate) fn paint_slider(p: &Painter, r: Rect, level: f32, c: &Palette) {
 impl Handler for Control {
     fn event(&self, e: Event) {
         // what plays is read again every 2 s while the window is open: another song, or its picture that the player
-        // sends a moment after the title (the original follows the events of the player)
+        // sends a moment after the title
         if matches!(e, Event::Timer(SECOND_TIMER)) {
             let tick = self.media_ticks.get().wrapping_add(1);
             self.media_ticks.set(tick);

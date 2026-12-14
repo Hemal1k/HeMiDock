@@ -187,7 +187,7 @@ pub struct Content<'a> {
 /// The width of a button of a virtual desktop.
 pub const DESK: f32 = 32.0;
 
-/// The parts of the dock in their default order (`Parts` of the original); their ids are stored in `DockOrder`.
+/// The parts of the dock in their default order; their ids are stored in `DockOrder`.
 pub const PARTS: [&str; 18] = [
     "start",
     "search",

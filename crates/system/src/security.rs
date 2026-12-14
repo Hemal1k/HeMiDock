@@ -1,4 +1,4 @@
-//! Windows Security for the shield among the status icons (`SecurityStatus` of the original): is Microsoft Defender
+//! Windows Security for the shield among the status icons: is Microsoft Defender
 //! the active antivirus (Security Center), and what the badge of its icon in the notification area says.
 
 use std::sync::Mutex;

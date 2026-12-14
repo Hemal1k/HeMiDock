@@ -1,12 +1,10 @@
-//! Debug mode (Settings → About, off by default), as `Diag` and `Log` of the original: what the dock does goes with
+//! Debug mode (Settings → About, off by default): what the dock does goes with
 //! exact times into `Logs\debug-log-<day>.txt`, errors also into `Logs\log-<day>.txt`, every 5 minutes its memory and
 //! handles. Without debug mode nothing is written at all. A day with more than 1 MB goes on in `…-2.txt`; days older
 //! than a week go, and the oldest files when all are over the limit. Here the logs go only into the test copy (its
 //! `Logs` folder); without one nothing is written.
 //!
-//! The diagnostic ZIP of the original (`Diag.Export`) is not called anywhere there, so it is not here either.
-//!
-//! More than the original (the user, 2026-12-07: to find problems, slowness, crashes and slow functions faster):
+//! Also (the user, 2026-12-07: to find problems, slowness, crashes and slow functions faster):
 //! every message that held the interface over `ui::SLOW_MS` ms (`[Slow]`), the interface not answering at all for a
 //! second or more (`[Freeze]`, measured from another thread), steps of the dock slower than expected (`timed`), a panic
 //! with its place also into `log-<day>.txt`, and in the heartbeat how many slow messages and freezes there were. No
@@ -178,7 +176,7 @@ fn with_state(work: impl FnOnce(&mut State)) {
 }
 
 /// At the start and after every change of the settings: debug mode on or off, the logs in the `Logs` folder of the
-/// test copy (None: nothing is written); the production build: `Logs` beside `Config`, as the original.
+/// test copy (None: nothing is written); the production build: `Logs` beside `Config`.
 pub fn apply(on: bool, folder: Option<&std::path::Path>) {
     let logs = folder.map(|f| match f.parent() {
         Some(data) if logic::brand::PRODUCTION => data.join("Logs"),

@@ -1,4 +1,4 @@
-//! Edit mode of the dock (`DockWindow.Drag` of the original): the grip at the inner edge changes the size of the icons,
+//! Edit mode of the dock: the grip at the inner edge changes the size of the icons,
 //! the grips at the two ends its width (the spacing of the apps, or free room after them), and the dock dragged by an
 //! empty place goes to the edge of the monitor nearest to the mouse.
 
