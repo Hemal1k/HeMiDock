@@ -3,7 +3,8 @@
 //! A borderless game keeps the caption style while sized to the monitor (SDL, GLFW; Minecraft is a pixel wider), a framed
 //! maximized window is not full screen. A game brought back with Alt+Tab is still minimized when it gets the foreground,
 //! and one switching into full screen leaves the screen without a foreground window for a moment: coming back then would
-//! knock it out of full screen, so the dock waits 1.5 s.
+//! knock it out of full screen, so the dock waits 1.5 s then. Back on the desktop, or with the app in front in a window or
+//! closed, the dock comes back at once.
 
 use crate::programs;
 use std::collections::HashMap;
@@ -24,6 +25,16 @@ fn covers(r: RECT, m: RECT, caption: bool, zoomed: bool) -> bool {
         return false;
     }
     r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom
+}
+
+/// What the window in front says, before the settling.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Raw {
+    On,
+    /// Not full screen, maybe only for a moment (no window in front, another monitor, a game minimized by Alt+Tab).
+    Off,
+    /// Surely not full screen: the desktop, or an app in a window in front, or the full-screen window closed.
+    OffNow,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -92,18 +103,24 @@ impl FullScreen {
         self.settle(raw, Instant::now())
     }
 
-    fn settle(&mut self, raw: Option<bool>, now: Instant) -> bool {
+    fn settle(&mut self, raw: Option<Raw>, now: Instant) -> bool {
         let waiting = |since: Option<Instant>| since.is_none_or(|s| now - s < SETTLE);
         match raw {
             // an overlay for a moment: as it was
             None => self.on && waiting(self.off_since),
-            Some(true) => {
+            Some(Raw::On) => {
                 self.on = true;
                 self.off_since = None;
                 true
             }
-            Some(false) if !self.on => false,
-            Some(false) => {
+            Some(Raw::OffNow) => {
+                self.on = false;
+                self.off_since = None;
+                self.window = 0;
+                false
+            }
+            Some(Raw::Off) if !self.on => false,
+            Some(Raw::Off) => {
                 let since = *self.off_since.get_or_insert(now);
                 if now - since < SETTLE {
                     return true;
@@ -136,18 +153,25 @@ impl FullScreen {
     }
 
     /// None: an overlay is in front for a moment, nothing changes.
-    fn raw(&mut self, monitor: HMONITOR, bounds: RECT) -> Option<bool> {
+    fn raw(&mut self, monitor: HMONITOR, bounds: RECT) -> Option<Raw> {
         // SAFETY: plain calls.
         let front = unsafe { GetForegroundWindow() };
+        if self.window != 0 && !unsafe { IsWindow(Some(HWND(self.window as _))) }.as_bool() {
+            // the full-screen app closed
+            return Some(Raw::OffNow);
+        }
+        if !front.is_invalid() && matches!(class(front).as_str(), "Progman" | "WorkerW") {
+            return Some(Raw::OffNow);
+        }
         let on = unsafe { MonitorFromWindow(front, MONITOR_DEFAULTTONULL) };
         if front.is_invalid() || on != monitor || is_shell_or_own(front) {
-            return Some(false);
+            return Some(Raw::Off);
         }
         match self.kind(front) {
             Kind::Overlay => return None,
             Kind::Start => {
                 self.forget();
-                return Some(false);
+                return Some(Raw::Off);
             }
             Kind::App => {}
         }
@@ -155,11 +179,15 @@ impl FullScreen {
         if let Ok(state) = unsafe { SHQueryUserNotificationState() }
             && (state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_PRESENTATION_MODE)
         {
-            return Some(true);
+            return Some(Raw::On);
         }
         // SAFETY: plain calls.
         if unsafe { IsIconic(front) }.as_bool() {
-            return Some(front.0 as isize == self.window);
+            return Some(if front.0 as isize == self.window {
+                Raw::On
+            } else {
+                Raw::Off
+            });
         }
         let mut r = RECT::default();
         // SAFETY: a local struct.
@@ -170,8 +198,14 @@ impl FullScreen {
         let full = covers(r, bounds, caption, zoomed);
         if full {
             self.window = front.0 as isize;
+            return Some(Raw::On);
         }
-        Some(full)
+        // an app in a window in front: the full screen is over (a visible window, not one between the switching)
+        // SAFETY: a plain call.
+        if unsafe { IsWindowVisible(front) }.as_bool() && r.right > r.left && r.bottom > r.top {
+            return Some(Raw::OffNow);
+        }
+        Some(Raw::Off)
     }
 }
 
@@ -216,12 +250,16 @@ mod tests {
     fn it_settles() {
         let mut f = FullScreen::default();
         let t = Instant::now();
-        assert!(!f.settle(Some(false), t));
-        assert!(f.settle(Some(true), t));
+        assert!(!f.settle(Some(Raw::Off), t));
+        assert!(f.settle(Some(Raw::On), t));
         // gone for a moment: still on
-        assert!(f.settle(Some(false), t + Duration::from_millis(100)));
+        assert!(f.settle(Some(Raw::Off), t + Duration::from_millis(100)));
         assert!(f.settle(None, t + Duration::from_millis(500)));
-        assert!(!f.settle(Some(false), t + Duration::from_millis(1700)));
+        assert!(!f.settle(Some(Raw::Off), t + Duration::from_millis(1700)));
+        // back on the desktop or in a window: at once
+        assert!(f.settle(Some(Raw::On), t));
+        assert!(!f.settle(Some(Raw::OffNow), t + Duration::from_millis(50)));
+        assert!(!f.settle(None, t + Duration::from_millis(100)));
         assert_eq!(kind_of_program(r"C:\Windows\SearchHost.exe"), Kind::Start);
         assert_eq!(kind_of_program(r"C:\x\game.exe"), Kind::App);
     }
