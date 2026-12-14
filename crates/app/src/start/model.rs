@@ -378,9 +378,11 @@ fn order(a: &str, b: &str) -> std::cmp::Ordering {
     a.to_lowercase().cmp(&b.to_lowercase())
 }
 
-/// The bonus of an app that is started often: 15 for a start, at most 225.
-fn usage_bonus(n: u32) -> u32 {
-    (n * 15).min(225)
+/// The bonus of an app that is started often: 15 for a start, at most 225. An app that fits only by some letters or a
+/// typo (`score` under 300) gets at most 60: it stays behind every app whose name really has the text.
+fn usage_bonus(n: u32, score: u32) -> u32 {
+    let most = if score < 300 { 60 } else { 225 };
+    (n * 15).min(most)
 }
 
 /// Shown by the search.
@@ -846,7 +848,7 @@ impl Model {
                     .usage
                     .get(&a.key)
                     .or_else(|| a.exe.as_ref().and_then(|e| self.usage.get(e)));
-                (score > 0).then(|| (score + bonus.map_or(0, |&n| usage_bonus(n)), a))
+                (score > 0).then(|| (score + bonus.map_or(0, |&n| usage_bonus(n, score)), a))
             })
             .collect();
         found.sort_by(|a, b| b.0.cmp(&a.0).then(order(&a.1.name, &b.1.name)));
@@ -1147,6 +1149,24 @@ mod tests {
             .collect();
         assert_eq!(names.first(), Some(&"winver.exe"), "{names:?}");
         assert!(names.contains(&"Windows Driver Verifier Manager"));
+    }
+
+    /// An app started very often that fits only by some letters stays behind an app whose name has the word.
+    #[test]
+    fn often_started_apps_keep_behind_real_matches() {
+        // "tms": the first letters of Task Manager Settings (300); Teams only has the letters (100)
+        let mut m = Model {
+            apps: vec![app("Teams"), app("Task Manager Settings")],
+            ..Model::default()
+        };
+        m.usage.insert(app("Teams").key, 200);
+        let rows = m.rows("tms");
+        let names: Vec<&str> = rows
+            .iter()
+            .filter_map(Row::item)
+            .map(|i| i.name.as_str())
+            .collect();
+        assert_eq!(names[..2], ["Task Manager Settings", "Teams"]);
     }
 
     /// Many apps (a work laptop): all apps and the search stay quick, as the rows are made for each drawing.

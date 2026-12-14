@@ -63,14 +63,33 @@ pub fn score(name: &str, query: &str) -> u32 {
     if length >= 2 && first.starts_with(query) {
         return 300;
     }
-    let mut rest = name.chars();
-    if length >= 3 && query.chars().all(|q| rest.any(|c| c == q)) {
+    // the letters in their order, close together ("ntp" finds Notepad): spread over a long name they fit by chance
+    if length >= 3 && close_letters(name, query) {
         return 100;
     }
     if length >= 4 && words().any(|w| typo(w, query)) {
         return 80;
     }
     0
+}
+
+/// The letters of `query` in their order within a part of `name` at most three times as long as `query`.
+fn close_letters(name: &str, query: &str) -> bool {
+    let name: Vec<char> = name.chars().collect();
+    let query: Vec<char> = query.chars().collect();
+    let most = query.len() * 3;
+    (0..name.len())
+        .filter(|&i| name[i] == query[0])
+        .any(|start| {
+            let mut at = start;
+            for &q in &query[1..] {
+                match name[at + 1..].iter().position(|&c| c == q) {
+                    Some(p) => at += 1 + p,
+                    None => return false,
+                }
+            }
+            at + 1 - start <= most
+        })
 }
 
 /// Words of apps hardly anyone looks for: SDK and developer tools, uninstallers, help, readme and web links.
@@ -231,6 +250,7 @@ mod tests {
             ("password", "word", 400),
             ("visual studio", "vs", 300),
             ("notepad", "ntp", 100),
+            ("windows security center", "winver", 0),
             ("chrome", "chorme", 80),
             ("excel", "word", 0),
         ] {
