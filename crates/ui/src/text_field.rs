@@ -100,6 +100,21 @@ impl TextField {
         self.text.len() - rest.len()
     }
 
+    /// The word at the caret (a double click).
+    pub fn select_word(&mut self) {
+        let at = self.caret.min(self.text.len());
+        let start = self.text[..at].rfind(' ').map_or(0, |i| i + 1);
+        let end = self.text[at..]
+            .find(' ')
+            .map_or(self.text.len(), |i| at + i);
+        (self.anchor, self.caret) = (start, end);
+    }
+
+    /// Some text is selected.
+    pub fn has_selection(&self) -> bool {
+        !self.selection().is_empty()
+    }
+
     fn go(&mut self, to: usize, select: bool) {
         self.caret = to;
         if !select {

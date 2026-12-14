@@ -140,6 +140,10 @@ Loading apps…	Načítání aplikací…
 Power	Napájení
 Account settings	Nastavení účtu
 Copy result	Kopírovat výsledek
+Cut	Vyjmout
+Copy	Kopírovat
+Paste	Vložit
+Select all	Vybrat vše
 Unpin from Start	Odepnout ze Startu
 Calculator	Kalkulačka
 Tool	Nástroj

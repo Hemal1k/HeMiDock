@@ -642,6 +642,10 @@ pub struct Start {
     /// Edit mode: a grip held.
     sizing: Cell<Option<grip::Sizing>>,
     scroll: Cell<f32>,
+    /// The mouse selects text in the search field (pressed on it and held).
+    field_drag: Cell<bool>,
+    /// The last press on the search field: a second one soon after selects a word.
+    field_down: Cell<Option<Instant>>,
     /// Where the list glides to after the wheel, and when the last frame of it was.
     scroll_to: Cell<Option<f32>>,
     scroll_at: Cell<Instant>,
@@ -781,6 +785,8 @@ impl Start {
             at: Cell::default(),
             sizing: Cell::default(),
             scroll: Cell::default(),
+            field_drag: Cell::default(),
+            field_down: Cell::default(),
             scroll_to: Cell::default(),
             scroll_at: Cell::new(Instant::now()),
             hot: Cell::default(),
@@ -2073,7 +2079,7 @@ impl Start {
         }
     }
 
-    fn click(&self, spot: Spot, x: f32) {
+    fn click(&self, spot: Spot) {
         let s = self.settings.borrow().clone();
         match spot {
             Spot::View => {
@@ -2130,11 +2136,8 @@ impl Start {
                 drop(m);
                 self.set_scroll(0.0);
             }
-            Spot::Field => {
-                let gfx = self.window.ui().gfx();
-                let text = field_text(self.frame().field);
-                self.field.borrow_mut().click(gfx, x - text.x, false);
-            }
+            // pressed already (`press_field`)
+            Spot::Field => {}
             Spot::User => {
                 self.close();
                 programs::open("ms-settings:yourinfo", "", false);
@@ -2161,6 +2164,71 @@ impl Start {
             }
             Spot::PowerMenu => self.power_menu(),
         }
+    }
+
+    /// The caret where the mouse is in the search field; `select`: the text from the anchor to it is selected.
+    fn place_caret(&self, x: f32, select: bool) {
+        let gfx = self.window.ui().gfx();
+        let text = field_text(self.frame().field);
+        self.field.borrow_mut().click(gfx, x - text.x, select);
+    }
+
+    /// A press on the search field, as in a text box of Windows: the caret goes there (Shift: the selection grows to
+    /// it), held and moved it selects, a double click selects the word.
+    fn press_field(&self, x: f32) {
+        // SAFETY: plain calls.
+        let (shift, double) = unsafe {
+            (
+                GetKeyState(VK_SHIFT.0.into()) < 0,
+                Duration::from_millis(GetDoubleClickTime().into()),
+            )
+        };
+        let again = self
+            .field_down
+            .replace(Some(Instant::now()))
+            .is_some_and(|t| t.elapsed() <= double);
+        self.place_caret(x, shift);
+        if again {
+            self.field_down.set(None);
+            self.field.borrow_mut().select_word();
+            return;
+        }
+        self.field_drag.set(true);
+        self.window.capture();
+    }
+
+    /// The menu of the search field: cut, copy, paste, select all.
+    fn field_menu(&self) {
+        let me = self.me.borrow().clone();
+        let act = |key: VIRTUAL_KEY| {
+            let me = me.clone();
+            move || {
+                if let Some(start) = me.upgrade() {
+                    let ctrl = Mods {
+                        ctrl: true,
+                        shift: false,
+                    };
+                    let before = start.field.borrow().text().to_string();
+                    start.field.borrow_mut().key(start.window.hwnd(), key, ctrl);
+                    if start.field.borrow().text() != before {
+                        start.typed();
+                    }
+                    let _ = start.redraw();
+                }
+            }
+        };
+        let selected = self.field.borrow().has_selection();
+        let mut items = vec![];
+        if selected {
+            items.push(MenuItem::new('\u{E8C6}', t("Cut"), act(VK_X)));
+            items.push(MenuItem::new('\u{E8C8}', t("Copy"), act(VK_C)));
+        }
+        items.push(MenuItem::new('\u{E77F}', t("Paste"), act(VK_V)));
+        if !self.field.borrow().text().is_empty() {
+            items.push(MenuItem::line());
+            items.push(MenuItem::new('\u{E8B3}', t("Select all"), act(VK_A)));
+        }
+        let _ = self.menu.open(items, crate::tray::cursor());
     }
 
     fn power_menu(&self) {
@@ -2650,6 +2718,17 @@ impl Handler for Start {
                     return;
                 }
             }
+            Event::Down(Button::Left, x, y) if self.under(x, y) == Some(Spot::Field) => {
+                self.press_field(x)
+            }
+            Event::Move(x, _) if self.field_drag.get() => self.place_caret(x, true),
+            Event::Up(Button::Left, _, _) if self.field_drag.replace(false) => {
+                self.window.release_capture();
+            }
+            Event::Up(Button::Right, x, y) if self.under(x, y) == Some(Spot::Field) => {
+                self.field_menu();
+                return;
+            }
             Event::Down(Button::Left, x, y) => {
                 let on = match self.under(x, y) {
                     Some(Spot::Row(i)) => self.press_control(i, x, y, false),
@@ -2679,7 +2758,7 @@ impl Handler for Start {
             Event::Timer(SCROLL_TIMER) if self.drawn_at.get().elapsed() < FADE_STEP => return,
             Event::Timer(SCROLL_TIMER) => self.scroll_step(),
             Event::Up(Button::Left, x, y) => match self.under(x, y) {
-                Some(spot) => self.click(spot, x),
+                Some(spot) => self.click(spot),
                 // full screen: a click beside the card of a folder closes the card, on empty space Start
                 None if self.frame().card.is_some() => {
                     let card = self.frame().card.unwrap_or_default();
