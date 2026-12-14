@@ -1836,11 +1836,20 @@ impl Calendar {
         let lit = |spot: Spot, r: Rect, radius: f32| hot.fill(p, spot, r, radius, c.hover);
         p.fill(f.card, 10.0, card_fill(c));
         p.outline(f.card, 10.0, card_stroke(c));
+        // today in the colour of the accent, with the sign of a calendar (the user, 2026-12-14)
         let text = today_text(v.today);
-        let w = p.gfx.measure(&text, HEADER).min(f.today.w);
-        let today = Rect::new(f.today.x, f.today.y, w, f.today.h);
+        let sign = 24.0;
+        let w = p.gfx.measure(&text, HEADER).min(f.today.w - sign);
+        let today = Rect::new(f.today.x, f.today.y, w + sign, f.today.h);
         lit(Spot::Today, today.inset(-3.0), 4.0);
-        p.text(&text, today, HEADER, c.text);
+        let glyph = Rect::new(today.x, today.y + (today.h - 18.0) / 2.0, 18.0, 18.0);
+        p.glyph('\u{E787}', glyph, 14.0, c.accent);
+        p.text(
+            &text,
+            Rect::new(today.x + sign, today.y, w, today.h),
+            HEADER,
+            c.accent,
+        );
         lit(Spot::Fold, f.fold, 4.0);
         let fold = if self.folded.get() {
             '\u{E70E}'
