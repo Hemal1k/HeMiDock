@@ -31,7 +31,7 @@ const STEPS: Style = Style::new(Font::Text, 12.0, Align::Start);
 const BUTTON: Style = Style::new(Font::Text, 14.0, Align::Middle);
 const COMBO: Style = Style::new(Font::Text, 13.0, Align::Start);
 
-/// The ready-made looks (`Looks.Presets`): name, what it sets, and (top bar, full width, Start layout) for the picture.
+/// The ready-made looks: name, what it sets, and (top bar, full width, Start layout) for the picture.
 type Preset = (&'static str, Option<fn(&mut Settings)>, bool, i32, i32);
 
 pub const PRESETS: [Preset; 5] = [
@@ -1018,7 +1018,7 @@ impl Handler for Guide {
     }
 }
 
-/// A little picture of the screen with the look, as the app lays it out (`SetupWindow.Picture`, the dock at the
+/// A little picture of the screen with the look, as the app lays it out (the dock at the
 /// bottom): the dock (full width with the icons on the left or in the middle, or as a dock), its icons with the Start
 /// button first, the clock at the end of the dock or in the top bar, Start opened above its button (full screen over
 /// everything). Fixed colours: a blue desktop, a dark dock, light icons.

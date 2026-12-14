@@ -32,7 +32,7 @@ pub fn empty(owner: HWND) {
     }
 }
 
-/// Files and folders into the Recycle Bin (`RecycleBin.Delete`): without a question, Windows shows only errors.
+/// Files and folders into the Recycle Bin: without a question, Windows shows only errors.
 pub fn delete(paths: &[String]) {
     use windows::Win32::UI::Shell::{
         FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, SHFILEOPSTRUCTW, SHFileOperationW,

@@ -13,7 +13,7 @@ use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex, PoisonError};
 use system::notifications::{self, Note};
 use ui::*;
-use windows::Win32::Foundation::{POINT, SYSTEMTIME};
+use windows::Win32::Foundation::{POINT, RECT, SYSTEMTIME};
 use windows::Win32::Globalization::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::core::{HSTRING, PCWSTR, Result};
@@ -31,9 +31,9 @@ const GROW_TIMER: usize = 78;
 /// The calendar opens once its notifications and appointments are read, at the latest after this (ms): it does not
 /// grow twice while it comes in (the user, 2026-12-11, on the notebook with Outlook).
 const OPEN_TIMER: usize = 79;
-const OPEN_WAIT: u32 = 1500;
+const OPEN_WAIT: u32 = 700;
 /// Read before (only checked again): shown sooner.
-const OPEN_WAIT_KNOWN: u32 = 600;
+const OPEN_WAIT_KNOWN: u32 = 250;
 const STRIP: f32 = 36.0;
 const NAV: f32 = 34.0;
 const NAMES: f32 = 22.0;
@@ -1454,16 +1454,29 @@ impl Calendar {
                     self.growing.set(Some(crate::control::Grow::new(now, rect)));
                     self.window.timer(GROW_TIMER, ui::fade::FRAME_MS);
                 }
+                self.hold_content(now, rect);
             }
             None if shown == Some(rect) && self.growing.get().is_none() => {}
             None => {
                 self.growing.set(None);
                 self.window.stop_timer(GROW_TIMER);
                 self.shown.set(Some(rect));
+                self.hold_content(rect, rect);
                 self.window.place(rect);
             }
         }
         Ok(())
+    }
+
+    /// The content (drawn for the window at `to`) stays where it will be on the screen while the window at `now` grows
+    /// or shrinks around it: the edges only uncover or cover it. Drawn from the top, it moved with the top edge and its
+    /// bottom was cut off till the end (the user, 2026-12-14: the calendar and its notifications did not move smoothly).
+    fn hold_content(&self, now: RECT, to: RECT) {
+        let scale = self.window.scale();
+        let y = (to.top - now.top) as f32 / scale;
+        if let Some(back) = &*self.back.borrow() {
+            let _ = back.place(0.0, y);
+        }
     }
 
     /// A frame of the window growing or shrinking.
@@ -1475,6 +1488,8 @@ impl Calendar {
         let (r, done) = g.at(self.window.ui().speed());
         if self.shown.get() != Some(r) {
             self.shown.set(Some(r));
+            // the content first: moved with the edge in the same frame, it does not shake
+            self.hold_content(r, g.to);
             self.window.place(r);
         }
         if done {

@@ -556,7 +556,7 @@ impl SettingsWindow {
         *self.pages.borrow_mut() = pages::pages(&self.facts.borrow());
     }
 
-    /// The settings a search of Start finds (as `SettingsWindow.Find`): at most four, each its title, its place
+    /// The settings a search of Start finds: at most four, each its title, its place
     /// ("Page › Section") and its key for `open_found`.
     pub fn find(&self, settings: &Settings, query: &str) -> Vec<(String, String, String)> {
         let simple = logic::search::simple(query);

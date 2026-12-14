@@ -717,8 +717,7 @@ impl<'a> Painter<'a> {
         }
     }
 
-    /// Text in lines as wide as `r`, from its top; what does not fit into its height ends with "…" (as a `TextBlock`
-    /// with `TextWrapping.Wrap`, a `MaxHeight` and `CharacterEllipsis`).
+    /// Text in lines as wide as `r`, from its top; what does not fit into its height ends with "…".
     pub fn text_wrapped_cut(&self, text: &str, r: Rect, style: Style, c: Color) {
         let Ok(l) = self.gfx.wrapped_in(text, style, r.w, r.h) else {
             return;

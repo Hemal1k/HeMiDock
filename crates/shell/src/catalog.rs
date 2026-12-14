@@ -366,7 +366,7 @@ pub fn app_id_of(program: &str) -> Option<String> {
     })
 }
 
-/// The file name without its last extension, as `Path.GetFileNameWithoutExtension`.
+/// The file name without its last extension.
 pub fn stem(path: &str) -> &str {
     let file = path.rsplit(['\\', '/']).next().unwrap_or(path);
     file.rsplit_once('.').map_or(file, |(s, _)| s)

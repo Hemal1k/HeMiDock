@@ -664,7 +664,7 @@ impl Grow {
 }
 
 /// The height a page keeps at least: that of the main view it replaced, so the window does not jump as if another one
-/// opened; its footer goes to the bottom (HeMiDock `ShowPage`: `_pageView.MinHeight = _main.ActualHeight`).
+/// opened; its footer goes to the bottom.
 pub(crate) fn floor() -> f32 {
     FLOOR.with(Cell::get)
 }
@@ -1685,7 +1685,7 @@ impl Control {
         }
     }
 
-    /// The new view slides in from the side it comes from (HeMiDock `Motion.Slide`: 22 points, 170 ms).
+    /// The new view slides in from the side it comes from (22 points, 170 ms).
     fn slide_in(&self, forward: Option<bool>) {
         let Some(forward) = forward else { return };
         if !self.window.visible() {

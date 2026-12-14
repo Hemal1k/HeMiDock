@@ -326,7 +326,7 @@ fn describe(data: &IDataObject, effect: DROPEFFECT, caption: Option<&str>) {
     }
 }
 
-/// A web address in dropped text (`WebPins.UrlOf`): http or https, otherwise none.
+/// A web address in dropped text: http or https, otherwise none.
 pub fn web_address(text: &str) -> Option<String> {
     let text = text.trim_end_matches('\0').trim();
     let lower = text.to_ascii_lowercase();

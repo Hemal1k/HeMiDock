@@ -135,7 +135,7 @@ pub struct Preview {
     peeking: Cell<bool>,
 }
 
-/// The mouse rests on a card this long before its window is shown alone (`_peekTimer`).
+/// The mouse rests on a card this long before its window is shown alone.
 const PEEK: usize = 1;
 /// Draws again while the highlight under the mouse changes.
 const FADE_TIMER: usize = 2;

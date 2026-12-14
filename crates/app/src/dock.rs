@@ -3714,7 +3714,7 @@ impl Dock {
         self.open_guide()
     }
 
-    /// The system controls the search text finds (`QuickControls.Find`): the sliders, switches and choices with their
+    /// The system controls the search text finds: the sliders, switches and choices with their
     /// value, the actions, the saved workspaces.
     fn quick_controls(&self, text: &str) -> Vec<crate::quick_row::Found> {
         use crate::quick_row::{Found, Widget};
@@ -3947,7 +3947,7 @@ impl Dock {
     }
 
     /// A shortcut of the workspace in the folder `Workspaces` of the settings, pinned to the dock: a click starts the
-    /// program with `--workspace`, which the running dock opens (as `WindowManager.PinToDock`).
+    /// program with `--workspace`, which the running dock opens.
     pub fn pin_workspace(&self, name: &str) {
         let (Some(folder), Ok(exe)) = (&self.save, std::env::current_exe()) else {
             return;
@@ -4448,7 +4448,7 @@ impl Dock {
         let r = part.and_then(|p| self.layers().and_then(|l| place_of(&l.places, p)));
         match (part, r) {
             // the right button on the status icons opens the control center too
-            // (`StatusButton.RightTapped`); the shield and the update signs have menus of their own
+            // the shield and the update signs have menus of their own
             (Some(Part::Status), Some(r)) => {
                 let (mx, my) = at;
                 let gfx = self.window.ui().gfx();
@@ -4471,7 +4471,7 @@ impl Dock {
                     .menu
                     .open(self.language_menu(), self.above(self.mid(r)));
             }
-            // the clock: the menu of the clock of the taskbar of Windows (`Clock_RightTapped`)
+            // the clock: the menu of the clock of the taskbar of Windows
             (Some(Part::Clock), Some(r)) => {
                 return self.menu.open(clock_menu(), self.above(self.mid(r)));
             }
@@ -5274,7 +5274,7 @@ fn apply_keys(s: &Settings) {
 /// The room between the time and the date of a clock on one line.
 const ONE_LINE_GAP: f32 = 8.0;
 
-/// Do not disturb as the moon at the clock instead of among the status icons (HeMiDock `StatusParts.ShowDnd`): while
+/// Do not disturb as the moon at the clock instead of among the status icons: while
 /// the dock shows its clock, along the bottom or the top (at a side edge it stays among the icons).
 pub fn moon_at_clock(s: &Settings) -> bool {
     s.show_clock && !crate::layout::vertical(s)
@@ -5347,7 +5347,7 @@ fn status_monitor(s: &Settings) -> Option<POINT> {
     (monitor_bounds(Some(p)).0 != monitor_bounds(Some(dock)).0).then_some(p)
 }
 
-/// The menu of the clock on the right button, as the clock of the taskbar of Windows has it (`Clock_RightTapped`).
+/// The menu of the clock on the right button, as the clock of the taskbar of Windows has it.
 /// The icon of a dock entry; without one of its own (an app Windows gives none for) the icon of the program it runs.
 fn entry_icon(e: &Entry, px: u32) -> Option<ui::Pixels> {
     let what = || format!("the icon of {}", crate::diag::file_name(&e.icon));
