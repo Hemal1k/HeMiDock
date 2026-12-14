@@ -89,6 +89,8 @@ pub struct Menu {
     me: RefCell<Weak<Menu>>,
     /// The item whose submenu is open.
     opened: Cell<Option<usize>>,
+    /// When it closed because another window was clicked: a press on the button that opens it closed it.
+    lost_at: Cell<Option<std::time::Instant>>,
 }
 
 impl Menu {
@@ -111,6 +113,7 @@ impl Menu {
             parent: RefCell::default(),
             me: RefCell::default(),
             opened: Cell::default(),
+            lost_at: Cell::default(),
         });
         let weak: Weak<Menu> = Rc::downgrade(&menu);
         *menu.me.borrow_mut() = weak.clone();
@@ -218,6 +221,14 @@ impl Menu {
         // the keyboard stays in the main menu: a click here takes it, the main menu stays then (`over_sub`)
         self.window.show_quiet();
         Ok(())
+    }
+
+    /// It closed a moment ago because another window was pressed: the press on the button of a menu that was open
+    /// only closes it (a toggle), it does not open it again.
+    pub fn closed_just_now(&self) -> bool {
+        self.lost_at
+            .take()
+            .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(400))
     }
 
     pub fn shown(&self) -> bool {
@@ -433,7 +444,10 @@ impl Handler for Menu {
             Event::Key(VK_ESCAPE, _) => self.hide(),
             // a click on the submenu takes the keyboard: the main menu stays; a click anywhere else closes all
             Event::Active(false) if self.over_sub() => {}
-            Event::Active(false) => self.hide_all(),
+            Event::Active(false) => {
+                self.lost_at.set(Some(std::time::Instant::now()));
+                self.hide_all()
+            }
             Event::Theme => self.redraw(),
             _ => {}
         }

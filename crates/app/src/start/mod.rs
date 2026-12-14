@@ -315,6 +315,10 @@ const INDEX_COLUMNS: usize = 5;
 const FILES_TIMER: usize = 1;
 /// Draws again while the highlight under the mouse changes.
 const FADE_TIMER: usize = 2;
+/// A frame of the list gliding to where the wheel scrolled it.
+const SCROLL_TIMER: usize = 3;
+/// How quickly it glides: the rest of the way shrinks to a third in this time (ms).
+const SCROLL_TAU_MS: f32 = 40.0;
 /// The shortest time between two steps of the highlight under the mouse.
 const FADE_STEP: Duration = Duration::from_millis(15);
 const INDEX_CELL: (f32, f32) = (58.0, 50.0);
@@ -638,6 +642,9 @@ pub struct Start {
     /// Edit mode: a grip held.
     sizing: Cell<Option<grip::Sizing>>,
     scroll: Cell<f32>,
+    /// Where the list glides to after the wheel, and when the last frame of it was.
+    scroll_to: Cell<Option<f32>>,
+    scroll_at: Cell<Instant>,
     hot: Cell<Option<Spot>>,
     /// The highlight under the mouse comes and goes gradually (WinUI: 83 ms).
     fade: Fade<Spot>,
@@ -774,6 +781,8 @@ impl Start {
             at: Cell::default(),
             sizing: Cell::default(),
             scroll: Cell::default(),
+            scroll_to: Cell::default(),
+            scroll_at: Cell::new(Instant::now()),
             hot: Cell::default(),
             fade: Fade::default(),
             drawn_at: Cell::new(Instant::now()),
@@ -977,7 +986,7 @@ impl Start {
             m.open.clear();
             m.folder = None;
         }
-        self.scroll.set(0.0);
+        self.set_scroll(0.0);
         self.selected.set(None);
         self.hot.set(None);
         self.fade.set_speed(self.window.ui().speed());
@@ -1944,10 +1953,57 @@ impl Start {
 
     /// The whole list fits, or the scroll stays within it.
     fn scroll_by(&self, by: f32) {
+        self.set_scroll(self.within_list(self.scroll.get() + by));
+    }
+
+    /// A scroll the list allows.
+    fn within_list(&self, scroll: f32) -> f32 {
         let f = self.frame();
         let total: f32 = self.rows().iter().map(row_height).sum();
         let most = (total - f.list.h).max(0.0);
-        self.scroll.set((self.scroll.get() + by).clamp(0.0, most));
+        scroll.clamp(0.0, most)
+    }
+
+    /// Scrolled at once (a glide of the wheel ends).
+    fn set_scroll(&self, scroll: f32) {
+        self.scroll_to.set(None);
+        self.window.stop_timer(SCROLL_TIMER);
+        self.scroll.set(scroll);
+    }
+
+    /// The wheel: the list glides there smoothly; the next notch on the way adds to where it goes.
+    fn glide_scroll(&self, by: f32) {
+        let goal = self.within_list(self.scroll_to.get().unwrap_or(self.scroll.get()) + by);
+        if self.window.ui().speed() <= 0.0 {
+            return self.set_scroll(goal);
+        }
+        if self.scroll_to.replace(Some(goal)).is_none() {
+            self.scroll_at.set(Instant::now());
+        }
+        self.window.timer(SCROLL_TIMER, ui::fade::FRAME_MS);
+    }
+
+    /// A frame of the glide: the rest of the way shrinks by the same part each moment (quick at first, softly at the
+    /// end, about 150 ms in all).
+    fn scroll_step(&self) {
+        let Some(goal) = self.scroll_to.get() else {
+            self.window.stop_timer(SCROLL_TIMER);
+            return;
+        };
+        let dt = self
+            .scroll_at
+            .replace(Instant::now())
+            .elapsed()
+            .as_secs_f32()
+            * 1000.0;
+        let tau = SCROLL_TAU_MS * self.window.ui().speed().max(0.01);
+        let now = self.scroll.get();
+        let next = now + (goal - now) * (1.0 - (-dt.max(1.0) / tau).exp());
+        if (goal - next).abs() < 0.5 {
+            self.set_scroll(goal);
+        } else {
+            self.scroll.set(next);
+        }
     }
 
     fn close(&self) {
@@ -1978,12 +2034,12 @@ impl Start {
             What::Folder(_) if self.model.borrow().look != Look::TwoColumns => {
                 // Modern and Full screen: a page of its own
                 self.model_mut().folder = Some(item.key.clone());
-                self.scroll.set(0.0);
+                self.set_scroll(0.0);
                 self.selected.set(None);
             }
             What::Back => {
                 self.model_mut().folder = None;
-                self.scroll.set(0.0);
+                self.set_scroll(0.0);
                 self.selected.set(None);
             }
             What::Folder(open) => {
@@ -2058,7 +2114,7 @@ impl Start {
                         .position(|r| matches!(r, Row::Letter(k) if k == l));
                     if let Some(at) = at {
                         let top: f32 = rows[..at].iter().map(row_height).sum();
-                        self.scroll.set(0.0);
+                        self.set_scroll(0.0);
                         self.scroll_by(top);
                     }
                 }
@@ -2072,7 +2128,7 @@ impl Start {
                     Page::All
                 };
                 drop(m);
-                self.scroll.set(0.0);
+                self.set_scroll(0.0);
             }
             Spot::Field => {
                 let gfx = self.window.ui().gfx();
@@ -2108,6 +2164,10 @@ impl Start {
     }
 
     fn power_menu(&self) {
+        // the arrow pressed while its menu was open: the press closed it, as a toggle it stays closed
+        if self.menu.closed_just_now() {
+            return;
+        }
         let s = self.settings.borrow().clone();
         let mut items = vec![];
         for group in shown_power(&s) {
@@ -2458,15 +2518,15 @@ impl Start {
         let top: f32 = rows[..row].iter().map(row_height).sum();
         let h = row_height(&rows[row]);
         if top < self.scroll.get() {
-            self.scroll.set(top);
+            self.set_scroll(top);
         } else if top + h > self.scroll.get() + f.list.h {
-            self.scroll.set(top + h - f.list.h);
+            self.set_scroll(top + h - f.list.h);
         }
     }
 
     fn typed(&self) {
         self.letters.set(false);
-        self.scroll.set(0.0);
+        self.set_scroll(0.0);
         let text = self.field.borrow().text().to_string();
         self.ask_files(&text);
         let searching = !self.field.borrow().text().trim().is_empty();
@@ -2484,10 +2544,10 @@ impl Start {
                     self.typed();
                 } else if self.model.borrow().folder.is_some() {
                     self.model_mut().folder = None;
-                    self.scroll.set(0.0);
+                    self.set_scroll(0.0);
                 } else if self.model.borrow().page == Page::All {
                     self.model_mut().page = Page::Pinned;
-                    self.scroll.set(0.0);
+                    self.set_scroll(0.0);
                 } else {
                     self.close();
                 }
@@ -2614,7 +2674,10 @@ impl Handler for Start {
             Event::Up(Button::Left, _, _) if self.quick_pressed.take() => self.release_control(),
             Event::Leave => self.hot.set(None),
             Event::Wheel(_) if self.letters.get() => return,
-            Event::Wheel(w) => self.scroll_by(-w * 100.0),
+            Event::Wheel(w) => self.glide_scroll(-w * 100.0),
+            // about 60 times a second, as the highlight: the window is large
+            Event::Timer(SCROLL_TIMER) if self.drawn_at.get().elapsed() < FADE_STEP => return,
+            Event::Timer(SCROLL_TIMER) => self.scroll_step(),
             Event::Up(Button::Left, x, y) => match self.under(x, y) {
                 Some(spot) => self.click(spot, x),
                 // full screen: a click beside the card of a folder closes the card, on empty space Start
@@ -2622,7 +2685,7 @@ impl Handler for Start {
                     let card = self.frame().card.unwrap_or_default();
                     if !card.contains(x, y) {
                         self.model_mut().folder = None;
-                        self.scroll.set(0.0);
+                        self.set_scroll(0.0);
                         let _ = self.redraw();
                     }
                     return;
