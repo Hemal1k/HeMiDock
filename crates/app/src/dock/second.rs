@@ -653,6 +653,7 @@ impl SecondDock {
                 if let (Some(t), Some(icon)) = (d.tray(), icon) {
                     let place = self.window.to_screen(r);
                     self.window.activate();
+                    d.tray_clicked(button);
                     t.clicks.down(&icon, button);
                     t.clicks.up(&t.tray, &icon, button, place);
                 }

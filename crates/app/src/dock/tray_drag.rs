@@ -60,7 +60,7 @@ pub(crate) fn moved_pins(
 
 impl Dock {
     /// The arrow is shown: there are hidden icons, or an icon is being dragged (it can be put under it; the dock glides
-    /// to its new length). An icon is also hidden when dragged off the dock (`hides_tray_icon`).
+    /// to its new length).
     pub(super) fn arrow_shown(&self, hidden: bool) -> bool {
         hidden || self.tray_drag.get().is_some_and(|d| d.moving)
     }
@@ -70,25 +70,10 @@ impl Dock {
         pinned + usize::from(self.tray_incoming.get())
     }
 
-    /// A dragged tray icon let go here goes under the arrow: over the arrow, or off the dock (away from its edge of the
-    /// screen).
+    /// A dragged tray icon let go here goes under the arrow: over the arrow only. Let go away from the dock it goes back
+    /// to its place, as on the taskbar of Windows (it was hidden there before: easy to do by mistake).
     pub(super) fn hides_tray_icon(&self, x: f32, y: f32) -> bool {
-        if self.under(x, y) == Some(Part::Arrow) {
-            return true;
-        }
-        let b = self.window.bounds();
-        let scale = self.window.scale();
-        let (w, h) = (
-            (b.right - b.left) as f32 / scale,
-            (b.bottom - b.top) as f32 / scale,
-        );
-        const OFF: f32 = 24.0;
-        match self.look().settings.dock_position {
-            1 => x > w + OFF,
-            2 => x < -OFF,
-            3 => y > h + OFF,
-            _ => y < -OFF,
-        }
+        self.under(x, y) == Some(Part::Arrow)
     }
 
     /// Where an icon goes when let go at `along` (points along the dock); `over_arrow` = the mouse is on the arrow.
@@ -152,6 +137,8 @@ impl Dock {
             }
             d.moving = true;
             self.tray_drag.set(Some(d));
+            // the arrow may come right under the mouse: it opens the window only when the mouse comes onto it
+            self.tray_arrow_left.set(false);
             self.tip.hide();
             self.tray_shift.borrow_mut().clear();
             // the arrow comes (the dock glides longer), the icon leaves its place
@@ -164,7 +151,10 @@ impl Dock {
             return Ok(true);
         };
         let on_arrow = self.under(x, y) == Some(Part::Arrow);
-        if on_arrow && !t.overflow.receiving() {
+        if !on_arrow {
+            self.tray_arrow_left.set(true);
+        }
+        if on_arrow && self.tray_arrow_left.get() && !t.overflow.receiving() {
             if !self.tray_arrow_wait.replace(true) {
                 self.window.timer(super::TRAY_ARROW, ARROW_OPEN_MS);
             }
@@ -343,14 +333,14 @@ impl Dock {
         match self.tray_target(along, false, icon) {
             Some(Target::Before(before)) => Some((before, along)),
             Some(Target::Arrow) => None,
-            None if held => {
+            // anywhere on the dock: at the nearest end of the area (a drop a little beside it still counts)
+            None => {
                 // beside the area: the nearest end of it
                 let l = self.layers()?;
                 let lying = l.places.lying(&l.places.tray);
                 let start = lying.first().map_or(0.0, |r| r.x);
                 Some((if along < start { first() } else { None }, along))
             }
-            None => None,
         }
     }
 
@@ -389,26 +379,41 @@ impl Dock {
             l.line.visual()?.SetOpacity(0.0)?;
         }
         let t = self.tray();
-        if let Some(t) = &t {
-            t.overflow.ghost().hide();
-        }
         // over the window of the hidden icons opened for it: before which of them it goes
         let into_window = t
             .as_ref()
             .and_then(|t| t.overflow.incoming_drop(crate::tray::cursor()));
         if !d.moving {
+            if let Some(t) = &t {
+                t.overflow.ghost().hide();
+            }
             return Ok(false);
         }
         self.pressed.set(None);
         if let Some((icon, _)) = self.tray_icon(d.icon) {
             match into_window {
-                Some(before) => self.hide_tray_icon(&icon, before.as_ref())?,
+                Some(before) => {
+                    self.hide_tray_icon(&icon, before.as_ref())?;
+                    if let Some(t) = &t {
+                        t.overflow.land(&icon);
+                    }
+                }
                 None => {
                     let target =
                         self.tray_target(self.along(x, y), self.hides_tray_icon(x, y), &icon);
+                    let hidden = target == Some(Target::Arrow);
+                    // kept at its new place, or back at its old one: the picture lands there (the place is asked on
+                    // each frame, the dock glides to its new length meanwhile)
+                    if hidden {
+                        self.land_in_arrow();
+                    } else {
+                        self.land_tray_icon(&icon);
+                    }
                     self.tray_dropped(&icon, target)?;
                 }
             }
+        } else if let Some(t) = &t {
+            t.overflow.ghost().hide();
         }
         // the arrow goes again when nothing is hidden
         self.build()?;
@@ -484,26 +489,91 @@ impl Dock {
 
     /// From the window of the hidden icons: Ctrl + click (`at` none) keeps it at the end of the area, a drag let go at a
     /// point of the screen over the dock puts it there.
-    pub(super) fn hidden_icon_out(&self, icon: &TrayIcon, at: Option<POINT>) -> Result<()> {
+    /// True when the dock took it: its picture then flies to its new place.
+    pub(super) fn hidden_icon_out(&self, icon: &TrayIcon, at: Option<POINT>) -> Result<bool> {
         // where it goes, while its own place is still there; the building of the kept icon takes that place over
         let target = at.and_then(|at| self.hidden_target(icon, at));
         let incoming = self.tray_incoming.replace(false);
         self.tray_shift.borrow_mut().clear();
         let Some(at) = at else {
-            return self.keep_tray_icon(icon, None, true);
+            self.keep_tray_icon(icon, None, true)?;
+            return Ok(true);
         };
         // the icons of the area may be on the top bar
         let bar = self.top_bar.borrow().clone();
         if let Some(bar) = bar
             && bar.take_hidden_icon(self, icon, at)?
         {
-            return Ok(());
+            if let Some(t) = self.tray() {
+                t.overflow.ghost().hide();
+            }
+            return Ok(true);
         }
         match target {
-            Some((before, _)) => self.keep_tray_icon(icon, before.as_ref(), true),
-            None if incoming => self.build(),
-            None => Ok(()),
+            Some((before, _)) => {
+                // flying first: the window of the hidden icons may close when its last icon leaves
+                self.land_tray_icon(icon);
+                self.keep_tray_icon(icon, before.as_ref(), true)?;
+                Ok(true)
+            }
+            None if incoming => {
+                self.build()?;
+                Ok(false)
+            }
+            None => Ok(false),
         }
+    }
+
+    /// The middle of a tray icon of the dock on the screen.
+    fn tray_center(&self, id: &str) -> Option<POINT> {
+        let i = (self.items().pinned.iter()).position(|i| i.icon.identifier() == id)?;
+        let (_, r) = self.tray_icon(i)?;
+        Some(POINT {
+            x: (r.left + r.right) / 2,
+            y: (r.top + r.bottom) / 2,
+        })
+    }
+
+    /// The middle of the arrow on the screen.
+    fn arrow_center(&self) -> Option<POINT> {
+        let r = self.window.to_screen(self.layers()?.places.arrow?);
+        Some(POINT {
+            x: (r.left + r.right) / 2,
+            y: (r.top + r.bottom) / 2,
+        })
+    }
+
+    /// The picture with the mouse flies to the place of the icon in the dock, which shows when it arrived (it is not
+    /// drawn until then: `tray_landing`).
+    fn land_tray_icon(&self, icon: &TrayIcon) {
+        let Some(t) = self.tray() else {
+            return;
+        };
+        let id = icon.identifier();
+        *self.tray_landing.borrow_mut() = Some(id.clone());
+        let _ = self.draw_tray();
+        let me = self.me.get().cloned().unwrap_or_default();
+        let done = me.clone();
+        t.overflow.ghost().fly(
+            move || me.upgrade()?.tray_center(&id),
+            move || {
+                if let Some(d) = done.upgrade() {
+                    d.tray_landing.take();
+                    let _ = d.draw_tray();
+                }
+            },
+        );
+    }
+
+    /// The picture with the mouse flies into the arrow and goes (the icon is hidden).
+    fn land_in_arrow(&self) {
+        let Some(t) = self.tray() else {
+            return;
+        };
+        let me = self.me.get().cloned().unwrap_or_default();
+        t.overflow
+            .ghost()
+            .fly(move || me.upgrade()?.arrow_center(), || {});
     }
 }
 

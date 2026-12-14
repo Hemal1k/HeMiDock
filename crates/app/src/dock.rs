@@ -831,6 +831,12 @@ pub struct Dock {
     tray_incoming: Cell<bool>,
     /// A dragged tray icon is on the arrow: the window of the hidden icons opens in a moment.
     tray_arrow_wait: Cell<bool>,
+    /// The dragged tray icon was off the arrow since the drag started (only then does the arrow open the window).
+    tray_arrow_left: Cell<bool>,
+    /// A tray icon was clicked (with this button): its app may show a menu, which the next press on the dock closes.
+    app_menu: Cell<Option<Button>>,
+    /// A dragged tray icon flying to its place: not drawn until it arrived.
+    tray_landing: RefCell<Option<String>>,
     /// Edit mode: a grip or an empty place of the dock held.
     sizing: Cell<Option<sizing::Sizing>>,
     /// Icons of web pins that came from their sites: the shortcut and its picture.
@@ -1030,6 +1036,9 @@ impl Dock {
             tray_on_arrow: Cell::default(),
             tray_incoming: Cell::default(),
             tray_arrow_wait: Cell::default(),
+            tray_arrow_left: Cell::default(),
+            app_menu: Cell::default(),
+            tray_landing: RefCell::default(),
             sizing: Cell::default(),
             web_icons: Default::default(),
             running_order: RefCell::default(),
@@ -1258,8 +1267,13 @@ impl Dock {
         let me = self.me.get().cloned().unwrap_or_default();
         if let Some(t) = self.tray() {
             t.overflow.set_on_out(move |icon, at| {
-                if let Some(Err(e)) = me.upgrade().map(|d| d.hidden_icon_out(&icon, at)) {
-                    crate::diag::error("tray", &e.to_string());
+                match me.upgrade().map(|d| d.hidden_icon_out(&icon, at)) {
+                    Some(Ok(taken)) => taken,
+                    Some(Err(e)) => {
+                        crate::diag::error("tray", &e.to_string());
+                        false
+                    }
+                    None => false,
                 }
             });
             let me = self.me.get().cloned().unwrap_or_default();
@@ -2088,11 +2102,12 @@ impl Dock {
         // a dragged icon is with the mouse (the ghost), the others moved aside for it
         let dragged = self.tray_drag.get().filter(|d| d.moving).map(|d| d.icon);
         let on_arrow = dragged.is_some() && self.tray_on_arrow.get();
+        let landing = self.tray_landing.borrow().clone();
         let shift = self.tray_shift.borrow();
         let vertical = l.places.vertical;
         l.tray.draw(ui, |p| {
             for (i, (r, item)) in l.places.tray.iter().zip(&items.pinned).enumerate() {
-                if dragged == Some(i) {
+                if dragged == Some(i) || landing.as_ref() == Some(&item.icon.identifier()) {
                     continue;
                 }
                 let by = shift.get(i).map_or(0.0, |s| s.0);
@@ -3127,6 +3142,7 @@ impl Dock {
                 self.tip_quiet.set(part);
                 // the app needs the foreground to show (and close) its menu
                 self.window.activate();
+                self.tray_clicked(button);
                 t.clicks.up(&t.tray, &icon, button, place);
             }
             return Ok(());
@@ -4402,8 +4418,47 @@ impl Dock {
         self.dismiss_except(keep);
     }
 
+    /// A tray icon was clicked: the menu its app may open is closed by the next press on the dock.
+    pub(crate) fn tray_clicked(&self, button: Button) {
+        self.app_menu.set(Some(button));
+    }
+
+    /// The menu of a tray app is still open: the dock takes the foreground, so the app loses it and closes its menu,
+    /// as when the taskbar of Windows is clicked (the dock itself never takes it on a click, the user 2026-12-14: the
+    /// menu of Steam stayed open).
+    fn close_app_menu(&self) {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            FindWindowW, GWL_EXSTYLE, GWL_STYLE, GetForegroundWindow, GetWindowLongW,
+            GetWindowThreadProcessId, IsWindowVisible, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+        };
+        let Some(button) = self.app_menu.take() else {
+            return;
+        };
+        // SAFETY: plain calls on windows that may be gone: they fail then.
+        let open = unsafe {
+            let front = GetForegroundWindow();
+            let mut process = 0;
+            GetWindowThreadProcessId(front, Some(&mut process));
+            let menu = FindWindowW(windows::core::w!("#32768"), None)
+                .is_ok_and(|m| IsWindowVisible(m).as_bool());
+            let style = GetWindowLongW(front, GWL_STYLE) as u32;
+            let ex = GetWindowLongW(front, GWL_EXSTYLE) as u32;
+            // a menu drawn by the app itself (Steam: a pop-up tool window on top); after a right click whatever
+            // the app put in front is its menu (a left click may have opened its window, that one stays)
+            let own_menu = button == Button::Right
+                || (style & WS_POPUP.0 != 0 && ex & (WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0) != 0);
+            !front.is_invalid()
+                && process != std::process::id()
+                && (menu || !IsWindowVisible(front).as_bool() || own_menu)
+        };
+        if open {
+            self.window.activate();
+        }
+    }
+
     /// Closes the pop-ups but `keep` (the dock, the second dock and the top bar).
     pub(crate) fn dismiss_except(&self, keep: Keep) {
+        self.close_app_menu();
         if keep != Keep::Control {
             self.control.close_now();
         }

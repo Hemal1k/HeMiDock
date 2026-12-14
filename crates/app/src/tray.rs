@@ -187,31 +187,58 @@ fn kind(b: Button) -> MouseButton {
 }
 
 /// The picture of a dragged tray icon going with the mouse over everything, as the drag image of Windows: one picture
-/// for the whole drag, from the window of the hidden icons, from the dock and between them.
+/// for the whole drag, from the window of the hidden icons, from the dock and between them. It is lifted when the drag
+/// starts (it grows a little) and lands when it is let go: it flies to the place where the icon is shown then and
+/// shrinks to its size there, so the icon never jumps from the mouse to its place.
 pub struct Ghost {
     window: Rc<Window>,
     /// The layer drawn, its picture, its size in points and the scale it was drawn at.
     layer: RefCell<Option<Drawn>>,
+    /// When it was lifted: it grows for `LIFT_MS`.
+    lifted: Cell<Option<Instant>>,
+    flight: RefCell<Option<Flight>>,
 }
 
 /// The layer of the picture with the mouse, the picture, its size in points and the scale.
 type Drawn = (Layer, Rc<Pixels>, f32, f32);
 
+/// The picture flying to where the icon lands: from where it was let go to the middle of that place (asked on each
+/// frame: the dock may still glide to its new length), then `done` (the icon shows itself there).
+struct Flight {
+    from: POINT,
+    started: Instant,
+    length: f32,
+    to: Box<dyn Fn() -> Option<POINT>>,
+    done: Option<Box<dyn FnOnce()>>,
+}
+
 /// A dragged icon is a little bigger, as lifted.
 const LIFT: f32 = 1.15;
+/// How long it grows when lifted and how long it flies to its place (× the speed of the animations).
+const LIFT_MS: f32 = 120.0;
+const FLY_MS: f32 = 220.0;
+const LIFT_TIMER: usize = 1;
+const FLY_TIMER: usize = 2;
 
 impl Ghost {
-    fn new(ui: &Rc<Ui>) -> Result<Ghost> {
+    fn new(ui: &Rc<Ui>) -> Result<Rc<Ghost>> {
         let window = Window::new(ui, "Dragged icon", WindowKind::Tip)?;
         window.set_clear()?;
-        Ok(Ghost {
+        let g = Rc::new(Ghost {
             window,
             layer: RefCell::default(),
-        })
+            lifted: Cell::default(),
+            flight: RefCell::default(),
+        });
+        let weak: Weak<Ghost> = Rc::downgrade(&g);
+        g.window.set_handler(weak);
+        Ok(g)
     }
 
     /// `picture` (an icon of `size` points) with its middle at `at`, a point of the screen.
     pub fn show(&self, picture: &Rc<Pixels>, size: f32, at: POINT) -> Result<()> {
+        // a new drag while the last icon still flies: it lands at once
+        self.land();
         let (_, scale) = monitor_work_area(Some(at));
         let size = size * LIFT;
         let fresh = self.layer.borrow().as_ref().is_none_or(|(_, p, s, sc)| {
@@ -227,22 +254,145 @@ impl Ghost {
             self.window.add(&layer.visual()?)?;
             *self.layer.borrow_mut() = Some((layer, picture.clone(), size, scale));
         }
-        let side = (size * scale).ceil() as i32;
+        self.put(at);
+        if !self.window.visible() {
+            // lifted: it grows from the size of the icon
+            self.lifted.set(Some(Instant::now()));
+            self.lift_step();
+            self.window.show_quiet();
+        }
+        Ok(())
+    }
+
+    /// Its middle at `at`.
+    fn put(&self, at: POINT) {
+        let side = self
+            .layer
+            .borrow()
+            .as_ref()
+            .map_or(1, |(_, _, size, scale)| (size * scale).ceil() as i32);
         self.window.place(RECT {
             left: at.x - side / 2,
             top: at.y - side / 2,
             right: at.x - side / 2 + side,
             bottom: at.y - side / 2 + side,
         });
-        if !self.window.visible() {
-            self.window.show_quiet();
+    }
+
+    fn set_scale(&self, f: f32) {
+        if let Some((layer, ..)) = &*self.layer.borrow() {
+            let _ = layer.set_scale(f);
         }
-        Ok(())
+    }
+
+    fn lift_step(&self) {
+        let Some(at) = self.lifted.get() else {
+            return;
+        };
+        let length = LIFT_MS * self.window.ui().speed();
+        let t = if length <= 0.0 {
+            1.0
+        } else {
+            (at.elapsed().as_secs_f32() * 1000.0 / length).min(1.0)
+        };
+        let e = 1.0 - (1.0 - t).powi(3);
+        self.set_scale(1.0 / LIFT + (1.0 - 1.0 / LIFT) * e);
+        if t >= 1.0 {
+            self.lifted.set(None);
+            self.window.stop_timer(LIFT_TIMER);
+        } else {
+            self.window.timer(LIFT_TIMER, ui::fade::FRAME_MS);
+        }
+    }
+
+    /// Let go: it flies to `to` (asked on each frame) and shrinks to the size of the icon, then hides and `done` shows
+    /// the icon there. Without animations, or when it is not shown, at once.
+    pub fn fly(&self, to: impl Fn() -> Option<POINT> + 'static, done: impl FnOnce() + 'static) {
+        self.land();
+        let length = FLY_MS * self.window.ui().speed();
+        if !self.window.visible() || length <= 0.0 {
+            self.hide();
+            done();
+            return;
+        }
+        let mut r = RECT::default();
+        // SAFETY: the own window.
+        let _ = unsafe { GetWindowRect(self.window.hwnd(), &mut r) };
+        *self.flight.borrow_mut() = Some(Flight {
+            from: POINT {
+                x: (r.left + r.right) / 2,
+                y: (r.top + r.bottom) / 2,
+            },
+            started: Instant::now(),
+            length,
+            to: Box::new(to),
+            done: Some(Box::new(done)),
+        });
+        self.lifted.set(None);
+        self.window.stop_timer(LIFT_TIMER);
+        self.fly_step();
+    }
+
+    fn fly_step(&self) {
+        let (at, scale, end) = {
+            let flight = self.flight.borrow();
+            let Some(f) = flight.as_ref() else {
+                return;
+            };
+            let t = (f.started.elapsed().as_secs_f32() * 1000.0 / f.length).min(1.0);
+            // fast at first, softly at the end
+            let e = 1.0 - (1.0 - t).powi(3);
+            let to = (f.to)().unwrap_or(f.from);
+            let at = POINT {
+                x: f.from.x + ((to.x - f.from.x) as f32 * e).round() as i32,
+                y: f.from.y + ((to.y - f.from.y) as f32 * e).round() as i32,
+            };
+            (at, 1.0 + (1.0 / LIFT - 1.0) * e, t >= 1.0)
+        };
+        self.put(at);
+        self.set_scale(scale);
+        if end {
+            self.land();
+        } else {
+            self.window.timer(FLY_TIMER, ui::fade::FRAME_MS);
+        }
+    }
+
+    /// The flight ends: hidden, and the icon shows at its place.
+    fn land(&self) {
+        let flight = self.flight.borrow_mut().take();
+        let Some(mut f) = flight else {
+            return;
+        };
+        self.window.stop_timer(FLY_TIMER);
+        self.window.hide();
+        self.set_scale(1.0);
+        if let Some(done) = f.done.take() {
+            done();
+        }
     }
 
     pub fn hide(&self) {
+        self.land();
+        self.lifted.set(None);
+        self.window.stop_timer(LIFT_TIMER);
         if self.window.visible() {
             self.window.hide();
+        }
+    }
+
+    /// Shown with the mouse, not flying to its place.
+    pub fn held(&self) -> bool {
+        self.window.visible() && self.flight.borrow().is_none()
+    }
+}
+
+impl Handler for Ghost {
+    fn event(&self, e: Event) {
+        match e {
+            Event::Timer(LIFT_TIMER) => self.lift_step(),
+            Event::Timer(FLY_TIMER) => self.fly_step(),
+            _ => {}
         }
     }
 }
@@ -282,10 +432,16 @@ pub struct Overflow {
     on_drag: RefCell<Option<OnDrag>>,
     /// The icons of the window put in a new order.
     on_order: RefCell<Option<OnOrder>>,
-    ghost: Ghost,
+    ghost: Rc<Ghost>,
+    /// An icon flying to its cell (`land`): drawn when it arrived.
+    landing: RefCell<Option<String>>,
+    /// The point of the screen it opens at.
+    anchor: Cell<POINT>,
+    me: RefCell<Weak<Overflow>>,
 }
 
-type OnOut = Box<dyn Fn(TrayIcon, Option<POINT>)>;
+/// True: the dock took the icon (it is kept there now).
+type OnOut = Box<dyn Fn(TrayIcon, Option<POINT>) -> bool>;
 type OnDrag = Box<dyn Fn(TrayIcon, Option<POINT>)>;
 type OnOrder = Box<dyn Fn(Vec<TrayIcon>)>;
 
@@ -326,13 +482,17 @@ impl Overflow {
             on_drag: RefCell::default(),
             on_order: RefCell::default(),
             ghost: Ghost::new(ui)?,
+            landing: RefCell::default(),
+            anchor: Cell::default(),
+            me: RefCell::default(),
         });
         let weak: Weak<Overflow> = Rc::downgrade(&o);
+        *o.me.borrow_mut() = weak.clone();
         o.window.set_handler(weak);
         Ok(o)
     }
 
-    pub fn set_on_out(&self, out: impl Fn(TrayIcon, Option<POINT>) + 'static) {
+    pub fn set_on_out(&self, out: impl Fn(TrayIcon, Option<POINT>) -> bool + 'static) {
         *self.on_out.borrow_mut() = Some(Box::new(out));
     }
 
@@ -345,8 +505,38 @@ impl Overflow {
     }
 
     /// The picture going with the mouse while a tray icon is dragged.
-    pub fn ghost(&self) -> &Ghost {
+    pub fn ghost(&self) -> &Rc<Ghost> {
         &self.ghost
+    }
+
+    /// The middle of the cell of an icon on the screen.
+    fn center_of(&self, id: &str) -> Option<POINT> {
+        if !self.window.visible() {
+            return None;
+        }
+        let i = (self.items.borrow().iter()).position(|i| i.icon.identifier() == id)?;
+        let r = self.on_screen(i);
+        Some(POINT {
+            x: (r.left + r.right) / 2,
+            y: (r.top + r.bottom) / 2,
+        })
+    }
+
+    /// The picture with the mouse flies into the cell of the icon, which shows when it arrived.
+    pub fn land(&self, icon: &TrayIcon) {
+        let id = icon.identifier();
+        *self.landing.borrow_mut() = Some(id.clone());
+        let _ = self.redraw();
+        let (to, done) = (self.me.borrow().clone(), self.me.borrow().clone());
+        self.ghost.fly(
+            move || to.upgrade()?.center_of(&id),
+            move || {
+                if let Some(o) = done.upgrade() {
+                    o.landing.take();
+                    let _ = o.redraw();
+                }
+            },
+        );
     }
 
     /// The dock is told where an icon of this window is dragged (none: over this window, or not any more).
@@ -501,16 +691,25 @@ impl Overflow {
         self.redraw()
     }
 
+    /// An icon dragged out (let go at `at`) or Ctrl + clicked (none). Dragged onto the dock it lands there and this
+    /// window stays open, as in Windows; let go elsewhere it flies back to its cell.
     fn out(&self, icon: TrayIcon, at: Option<POINT>) {
-        self.close();
-        if let Some(out) = &*self.on_out.borrow() {
-            out(icon, at);
+        if at.is_none() {
+            self.close();
+        }
+        let taken = match &*self.on_out.borrow() {
+            Some(out) => out(icon.clone(), at),
+            None => false,
+        };
+        if at.is_some() && !taken {
+            self.land(&icon);
         }
     }
 
     /// Opens with these icons above the point of the screen; `extra`: with a free cell for an icon of the dock.
     fn open(&self, items: Vec<Item>, size: f32, at: POINT, extra: bool) -> Result<()> {
         self.size.set(size);
+        self.anchor.set(at);
         let cells = (items.len() + usize::from(extra)).max(1);
         self.cells.set(cells);
         let (last, widest) = (self.place(cells - 1), self.place(cells.min(5) - 1));
@@ -539,8 +738,54 @@ impl Overflow {
             return Ok(());
         }
         self.open(items, size, at, false)?;
-        self.window.show();
+        self.show_coming(false);
         Ok(())
+    }
+
+    /// Shown as the flyouts of Windows 11 come: from the dock, fading in.
+    fn show_coming(&self, quiet: bool) {
+        let ui = self.window.ui();
+        let from = self.side.get().come_from(16.0 * self.window.scale());
+        self.window
+            .show_coming((from.X, from.Y), 180.0 * ui.speed(), quiet);
+    }
+
+    /// The icons changed while the window is open: it takes their number, the icons that stay glide to their new
+    /// cells from where they were.
+    fn relayout(&self, items: &[Item]) -> Result<()> {
+        let window_rect = || {
+            let mut r = RECT::default();
+            // SAFETY: the own window.
+            let _ = unsafe { GetWindowRect(self.window.hwnd(), &mut r) };
+            r
+        };
+        let old_rect = window_rect();
+        let old_items = self.items.borrow().clone();
+        let old_glide = self.glide.borrow().clone();
+        self.open(items.to_vec(), self.size.get(), self.anchor.get(), false)?;
+        let new_rect = window_rect();
+        let scale = self.window.scale();
+        let (dx, dy) = (
+            (old_rect.left - new_rect.left) as f32 / scale,
+            (old_rect.top - new_rect.top) as f32 / scale,
+        );
+        let goals = self.goals();
+        let glide: Vec<[f32; 4]> = (items.iter().zip(&goals))
+            .map(|(item, goal)| {
+                let id = item.icon.identifier();
+                let was = (old_items.iter())
+                    .position(|o| o.icon.identifier() == id)
+                    .filter(|_| old_glide.len() == old_items.len())
+                    .and_then(|k| old_glide.get(k));
+                match (was, goal) {
+                    (Some(s), _) => [s[0] + dx, s[1] + dy, 0.0, 0.0],
+                    (None, Some(r)) => [r.x, r.y, 0.0, 0.0],
+                    (None, None) => [0.0; 4],
+                }
+            })
+            .collect();
+        *self.glide.borrow_mut() = glide;
+        self.arrange()
     }
 
     /// Opened for an icon of the dock held on the arrow, as in Windows: with a free cell for it, without taking the
@@ -551,7 +796,7 @@ impl Overflow {
         }
         self.open(items, size, at, true)?;
         *self.incoming.borrow_mut() = Some(incoming);
-        self.window.show_quiet();
+        self.show_coming(true);
         Ok(())
     }
 
@@ -573,7 +818,8 @@ impl Overflow {
         Ok(slot.is_some())
     }
 
-    /// The icon of the dock let go at `at`: over this window, before which of its icons it goes (none: the last). The
+    /// The icon of the dock let go at `at`: over this window, before which of its icons it goes (none: the last); the
+    /// window stays open and the icon lands in it (`land`, once it is among the hidden ones). Let go elsewhere the
     /// window closes.
     pub fn incoming_drop(&self, at: POINT) -> Option<Option<TrayIcon>> {
         self.incoming.borrow().as_ref()?;
@@ -581,7 +827,11 @@ impl Overflow {
             let cell = self.cell_at(x, y);
             self.items.borrow().get(cell).map(|i| i.icon.clone())
         });
-        self.close();
+        if before.is_none() {
+            self.close();
+        } else {
+            self.incoming.take();
+        }
         before
     }
 
@@ -595,7 +845,13 @@ impl Overflow {
             if self.receiving() {
                 return;
             }
-            return self.close();
+            if items.is_empty() {
+                return self.close();
+            }
+            if let Err(e) = self.relayout(items) {
+                crate::diag::error("tray", &e.to_string());
+            }
+            return;
         }
         // an icon dragged keeps its place in the list until it is let go
         if self.press.get().is_some() {
@@ -623,10 +879,11 @@ impl Overflow {
             self.tell_dock(i, None);
         }
         let incoming = self.incoming.take().is_some();
-        // the picture with the mouse stays while an icon of the dock is still dragged
-        if !incoming {
+        // the picture with the mouse stays while an icon of the dock is still dragged, and flies on to its place
+        if !incoming && self.ghost.held() {
             self.ghost.hide();
         }
+        self.landing.take();
         self.slot.set(None);
         self.glide.borrow_mut().clear();
         self.window.stop_timer(GLIDE_TIMER);
@@ -648,12 +905,17 @@ impl Overflow {
         let goals = self.goals();
         let glide = self.glide.borrow();
         let (w, h) = self.cell_size();
+        let landing = self.landing.borrow().clone();
         l.draw(ui, |p| {
             for (i, item) in items.iter().enumerate() {
-                // a dragged icon is lifted out of the window: its picture goes with the mouse
+                // a dragged icon is lifted out of the window: its picture goes with the mouse (also while it flies
+                // to its cell)
                 let Some(goal) = goals.get(i).copied().flatten() else {
                     continue;
                 };
+                if landing.as_ref() == Some(&item.icon.identifier()) {
+                    continue;
+                }
                 let r = match glide.get(i) {
                     Some(s) if glide.len() == goals.len() => Rect::new(s[0], s[1], w, h),
                     _ => goal,
@@ -795,17 +1057,20 @@ impl Handler for Overflow {
                 match self.inside(at) {
                     // let go over the window: another order of the hidden icons
                     Some((x, y)) => {
-                        self.ghost.hide();
                         self.tell_dock(i, None);
+                        let icon = self.icon(i);
                         if let Err(e) = self.reorder(i, x, y) {
                             crate::diag::error("tray", &e.to_string());
+                        }
+                        if let Some(icon) = icon {
+                            self.land(&icon);
                         }
                     }
                     None => {
                         if let Some(icon) = self.icon(i) {
                             self.out(icon, Some(at));
                         } else {
-                            self.close();
+                            self.ghost.hide();
                         }
                     }
                 }
