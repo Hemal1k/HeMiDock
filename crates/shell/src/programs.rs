@@ -334,6 +334,41 @@ pub fn bring_forward(window: HWND) {
     }
 }
 
+/// The program registered under `name` (with its extension, "winword.exe") for Win + R: the default value of its key
+/// in App Paths, of the user first, variables put in, quotes taken away.
+pub fn app_path(name: &str) -> Option<String> {
+    use windows::Win32::System::Registry::*;
+    let key = HSTRING::from(format!(
+        r"Software\Microsoft\Windows\CurrentVersion\App Paths\{name}"
+    ));
+    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        let mut buffer = vec![0u16; 1024];
+        let mut size = (buffer.len() * 2) as u32;
+        // SAFETY: the buffer passes its size in bytes; REG_EXPAND_SZ is expanded by the call.
+        let read = unsafe {
+            RegGetValueW(
+                root,
+                &key,
+                PCWSTR::null(),
+                RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+                None,
+                Some(buffer.as_mut_ptr().cast()),
+                Some(&mut size),
+            )
+        };
+        if read.is_err() {
+            continue;
+        }
+        let len = (size as usize / 2).saturating_sub(1).min(buffer.len());
+        let path = String::from_utf16_lossy(&buffer[..len]);
+        let path = path.trim().trim_matches('"').to_string();
+        if !path.is_empty() {
+            return Some(path);
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

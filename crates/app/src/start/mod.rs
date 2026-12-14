@@ -4,6 +4,7 @@
 //! apps as one overview of tiles).
 
 mod grip;
+mod icons;
 pub mod model;
 
 use crate::items;
@@ -642,6 +643,10 @@ pub struct Start {
     /// The chosen result for Enter.
     selected: Cell<Option<usize>>,
     icons: RefCell<HashMap<String, Option<Rc<Pixels>>>>,
+    /// The icons not in `icons` yet are read on a thread.
+    loader: icons::Loader,
+    /// The rows made last and the text they were made for (`rows`).
+    rows_made: RefCell<Option<(String, Rc<Vec<Row>>)>>,
     /// The letter index is shown instead of the list.
     letters: Cell<bool>,
     /// Where the pins are written: only into the test copy.
@@ -731,6 +736,7 @@ impl Start {
         let rates_old = age.is_none_or(|a| a > std::time::Duration::from_secs(12 * 3600));
         let window = Window::new(ui, "Start", WindowKind::Popup)?;
         let loaded: Loaded = Arc::default();
+        let loader = icons::Loader::new(window.waker());
         let (into, waker) = (loaded.clone(), window.waker());
         std::thread::spawn(move || {
             let all = catalog::load();
@@ -768,6 +774,8 @@ impl Start {
             drawn_at: Cell::new(Instant::now()),
             selected: Cell::default(),
             icons: RefCell::default(),
+            loader,
+            rows_made: RefCell::default(),
             letters: Cell::default(),
             user: RefCell::default(),
             save: save.map(std::path::Path::to_path_buf),
@@ -805,7 +813,7 @@ impl Start {
 
     /// Pinned or not, written into `startpins.json` of the test copy.
     fn pin(&self, key: &str, on: bool) {
-        let mut m = self.model.borrow_mut();
+        let mut m = self.model_mut();
         if on {
             if !m.is_pinned(key) {
                 m.pins.push(key.to_string());
@@ -838,7 +846,7 @@ impl Start {
         if keys.is_empty() {
             return false;
         }
-        let mut m = self.model.borrow_mut();
+        let mut m = self.model_mut();
         for k in &keys {
             crate::diag::write("Start", &format!("pin {k} leads nowhere: removed"));
             m.unpin(k);
@@ -862,7 +870,7 @@ impl Start {
     /// The settings for the search (also of the quick search); old exchange rates are downloaded once.
     pub fn use_settings(&self, settings: &Settings) {
         *self.settings.borrow_mut() = settings.clone();
-        self.model.borrow_mut().find = model::Finding::of(settings);
+        self.model_mut().find = model::Finding::of(settings);
         if settings.search_conversions && self.rates_old.replace(false) {
             let (into, waker) = (self.rates_came.clone(), self.window.waker());
             let save = self.save.clone();
@@ -888,7 +896,7 @@ impl Start {
     pub fn watch_clipboard(&self, on: bool) {
         if !on {
             if self.clipboard_seen.take().is_some() {
-                self.model.borrow_mut().clipboard.clear();
+                self.model_mut().clipboard.clear();
             }
             return;
         }
@@ -904,7 +912,7 @@ impl Start {
         let Some(text) = ui::clipboard_text(self.window.hwnd()) else {
             return;
         };
-        let mut m = self.model.borrow_mut();
+        let mut m = self.model_mut();
         m.clipboard.retain(|t| *t != text);
         m.clipboard.insert(0, text);
         m.clipboard.truncate(30);
@@ -943,7 +951,7 @@ impl Start {
         }
         // the settings without `use_settings`: nothing is asked from the web before Start opens
         *self.settings.borrow_mut() = settings.clone();
-        self.model.borrow_mut().find = model::Finding::of(settings);
+        self.model_mut().find = model::Finding::of(settings);
         self.fresh();
         self.read_recent(settings);
         if let Err(e) =
@@ -958,7 +966,7 @@ impl Start {
     fn fresh(&self) {
         self.field.borrow_mut().clear();
         {
-            let mut m = self.model.borrow_mut();
+            let mut m = self.model_mut();
             m.page = Page::Pinned;
             m.open.clear();
             m.folder = None;
@@ -1045,10 +1053,10 @@ impl Start {
         back: Color,
     ) -> Result<Pixels> {
         *self.settings.borrow_mut() = settings.clone();
-        self.model.borrow_mut().find = model::Finding::of(settings);
+        self.model_mut().find = model::Finding::of(settings);
         let (apps, folders) = catalog::load();
         {
-            let mut m = self.model.borrow_mut();
+            let mut m = self.model_mut();
             (m.apps, m.folders, m.loaded) = (apps, folders, true);
             m.page = if all { Page::All } else { Page::Pinned };
         }
@@ -1063,7 +1071,7 @@ impl Start {
         self.apply_look();
         self.read_recent_now(settings);
         // the Recent folder may be empty here
-        let mut m = self.model.borrow_mut();
+        let mut m = self.model_mut();
         if settings.start_show_recent && m.recent.is_empty() {
             let file = |n: &str, at: &str| (n.to_string(), n.to_string(), at.to_string());
             m.recent = vec![
@@ -1107,7 +1115,7 @@ impl Start {
             .as_ref()
             .is_none_or(|d| (d.run)(id));
         // its state (on / off) changed
-        self.model.borrow_mut().controls.0.clear();
+        self.model_mut().controls.0.clear();
         done
     }
 
@@ -1186,7 +1194,7 @@ impl Start {
             .borrow()
             .as_ref()
             .map_or(vec![], |d| (d.controls)(query));
-        self.model.borrow_mut().controls = (query.to_string(), found);
+        self.model_mut().controls = (query.to_string(), found);
     }
 
     /// Opens a setting of the dock found by the search.
@@ -1206,7 +1214,7 @@ impl Start {
         let dock = self.model.borrow().find.dock && self.model.borrow().dock.0 != query;
         if dock && let Some(d) = &*self.dock_settings.borrow() {
             let found = (d.find)(query);
-            self.model.borrow_mut().dock = (query.to_string(), found);
+            self.model_mut().dock = (query.to_string(), found);
         }
         if !self.model.borrow().find.files
             || query.chars().count() < 2
@@ -1249,7 +1257,7 @@ impl Start {
         let Some((text, found)) = came.into_iter().rev().find(|(t, _)| *t == asked) else {
             return false;
         };
-        self.model.borrow_mut().files = (text, found);
+        self.model_mut().files = (text, found);
         if let Some(f) = &*self.on_files.borrow() {
             f();
         }
@@ -1272,7 +1280,7 @@ impl Start {
     fn read_recent(&self, s: &Settings) {
         use std::sync::atomic::Ordering;
         if !s.start_show_recent {
-            self.model.borrow_mut().recent.clear();
+            self.model_mut().recent.clear();
             return;
         }
         if self.recent_reading.swap(true, Ordering::AcqRel) {
@@ -1299,7 +1307,7 @@ impl Start {
 
     #[cfg(test)]
     fn read_recent_now(&self, s: &Settings) {
-        self.model.borrow_mut().recent = if s.start_show_recent {
+        self.model_mut().recent = if s.start_show_recent {
             recent_files()
         } else {
             vec![]
@@ -1313,7 +1321,7 @@ impl Start {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         if let Some((apps, folders)) = all {
-            let mut m = self.model.borrow_mut();
+            let mut m = self.model_mut();
             m.apps = apps;
             m.folders = folders;
             m.loaded = true;
@@ -1328,7 +1336,7 @@ impl Start {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         if rates.is_some() {
-            self.model.borrow_mut().rates = rates;
+            self.model_mut().rates = rates;
         }
         let recent = self
             .recent_came
@@ -1338,7 +1346,7 @@ impl Start {
         if let Some(recent) = recent
             && self.settings.borrow().start_show_recent
         {
-            self.model.borrow_mut().recent = recent;
+            self.model_mut().recent = recent;
         }
     }
 
@@ -1377,7 +1385,7 @@ impl Start {
         let s = self.settings.borrow();
         let look = Look::of(s.start_layout);
         let tile = tile_size(&s, look, self.width.get());
-        let mut m = self.model.borrow_mut();
+        let mut m = self.model_mut();
         (m.look, m.columns, m.tile, m.apps_grid) = (look, tile.columns, tile.h, s.start_apps_grid);
     }
 
@@ -1389,18 +1397,48 @@ impl Start {
         }
     }
 
-    fn rows(&self) -> Vec<Row> {
-        self.model.borrow().rows(self.field.borrow().text())
+    /// The rows for the text in the field, made again only after a change of the model or of the text: they are
+    /// asked for with each drawing, each turn of the wheel and each move of the mouse (all apps of a work laptop took
+    /// up to 1 s for one turn of the wheel, 2026-12-14).
+    fn rows(&self) -> Rc<Vec<Row>> {
+        let field = self.field.borrow();
+        let text = field.text();
+        if let Some((made_for, rows)) = &*self.rows_made.borrow()
+            && made_for == text
+        {
+            return rows.clone();
+        }
+        let rows = Rc::new(self.model.borrow().rows(text));
+        *self.rows_made.borrow_mut() = Some((text.to_string(), rows.clone()));
+        rows
     }
 
+    /// The model to change: the rows are made again.
+    fn model_mut(&self) -> std::cell::RefMut<'_, Model> {
+        self.rows_made.borrow_mut().take();
+        self.model.borrow_mut()
+    }
+
+    /// The icon from the cache; one not read yet is asked for on the thread and comes with a wake (None till then).
     fn icon(&self, key: &str, px: u32) -> Option<Rc<Pixels>> {
-        let mut icons = self.icons.borrow_mut();
         // by size too: the tiles have bigger icons than the rows
-        let found = icons.entry(format!("{px}|{key}")).or_insert_with(|| {
-            let own = crate::own_picture::load(key, px);
-            own.or_else(|| shell_icon(key, px).ok()).map(Rc::new)
-        });
-        found.clone()
+        let id = format!("{px}|{key}");
+        if let Some(found) = self.icons.borrow().get(&id) {
+            return found.clone();
+        }
+        self.loader.ask(&id, key, px);
+        None
+    }
+
+    /// The icons read on the thread go into the cache; true when some came.
+    fn take_icons(&self) -> bool {
+        let came = self.loader.take();
+        let some = !came.is_empty();
+        let mut icons = self.icons.borrow_mut();
+        for (id, pixels) in came {
+            icons.insert(id, pixels.map(Rc::new));
+        }
+        some
     }
 
     fn redraw(&self) -> Result<()> {
@@ -1904,17 +1942,17 @@ impl Start {
         match item.what {
             What::Folder(_) if self.model.borrow().look != Look::TwoColumns => {
                 // Modern and Full screen: a page of its own
-                self.model.borrow_mut().folder = Some(item.key.clone());
+                self.model_mut().folder = Some(item.key.clone());
                 self.scroll.set(0.0);
                 self.selected.set(None);
             }
             What::Back => {
-                self.model.borrow_mut().folder = None;
+                self.model_mut().folder = None;
                 self.scroll.set(0.0);
                 self.selected.set(None);
             }
             What::Folder(open) => {
-                let mut m = self.model.borrow_mut();
+                let mut m = self.model_mut();
                 if open {
                     m.open.remove(&item.key);
                 } else {
@@ -1950,9 +1988,9 @@ impl Start {
             Spot::View => {
                 let f = self.frame();
                 let mut top = f.list.y - self.scroll.get();
-                for row in self.rows() {
-                    let h = row_height(&row);
-                    if self.view_heading(&row) {
+                for row in self.rows().iter() {
+                    let h = row_height(row);
+                    if self.view_heading(row) {
                         let r = Rect::new(f.list.x, top, f.list.w, h);
                         self.view_menu(self.view_button(self.window.ui().gfx(), r).0);
                         break;
@@ -1992,7 +2030,7 @@ impl Start {
             }
             Spot::Switch => {
                 self.letters.set(false);
-                let mut m = self.model.borrow_mut();
+                let mut m = self.model_mut();
                 m.page = if m.page == Page::All {
                     Page::Pinned
                 } else {
@@ -2148,7 +2186,7 @@ impl Start {
             let question = t("Name in Start (empty = the app's name)");
             let asked = start.prompt.ask(t("Rename"), question, &name, move |text| {
                 if let Some(start) = me.upgrade() {
-                    start.model.borrow_mut().rename(&key, &text);
+                    start.model_mut().rename(&key, &text);
                     start.save_own();
                 }
             });
@@ -2167,7 +2205,7 @@ impl Start {
             };
             match crate::own_picture::import_icon(&file, start.save.as_deref()) {
                 Ok(path) if crate::own_picture::load(&path, 32).is_some() => {
-                    start.model.borrow_mut().set_icon(&key_now, Some(path));
+                    start.model_mut().set_icon(&key_now, Some(path));
                     start.save_own();
                 }
                 Ok(_) => {}
@@ -2187,7 +2225,7 @@ impl Start {
             let (me, key) = (self.me.borrow().clone(), key.to_string());
             items.push(MenuItem::new('\u{E7A7}', t("Original icon"), move || {
                 if let Some(start) = me.upgrade() {
-                    start.model.borrow_mut().set_icon(&key, None);
+                    start.model_mut().set_icon(&key, None);
                     start.save_own();
                     let _ = start.redraw();
                 }
@@ -2204,7 +2242,7 @@ impl Start {
 
     /// The pins of an import instead of the current ones.
     pub fn replace_pins(&self, pins: Option<Vec<String>>, own: HashMap<String, model::Own>) {
-        let mut m = self.model.borrow_mut();
+        let mut m = self.model_mut();
         if let Some(pins) = pins {
             m.pins = pins;
         }
@@ -2217,6 +2255,7 @@ impl Start {
         }
         drop(m);
         self.icons.borrow_mut().clear();
+        self.loader.forget();
         self.save_own();
     }
 
@@ -2409,10 +2448,10 @@ impl Start {
                     self.field.borrow_mut().clear();
                     self.typed();
                 } else if self.model.borrow().folder.is_some() {
-                    self.model.borrow_mut().folder = None;
+                    self.model_mut().folder = None;
                     self.scroll.set(0.0);
                 } else if self.model.borrow().page == Page::All {
-                    self.model.borrow_mut().page = Page::Pinned;
+                    self.model_mut().page = Page::Pinned;
                     self.scroll.set(0.0);
                 } else {
                     self.close();
@@ -2478,6 +2517,11 @@ impl Handler for Start {
             Event::Wake => {
                 self.take_loaded();
                 self.take_files();
+                let icons = self.take_icons();
+                if icons && let Some(f) = &*self.on_files.borrow() {
+                    // the quick search shows the icons of Start too
+                    f();
+                }
                 if !self.window.visible() {
                     return;
                 }
@@ -2542,7 +2586,7 @@ impl Handler for Start {
                 None if self.frame().card.is_some() => {
                     let card = self.frame().card.unwrap_or_default();
                     if !card.contains(x, y) {
-                        self.model.borrow_mut().folder = None;
+                        self.model_mut().folder = None;
                         self.scroll.set(0.0);
                         let _ = self.redraw();
                     }

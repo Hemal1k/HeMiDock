@@ -233,6 +233,7 @@ fn start(o: Options) -> Result<ExitCode> {
     // the shared language of the HeMi apps first, also on the page of the settings
     settings.language = language::start(settings.language);
     diag::watch_panics();
+    diag::watch_crashes();
     ui::on_slow_message(diag::slow_message);
     diag::apply(settings.debug_mode, save.as_deref());
     // a profile with a Wi-Fi key left in %TEMP% by a crash

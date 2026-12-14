@@ -216,6 +216,8 @@ pub struct Model {
     pub tile: f32,
     /// All apps as tiles too (`StartAppsGrid`, Modern only).
     pub apps_grid: bool,
+    /// The program of Windows found for the text typed last (`program_of`).
+    pub programs: std::cell::RefCell<Option<(String, Option<std::path::PathBuf>)>>,
 }
 
 /// What the search looks for: `SearchApps`, `SearchWindowsSettings`, `SearchConversions`, `SearchClipboard`.
@@ -292,12 +294,31 @@ fn windows_program(text: &str) -> Option<std::path::PathBuf> {
         let n = n.to_ascii_lowercase();
         n.ends_with(".exe") || n.ends_with(".msc") || n.ends_with(".cpl")
     };
+    // Windows itself, then the programs registered for Win + R (App Paths), then the folders of PATH
+    // only folders on the disk of Windows: one on the network or a lost drive would hold up each letter
+    let system_drive = windows_folders()[1]
+        .to_string_lossy()
+        .chars()
+        .next()
+        .map(|c| c.to_ascii_lowercase());
+    let local = |d: &std::path::PathBuf| {
+        let text = d.to_string_lossy();
+        text.chars().next().map(|c| c.to_ascii_lowercase()) == system_drive
+            && text.get(1..2) == Some(":")
+    };
+    let path_folders: Vec<std::path::PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).filter(local).collect())
+        .unwrap_or_default();
     for name in names.iter().filter(|n| wanted(n)) {
-        for dir in windows_folders() {
-            let path = dir.join(name);
-            if path.is_file() {
-                return Some(path);
-            }
+        let registered = shell::programs::app_path(name).map(std::path::PathBuf::from);
+        let local = windows_folders().into_iter().map(|d| d.join(name));
+        let in_path = path_folders.iter().map(|d| d.join(name));
+        let found = local
+            .chain(registered)
+            .chain(in_path)
+            .find(|p| p.is_absolute() && p.is_file());
+        if found.is_some() {
+            return found;
         }
     }
     None
@@ -724,6 +745,19 @@ impl Model {
         rows
     }
 
+    /// `windows_program` once for each text: the rows are made again for each drawing.
+    fn program_of(&self, typed: &str) -> Option<std::path::PathBuf> {
+        let mut known = self.programs.borrow_mut();
+        if let Some((text, found)) = known.as_ref()
+            && text == typed
+        {
+            return found.clone();
+        }
+        let found = windows_program(typed);
+        *known = Some((typed.to_string(), found.clone()));
+        found
+    }
+
     fn results(&self, query: &str) -> Vec<Row> {
         use logic::text::{t, t1};
         let mut rows = vec![];
@@ -819,6 +853,27 @@ impl Model {
         if !self.find.apps {
             found.clear();
         }
+        // a program without a shortcut typed by its name (winver, regedit, a tool in PATH): it runs like from
+        // Win + R, also when some app fits the letters (2026-12-14: "winver" found only apps with w-i-n-v-e-r)
+        let program = self.program_of(typed).filter(|_| self.find.apps);
+        let program = program.filter(|p| {
+            let p = p.to_string_lossy().to_lowercase();
+            !found.iter().any(|(_, a)| {
+                a.key.to_lowercase() == p || a.exe.as_ref().is_some_and(|e| e.to_lowercase() == p)
+            })
+        });
+        let exact = program.is_some() && found.first().is_none_or(|(score, _)| *score < 1000);
+        let mut program_row = program.map(|program| {
+            let name = program
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned());
+            let key = program.to_string_lossy().into_owned();
+            item(name.unwrap_or_default(), key, What::App, None)
+        });
+        if exact && let Some(row) = program_row.take() {
+            rows.push(Row::Heading(t("Tools").into()));
+            rows.push(row);
+        }
         if !found.is_empty() {
             rows.push(Row::Heading(logic::text::t("Apps").into()));
             rows.extend(
@@ -827,14 +882,10 @@ impl Model {
                     .take(MOST_APPS)
                     .map(|(_, a)| Self::app_item(a, false)),
             );
-        } else if let Some(program) = windows_program(typed).filter(|_| self.find.apps) {
-            // a program of Windows without a shortcut, typed by its name: it runs like from Win + R
+        }
+        if let Some(row) = program_row {
             rows.push(Row::Heading(t("Tools").into()));
-            let name = program
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned());
-            let key = program.to_string_lossy().into_owned();
-            rows.push(item(name.unwrap_or_default(), key, What::App, None));
+            rows.push(row);
         }
         if self.find.clipboard {
             let copied: Vec<&String> = self
@@ -1079,6 +1130,76 @@ mod tests {
         m.open.insert("group:ab".into());
         assert_eq!(names(&m), ["Hry", "a", "b", "Poznámky"]);
         assert!(m.rows("")[1].item().unwrap().indent);
+    }
+
+    /// "winver" finds the program of Windows also when an app fits its letters (w-i-n-v-e-r).
+    #[test]
+    fn winver_is_found_next_to_apps() {
+        let m = Model {
+            apps: vec![app("Windows Driver Verifier Manager")],
+            ..Model::default()
+        };
+        let rows = m.rows("winver");
+        let names: Vec<&str> = rows
+            .iter()
+            .filter_map(Row::item)
+            .map(|i| i.name.as_str())
+            .collect();
+        assert_eq!(names.first(), Some(&"winver.exe"), "{names:?}");
+        assert!(names.contains(&"Windows Driver Verifier Manager"));
+    }
+
+    /// Many apps (a work laptop): all apps and the search stay quick, as the rows are made for each drawing.
+    #[test]
+    fn many_apps_stay_quick() {
+        let words = [
+            "Microsoft",
+            "Visual",
+            "Studio",
+            "Office",
+            "Žluťoučký",
+            "Tool",
+            "Configuration",
+            "Manager",
+        ];
+        let mut m = Model {
+            page: Page::All,
+            loaded: true,
+            look: Look::TwoColumns,
+            ..Model::default()
+        };
+        m.apps = (0..1500)
+            .map(|i| {
+                let name = format!("{} {} {i}", words[i % 8], words[(i / 8) % 8]);
+                App {
+                    exe: Some(format!(r"C:\Program Files\x\{i}.exe")),
+                    ..app(&name)
+                }
+            })
+            .collect();
+        let started = std::time::Instant::now();
+        let all = m.rows("");
+        let all_ms = started.elapsed().as_millis();
+        let started = std::time::Instant::now();
+        for q in [
+            "w",
+            "wi",
+            "win",
+            "winv",
+            "winve",
+            "winver",
+            "visual studo",
+            "zlutoucky",
+        ] {
+            assert!(!m.rows(q).is_empty());
+        }
+        let search_ms = started.elapsed().as_millis() / 8;
+        eprintln!(
+            "all apps {all_ms} ms ({} rows), one search {search_ms} ms",
+            all.len()
+        );
+        // the debug build is many times slower than the release one
+        assert!(all_ms < 400 && search_ms < 400, "{all_ms} {search_ms}");
     }
 
     fn app(name: &str) -> App {

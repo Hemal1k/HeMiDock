@@ -442,6 +442,81 @@ pub fn watch_panics() {
     }));
 }
 
+/// A crash outside Rust (an access violation in an icon handler of another program, an overflow of the stack): its
+/// code, the module it came from and the thread into `log-<day>.txt` and `Logs\crash-context.txt`, before Windows ends
+/// the process (only in debug mode, like every log). 2026-12-14: the dock ended on a laptop with nothing in the log.
+pub fn watch_crashes() {
+    use windows::Win32::System::Diagnostics::Debug::{
+        EXCEPTION_POINTERS, SetUnhandledExceptionFilter,
+    };
+    unsafe extern "system" fn crashed(info: *const EXCEPTION_POINTERS) -> i32 {
+        // SAFETY: Windows passes a live record; only read.
+        let (code, at) = unsafe {
+            info.as_ref()
+                .and_then(|i| i.ExceptionRecord.as_ref())
+                .map_or((0, 0), |r| {
+                    (r.ExceptionCode.0 as u32, r.ExceptionAddress as usize)
+                })
+        };
+        let module = module_at(at);
+        if on()
+            && let Ok(mut s) = STATE.try_lock()
+            && let Some(s) = s.as_mut()
+        {
+            let line = format!(
+                "{} [CRASH] ({} {}, thread {}) exception 0x{code:08X} in {module}\n",
+                stamp(),
+                logic::brand::NAME,
+                env!("CARGO_PKG_VERSION"),
+                thread(),
+            );
+            let logs = s.logs.clone();
+            s.errors.append(&logs, &line);
+            let recent: Vec<&str> = s
+                .ring
+                .iter()
+                .rev()
+                .take(400)
+                .rev()
+                .map(String::as_str)
+                .collect();
+            let text = format!("{line}\nThe events before it:\n{}\n", recent.join("\n"));
+            let _ = std::fs::create_dir_all(&s.logs);
+            let _ = std::fs::write(s.logs.join("crash-context.txt"), text);
+        }
+        // EXCEPTION_CONTINUE_SEARCH: Windows ends the process as before (and reports it)
+        0
+    }
+    // SAFETY: the filter lives as long as the process.
+    unsafe {
+        SetUnhandledExceptionFilter(Some(crashed));
+    }
+}
+
+/// The file name of the module an address is in, and the offset in it ("icons.dll+0x1A2B"), or the bare address.
+fn module_at(at: usize) -> String {
+    use windows::Win32::Foundation::HMODULE;
+    use windows::Win32::System::LibraryLoader::{
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        GetModuleFileNameW, GetModuleHandleExW,
+    };
+    let mut module = HMODULE::default();
+    let flags =
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+    // SAFETY: the address is only looked up; the handle is not kept.
+    let found =
+        unsafe { GetModuleHandleExW(flags, windows::core::PCWSTR(at as *const u16), &mut module) };
+    if found.is_err() {
+        return format!("0x{at:X}");
+    }
+    let mut name = [0u16; 260];
+    // SAFETY: the buffer has its length.
+    let len = unsafe { GetModuleFileNameW(Some(module), &mut name) } as usize;
+    let path = String::from_utf16_lossy(&name[..len.min(name.len())]);
+    let file = path.rsplit('\\').next().unwrap_or(&path).to_string();
+    format!("{file}+0x{:X}", at.wrapping_sub(module.0 as usize))
+}
+
 /// `f` measured: in debug mode a line when it took `limit` ms or more (`what` in `place`), else only run.
 pub fn timed<T>(place: &str, what: &str, limit: u128, f: impl FnOnce() -> T) -> T {
     if !on() {
