@@ -2,9 +2,7 @@
 
 [![Latest release](https://img.shields.io/github/v/release/Hemal1k/HeMiDock?label=release)](https://github.com/Hemal1k/HeMiDock/releases/latest) [![Downloads](https://img.shields.io/github/downloads/Hemal1k/HeMiDock/total)](https://github.com/Hemal1k/HeMiDock/releases) [![License: MIT](https://img.shields.io/github/license/Hemal1k/HeMiDock)](LICENSE) ![Windows 10 / 11](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4)
 
-A replacement of the Windows taskbar for Windows 10 and 11: a dock with the apps, the notification area, status icons and the
-clock, its own Start menu, a control center, a calendar with the notifications and a window manager. Light and dark.
-Written in Rust: one small exe, fast to start, nothing else to install.
+A modern replacement for the Windows taskbar. Your apps sit in a dock next to the notification area, status icons and the clock, and HeMiDock adds its own Start menu, control center, calendar and window manager. Written in Rust: one small, fast program, nothing else to install.
 
 **[Download](https://github.com/Hemal1k/HeMiDock/releases/latest)** · [Project page](https://hemal1k.github.io/hemidock.html) · [Report a problem](https://github.com/Hemal1k/HeMiDock/issues)
 
