@@ -240,6 +240,9 @@ const NOTES_EMPTY_LEAST: f32 = 24.0;
 /// at once).
 const NOTES_MOST: f32 = 520.0;
 const NOTES_LEAST: f32 = 200.0;
+/// The list takes at most this part of the height of the screen, the rest scrolls (the user, 2026-12-16: the panel
+/// not needlessly high with many notifications, whatever the resolution and the scale).
+const NOTES_SCREEN_PART: f32 = 0.25;
 /// The scroll bar and the fade at the edge where more notifications are.
 const SCROLL_BAR: f32 = 3.0;
 /// The top of the next notification seen at the bottom of a full list.
@@ -525,6 +528,8 @@ enum Spot {
     ClearAll,
     Quiet,
     Dismiss(u32),
+    /// The rest of a notification: opens its app, as a click on a notification of Windows.
+    Open(u32),
     Today,
     Fold,
     Month,
@@ -1245,7 +1250,9 @@ impl Calendar {
         let (work, scale) = monitor_work_area(Some(self.at.get()));
         let screen = (work.bottom - work.top) as f32 / scale;
         let head = PAD + 6.0 + NOTES_HEAD + 8.0 + 8.0;
-        (screen - 2.0 * 10.0 - below - head).clamp(NOTES_LEAST, NOTES_MOST)
+        (screen - 2.0 * 10.0 - below - head)
+            .min(screen * NOTES_SCREEN_PART)
+            .clamp(NOTES_LEAST, NOTES_MOST)
     }
 
     fn notes_frame(&self, width: f32, most: f32) -> Notes {
@@ -1425,6 +1432,7 @@ impl Calendar {
         let hot = self.fade.hover();
         let px = (22.0 * self.window.scale()).round() as u32;
         p.fill(r, 8.0, band(c));
+        hot.fill(p, Spot::Open(note.id), r, 8.0, c.hover);
         let x = r.x + 10.0;
         let head = Rect::new(x, r.y + 6.0, r.w - 14.0, 24.0);
         let logo = Rect::new(head.x, head.y + 1.0, 22.0, 22.0);
@@ -1740,7 +1748,7 @@ impl Calendar {
             .hover()
             .parts()
             .filter_map(|(spot, _)| match spot {
-                Spot::Dismiss(id) => Some(id),
+                Spot::Dismiss(id) | Spot::Open(id) => Some(id),
                 _ => None,
             })
             .collect();
@@ -2000,8 +2008,14 @@ impl Calendar {
             let close = |r: &Rect| Rect::new(r.x + r.w - 4.0 - 24.0, r.y + 6.0, 24.0, 24.0);
             return places
                 .iter()
-                .find(|(_, r)| close(r).contains(x, y))
-                .map(|(id, _)| Spot::Dismiss(*id));
+                .find(|(_, r)| r.contains(x, y))
+                .map(|(id, r)| {
+                    if close(r).contains(x, y) {
+                        Spot::Dismiss(*id)
+                    } else {
+                        Spot::Open(*id)
+                    }
+                });
         }
         if f.today.contains(x, y) {
             return Some(Spot::Today);
@@ -2060,6 +2074,25 @@ impl Calendar {
                 return self.redraw();
             }
             Spot::Dismiss(id) => return self.dismiss(&[id]),
+            Spot::Open(id) => {
+                let target = self.notes.borrow().iter().find(|n| n.id == id).map(|n| {
+                    if n.aumid == shell::notify::APP_ID {
+                        shell::notify::source(&n.title).unwrap_or_default()
+                    } else if !n.aumid.is_empty() {
+                        format!("shell:AppsFolder\\{}", n.aumid)
+                    } else {
+                        n.key.clone()
+                    }
+                });
+                let Some(target) = target.filter(|t| !t.is_empty()) else {
+                    return Ok(());
+                };
+                self.tip.hide();
+                self.window.hide();
+                shell::programs::open(&target, "", false);
+                // Windows takes away a notification clicked on
+                return self.dismiss(&[id]);
+            }
             Spot::Event(n) => {
                 self.tip.hide();
                 let event = self.day_events().ok().and_then(|l| l.get(n).cloned());
