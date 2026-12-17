@@ -24,7 +24,8 @@ use windows_numerics::Vector2;
 /// How long a slider let go shows its own level before the one read from Windows.
 const SETTLE: Duration = Duration::from_millis(1500);
 const WIDTH: f32 = 372.0;
-const PAD: f32 = 14.0;
+/// The margins of the calendar (the user, 2026-12-17: the same look everywhere).
+const PAD: f32 = 12.0;
 const GAP: f32 = 10.0;
 const TILE: f32 = 52.0;
 const TILE_GAP: f32 = 8.0;
@@ -67,7 +68,8 @@ const PAGE_ROW: f32 = 40.0;
 const PAGE_TITLE: Style = Style::new(Font::Semibold, 16.0, Align::Start);
 const ROW_ON: Style = Style::new(Font::Semibold, 12.5, Align::Start);
 
-const TITLE: Style = Style::new(Font::Semibold, 14.0, Align::Start);
+/// The head of a card, as in the calendar.
+const TITLE: Style = Style::new(Font::Semibold, 12.5, Align::Start);
 const TILE_NAME: Style = Style::new(Font::Semibold, 12.5, Align::Start);
 const SMALL: Style = Style::new(Font::Text, 11.0, Align::Start);
 const ROW: Style = Style::new(Font::Text, 12.5, Align::Start);
@@ -2237,8 +2239,8 @@ impl Control {
             }
         }
         for (id, tile, r) in &f.tiles {
-            p.fill(*r, CARD_RADIUS, c.control);
-            p.outline(*r, CARD_RADIUS, c.control_stroke);
+            p.fill(*r, CARD_RADIUS, card_fill(c));
+            p.outline(*r, CARD_RADIUS, card_stroke(c));
             hot.fill(p, Spot::Tile(id), *r, CARD_RADIUS, c.hover);
             let circle = Rect::new(r.x + 10.0, r.y + (r.h - 32.0) / 2.0, 32.0, 32.0);
             let (fill, ink) = if tile.on {
