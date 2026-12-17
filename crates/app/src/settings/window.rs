@@ -21,6 +21,7 @@ use crate::control::{
 };
 use shell::keys;
 use std::sync::atomic::Ordering;
+use ui::{CARD_RADIUS, CONTROL_RADIUS};
 
 pub const TITLE: &str = "HeMiDock settings";
 
@@ -784,8 +785,8 @@ impl SettingsWindow {
         let hot = self.fade.hover();
         // the search
         let search = search_box();
-        p.fill(search, 6.0, c.control);
-        p.outline(search, 6.0, c.control_stroke);
+        p.fill(search, CONTROL_RADIUS, c.control);
+        p.outline(search, CONTROL_RADIUS, c.control_stroke);
         if self.focus.get() == Focus::Search {
             let line = Rect::new(
                 search.x + 1.0,
@@ -840,9 +841,9 @@ impl SettingsWindow {
         }
         // the settings file
         let file = file_button(h);
-        p.fill(file, 6.0, c.control);
-        p.outline(file, 6.0, c.control_stroke);
-        hot.fill(p, Spot::File, file, 6.0, c.hover);
+        p.fill(file, CONTROL_RADIUS, c.control);
+        p.outline(file, CONTROL_RADIUS, c.control_stroke);
+        hot.fill(p, Spot::File, file, CONTROL_RADIUS, c.hover);
         p.glyph('\u{E8CB}', file, 15.0, c.text);
         // the page
         let pages = self.pages.borrow();
@@ -857,7 +858,7 @@ impl SettingsWindow {
         if !searching && page.is_some_and(|p| p.parent.is_some()) {
             // "Start menu › Items of the power button" with a button back
             let b = back_button();
-            hot.fill(p, Spot::Back, b, 6.0, c.hover);
+            hot.fill(p, Spot::Back, b, CONTROL_RADIUS, c.hover);
             p.glyph('\u{E72B}', b, 14.0, c.text);
             at += 44.0;
             if let Some(parent) = pages.get(self.back.get()) {
@@ -887,8 +888,8 @@ impl SettingsWindow {
         let hot = self.fade.hover();
         let s = self.settings.borrow();
         let card = |r: Rect| {
-            p.fill(r, 8.0, card_fill(c));
-            p.outline(r, 8.0, card_stroke(c));
+            p.fill(r, CARD_RADIUS, card_fill(c));
+            p.outline(r, CARD_RADIUS, card_stroke(c));
         };
         if self.query().is_some() {
             if view.found.is_empty() {
@@ -946,7 +947,7 @@ impl SettingsWindow {
             }
             card(r);
             if self.flashed.get() == Some(placed.item) {
-                p.outline_width(r, 8.0, 2.0, c.accent);
+                p.outline_width(r, CARD_RADIUS, 2.0, c.accent);
             }
             let control = placed.control;
             let title = Rect::new(
@@ -1002,10 +1003,10 @@ impl SettingsWindow {
         let value = |key: &str| pages::value(s, key, self.windows_light.get());
         // a button lit by the part of it under the mouse (fading in and out)
         let button = |r: Rect, spot: Option<Spot>| {
-            p.fill(r, 6.0, c.control);
-            p.outline(r, 6.0, c.control_stroke);
+            p.fill(r, CONTROL_RADIUS, c.control);
+            p.outline(r, CONTROL_RADIUS, c.control_stroke);
             if let Some(spot) = spot {
-                hot.fill(p, spot, r, 6.0, c.hover);
+                hot.fill(p, spot, r, CONTROL_RADIUS, c.hover);
             }
         };
         match &item.row {
@@ -1045,8 +1046,8 @@ impl SettingsWindow {
                 paint_slider(p, slider, level, c);
             }
             Row::Text(key) | Row::Time(key) => {
-                p.fill(r, 6.0, c.control);
-                p.outline(r, 6.0, c.control_stroke);
+                p.fill(r, CONTROL_RADIUS, c.control);
+                p.outline(r, CONTROL_RADIUS, c.control_stroke);
                 let inner = Rect::new(r.x + 11.0, r.y, r.w - 22.0, r.h);
                 if self.focus.get() == Focus::Row(i) {
                     let line = Rect::new(r.x + 1.0, r.y + r.h - 2.0, r.w - 2.0, 2.0);
@@ -1061,7 +1062,7 @@ impl SettingsWindow {
                 for (n, (name, on)) in [("Left", left), ("Right", !left)].into_iter().enumerate() {
                     let b = Rect::new(r.x + n as f32 * 90.0, r.y, 86.0, r.h);
                     if on {
-                        p.fill(b, 6.0, c.accent);
+                        p.fill(b, CONTROL_RADIUS, c.accent);
                     } else {
                         button(b, Some(Spot::Side(i, n == 0)));
                     }
@@ -1077,7 +1078,7 @@ impl SettingsWindow {
                 let combo = pages::shortcut(&s.hotkeys, id);
                 let middle = Style::new(Font::Text, 14.0, Align::Middle);
                 if self.recording.get() == Some(i) {
-                    p.outline(key, 6.0, c.accent);
+                    p.outline(key, CONTROL_RADIUS, c.accent);
                     p.text(t("Press the keys…"), key, middle, c.text);
                 } else {
                     let name = combo.map_or_else(|| t("Not set").to_string(), combo_name);

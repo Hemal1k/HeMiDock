@@ -350,8 +350,8 @@ impl Page {
             if let (Some(head), Some(text)) = (head, &card.title) {
                 p.text(text, *head, TITLE, c.text);
             }
-            p.fill(*r, 8.0, card_fill(c));
-            p.outline(*r, 8.0, card_stroke(c));
+            p.fill(*r, CARD_RADIUS, card_fill(c));
+            p.outline(*r, CARD_RADIUS, card_stroke(c));
         }
         let rows = cards.iter().flat_map(|c| &c.rows);
         for (n, (row, r)) in rows.zip(&f.rows).enumerate() {

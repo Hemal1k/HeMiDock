@@ -2,6 +2,12 @@
 
 mod acrylic;
 pub mod anchor;
+/// The corners of the whole app, after the window of the calendar (the user, 2026-12-17: the same everywhere): a
+/// card (a group on a flyout, a tile of the control center, a card of the settings), an item in one or a window of its
+/// own (a notification, a day, a flyout), and a small control (a button, a field, a highlight in a list).
+pub const CARD_RADIUS: f32 = 10.0;
+pub const ITEM_RADIUS: f32 = 8.0;
+pub const CONTROL_RADIUS: f32 = 4.0;
 mod drop;
 pub mod fade;
 mod gfx;

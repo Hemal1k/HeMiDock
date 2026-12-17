@@ -1829,8 +1829,8 @@ impl Control {
         let title = Rect::new(f.back.x + f.back.w + 8.0, PAD, 200.0, 32.0);
         p.text(t("Sound"), title, PAGE_TITLE, c.text);
         let card = |r: Rect| {
-            p.fill(r, 8.0, card_fill(c));
-            p.outline(r, 8.0, card_stroke(c));
+            p.fill(r, CARD_RADIUS, card_fill(c));
+            p.outline(r, CARD_RADIUS, card_stroke(c));
         };
         let slider = |mute: Rect,
                       mute_spot: Spot,
@@ -2213,12 +2213,12 @@ impl Control {
             hot.fill(p, spot, r, 4.0, c.hover);
         };
         let card = |r: Rect| {
-            p.fill(r, 8.0, card_fill(c));
-            p.outline(r, 8.0, card_stroke(c));
+            p.fill(r, CARD_RADIUS, card_fill(c));
+            p.outline(r, CARD_RADIUS, card_stroke(c));
         };
         if let Some(r) = f.privacy {
             card(r);
-            lit(Spot::Privacy, r);
+            hot.fill(p, Spot::Privacy, r, CARD_RADIUS, c.hover);
             let mut y = r.y + 8.0;
             for (glyph, text) in privacy_rows(now) {
                 p.glyph(
@@ -2237,9 +2237,9 @@ impl Control {
             }
         }
         for (id, tile, r) in &f.tiles {
-            p.fill(*r, 4.0, c.control);
-            p.outline(*r, 4.0, c.control_stroke);
-            lit(Spot::Tile(id), *r);
+            p.fill(*r, CARD_RADIUS, c.control);
+            p.outline(*r, CARD_RADIUS, c.control_stroke);
+            hot.fill(p, Spot::Tile(id), *r, CARD_RADIUS, c.hover);
             let circle = Rect::new(r.x + 10.0, r.y + (r.h - 32.0) / 2.0, 32.0, 32.0);
             let (fill, ink) = if tile.on {
                 (c.accent, on_accent(c))
@@ -2364,9 +2364,9 @@ impl Control {
             card(r);
             let m = media_parts(r, playing);
             match &playing.picture {
-                Some(picture) => p.picture_round(picture, m.picture, 6.0),
+                Some(picture) => p.picture_round(picture, m.picture, ITEM_RADIUS),
                 None => {
-                    p.fill(m.picture, 6.0, c.control);
+                    p.fill(m.picture, ITEM_RADIUS, c.control);
                     match &playing.icons.0 {
                         Some(icon) => p.picture(icon, m.picture.inset(10.0)),
                         None => p.glyph('\u{E8D6}', m.picture, 22.0, c.text2),
@@ -2614,12 +2614,12 @@ impl Control {
         let dragged = self.edit_drag.get();
         for (id, r, shown) in &f.edits {
             if !shown {
-                p.fill(*r, 8.0, c.solid.with_alpha(150));
+                p.fill(*r, CARD_RADIUS, c.solid.with_alpha(150));
             }
             let target =
                 dragged.is_some_and(|d| d != *id && TILES.contains(&d) == TILES.contains(id));
             if target && hot.is(Spot::EditItem(id)) {
-                p.outline(r.inset(-1.0), 8.0, c.accent);
+                p.outline(r.inset(-1.0), CARD_RADIUS + 1.0, c.accent);
             }
             let badge = edit_badge(*r);
             let fill = if *shown { Color(0xFFC4_2B1C) } else { c.accent };

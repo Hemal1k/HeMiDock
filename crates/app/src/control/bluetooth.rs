@@ -480,8 +480,8 @@ impl Page {
             p.text_wrapped(t(text), r, NOTE, c.text2);
         }
         if let Some(card) = f.card {
-            p.fill(card, 8.0, card_fill(c));
-            p.outline(card, 8.0, card_stroke(c));
+            p.fill(card, CARD_RADIUS, card_fill(c));
+            p.outline(card, CARD_RADIUS, card_stroke(c));
         }
         for (line, r) in &f.lines {
             match *line {
@@ -507,16 +507,16 @@ impl Page {
             }
         }
         if let Some(r) = f.add {
-            p.fill(r, 8.0, card_fill(c));
-            p.outline(r, 8.0, card_stroke(c));
+            p.fill(r, CARD_RADIUS, card_fill(c));
+            p.outline(r, CARD_RADIUS, card_stroke(c));
             let row = r.inset(4.0);
             lit(Spot::Add, row);
             let sub = t("Looks for devices nearby that are ready to pair");
             paint_row(p, row, '\u{E710}', t("Add device"), sub, false, None, c);
         }
         if let Some(card) = f.nearby {
-            p.fill(card, 8.0, card_fill(c));
-            p.outline(card, 8.0, card_stroke(c));
+            p.fill(card, CARD_RADIUS, card_fill(c));
+            p.outline(card, CARD_RADIUS, card_stroke(c));
         }
         self.paint_nearby(p, &f, c, hot);
         lit(Spot::Footer, f.footer);

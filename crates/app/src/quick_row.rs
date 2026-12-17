@@ -145,10 +145,10 @@ pub fn paint(p: &Painter, w: &Widget, area: Rect, c: &Palette) {
             for (i, (name, r)) in options.iter().zip(&parts).enumerate() {
                 let on = *chosen == Some(i);
                 if on {
-                    p.fill(*r, 6.0, c.accent);
+                    p.fill(*r, CONTROL_RADIUS, c.accent);
                 } else {
-                    p.fill(*r, 6.0, c.control);
-                    p.outline(*r, 6.0, c.control_stroke);
+                    p.fill(*r, CONTROL_RADIUS, c.control);
+                    p.outline(*r, CONTROL_RADIUS, c.control_stroke);
                 }
                 let ink = if on { on_accent(c) } else { c.text };
                 match signs.get(i) {

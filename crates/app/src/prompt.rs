@@ -156,19 +156,21 @@ impl Prompt {
             c.text,
         );
         let field = Rect::new(24.0, 84.0, w - 48.0, 32.0);
-        p.fill(field, 6.0, c.control);
-        p.outline(field, 6.0, c.control_stroke);
+        p.fill(field, CONTROL_RADIUS, c.control);
+        p.outline(field, CONTROL_RADIUS, c.control_stroke);
         let line = Rect::new(field.x + 1.0, field.y + field.h - 2.0, field.w - 2.0, 2.0);
         p.fill(line, 1.0, c.accent);
         let inner = Rect::new(field.x + 11.0, field.y, field.w - 22.0, field.h);
         p.clip(inner, |p| self.field.borrow().paint(p, inner, "", c));
         let [ok, cancel] = buttons(w, h);
-        p.fill(ok, 6.0, c.accent);
-        self.fade.hover().fill(p, 0, ok, 6.0, c.hover);
+        p.fill(ok, CONTROL_RADIUS, c.accent);
+        self.fade.hover().fill(p, 0, ok, CONTROL_RADIUS, c.hover);
         p.text(t("OK"), ok, BUTTON, on_accent(c));
-        p.fill(cancel, 6.0, c.control);
-        p.outline(cancel, 6.0, c.control_stroke);
-        self.fade.hover().fill(p, 1, cancel, 6.0, c.hover);
+        p.fill(cancel, CONTROL_RADIUS, c.control);
+        p.outline(cancel, CONTROL_RADIUS, c.control_stroke);
+        self.fade
+            .hover()
+            .fill(p, 1, cancel, CONTROL_RADIUS, c.hover);
         p.text(t("Cancel"), cancel, BUTTON, c.text);
     }
 

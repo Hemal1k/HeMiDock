@@ -1663,8 +1663,8 @@ impl Start {
                     0.0,
                     Color(0x5A00_0000),
                 );
-                p.fill(card, 12.0, Color(0xE62A_2A30));
-                p.outline(card, 12.0, c.divider);
+                p.fill(card, CARD_RADIUS, Color(0xE62A_2A30));
+                p.outline(card, CARD_RADIUS, c.divider);
             }
             self.paint_list(p, f, rows, px, c);
         }

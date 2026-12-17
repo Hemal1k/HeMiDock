@@ -86,7 +86,7 @@ pub fn paint(
 ) {
     for (i, w) in entry.windows.iter().enumerate() {
         let r = cards.places[i];
-        hover.fill(p, i, r, 6.0, c.hover);
+        hover.fill(p, i, r, ITEM_RADIUS, c.hover);
         let inner = r.inset(CARD);
         if let Some(icon) = icon {
             p.picture(icon, Rect::new(inner.x + 2.0, inner.y + 4.0, 16.0, 16.0));

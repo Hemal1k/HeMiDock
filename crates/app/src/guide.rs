@@ -654,16 +654,16 @@ impl Guide {
             let enabled = !accent || self.next_enabled();
             if accent {
                 let fill = if enabled { c.accent } else { c.control };
-                p.fill(r, 6.0, fill);
+                p.fill(r, CONTROL_RADIUS, fill);
                 if enabled {
-                    hot.fill(p, spot, r, 6.0, Color(0x1AFF_FFFF));
+                    hot.fill(p, spot, r, CONTROL_RADIUS, Color(0x1AFF_FFFF));
                 }
                 let ink = if enabled { on_accent(c) } else { c.text3 };
                 p.text(t(text), r, BUTTON, ink);
             } else {
-                p.fill(r, 6.0, c.control);
-                p.outline(r, 6.0, c.control_stroke);
-                hot.fill(p, spot, r, 6.0, c.hover);
+                p.fill(r, CONTROL_RADIUS, c.control);
+                p.outline(r, CONTROL_RADIUS, c.control_stroke);
+                hot.fill(p, spot, r, CONTROL_RADIUS, c.hover);
                 p.text(t(text), r, BUTTON, c.text);
             }
         }
@@ -723,11 +723,11 @@ impl Guide {
             }
             Piece::Look(n) => {
                 let (name, set, bar, full, start) = PRESETS[n];
-                Self::card(p, r, 8.0, c);
+                Self::card(p, r, CARD_RADIUS, c);
                 if self.preset.get() == Some(n) {
-                    p.outline_width(r, 8.0, 2.0, c.accent);
+                    p.outline_width(r, CARD_RADIUS, 2.0, c.accent);
                 } else {
-                    hot.fill(p, Spot::Look(n), r, 8.0, c.hover);
+                    hot.fill(p, Spot::Look(n), r, CARD_RADIUS, c.hover);
                 }
                 let pic = Rect::new(r.x + 10.0, r.y + 10.0, 190.0, 104.0);
                 picture(p, pic, bar, full, start, set.is_none(), c);

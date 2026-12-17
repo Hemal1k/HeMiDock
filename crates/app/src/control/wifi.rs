@@ -402,8 +402,8 @@ impl Page {
         };
         p.text_wrapped(&self.status_text(), f.status, NOTE, ink);
         if let Some(card) = f.card {
-            p.fill(card, 8.0, card_fill(c));
-            p.outline(card, 8.0, card_stroke(c));
+            p.fill(card, CARD_RADIUS, card_fill(c));
+            p.outline(card, CARD_RADIUS, card_stroke(c));
             p.clip(f.view, |p| self.paint_lines(p, &f, c, hot));
         }
         lit(Spot::Footer, f.footer);
