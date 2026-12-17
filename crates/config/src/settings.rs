@@ -405,6 +405,8 @@ settings! {
     start_layout StartLayout: i32 = 1 in 0..=2,
     /// Classic Start menu: the column with the user, places and power on the left (otherwise on the right).
     classic_side_left ClassicSideLeft: bool = true,
+    /// Two-column Start menu: the search above the apps (0, the default) or under them (1).
+    start_search_position StartSearchPosition: i32 = 0 in 0..=1,
     /// Items hidden in the side column of the two-column Start menu (ids from StartSide, separated by |).
     classic_places_hidden ClassicPlacesHidden: String = "Videos|User folder|Network|Recycle Bin|Task Manager|Run",
     /// Items hidden in the power menu of the Start menu (ids from StartSide, separated by |).
@@ -590,7 +592,7 @@ mod tests {
 
     #[test]
     fn all_settings_there_and_back() {
-        assert_eq!(Settings::KEYS.len(), 155);
+        assert_eq!(Settings::KEYS.len(), 156);
         let s = Settings {
             weather_city: "Plzeň \"+\" \\ \t".into(),
             magnification: 1.15,

@@ -1,5 +1,5 @@
-//! Start in its three looks (`StartLayout`): two columns (the default: the pinned apps or all apps, the search at the
-//! bottom, the side column with the user, places and power), Modern (the search at the top, the pinned apps as tiles,
+//! Start in its three looks (`StartLayout`): two columns (the default: the pinned apps or all apps, the search on
+//! top or at the bottom (`StartSearchPosition`), the side column with the user, places and power), Modern (the search at the top, the pinned apps as tiles,
 //! all apps under them, the user and power at the bottom) and Full screen (the same over the whole monitor, dark, all
 //! apps as one overview of tiles).
 
@@ -484,7 +484,7 @@ fn wide_frame(
 
 /// Two columns, each one card, as the calendar (the user, 2026-12-17): the side card holds the user and the groups of
 /// places (lines between them), the power buttons under it; the main card holds the apps and "All apps", the search
-/// above it.
+/// above it or under it (settings).
 fn columns_frame(s: &Settings, height: f32, searching: bool, tile: TileSize) -> Frame {
     const M: f32 = 12.0;
     const G: f32 = 10.0;
@@ -512,8 +512,18 @@ fn columns_frame(s: &Settings, height: f32, searching: bool, tile: TileSize) -> 
     };
     let mut cards = vec![];
     let mut lines = vec![];
-    let field = Rect::new(main.x, main.y, main.w, FIELD);
-    let apps = Rect::new(main.x, field.y + FIELD + G, main.w, main.h - FIELD - G);
+    // the search on top or at the bottom, as chosen in the settings (the user, 2026-12-17)
+    let (field, apps) = if s.start_search_position == 1 {
+        (
+            Rect::new(main.x, main.y + main.h - FIELD, main.w, FIELD),
+            Rect::new(main.x, main.y, main.w, main.h - FIELD - G),
+        )
+    } else {
+        (
+            Rect::new(main.x, main.y, main.w, FIELD),
+            Rect::new(main.x, main.y + FIELD + G, main.w, main.h - FIELD - G),
+        )
+    };
     cards.push(apps);
     let inner = apps.inset(6.0);
     let switch =
@@ -2920,13 +2930,19 @@ mod tests {
 
     #[test]
     fn the_frame_fits() {
-        let s = Settings::default();
+        let mut s = Settings::default();
+        // the search on top (the default): the apps under it, "All apps" at the bottom of their card
         let f = frame(&s, WIDTH, 580.0, false);
-        // the search on top, the apps under it, "All apps" at the bottom of their card
         assert!(f.field.y >= 12.0);
         assert!(f.field.y + f.field.h < f.list.y);
         assert!(f.list.y + f.list.h < f.switch.unwrap().y);
         assert!(f.switch.unwrap().y + f.switch.unwrap().h <= 580.0 - 12.0);
+        // the search at the bottom: under "All apps"
+        s.start_search_position = 1;
+        let f = frame(&s, WIDTH, 580.0, false);
+        assert!(f.list.y + f.list.h < f.switch.unwrap().y);
+        assert!(f.switch.unwrap().y + f.switch.unwrap().h < f.field.y);
+        assert!(f.field.y + f.field.h <= 580.0 - 12.0);
         let last_place = f.places.last().unwrap().1;
         let power = f.power.iter().map(|(_, r)| r.y).fold(f32::MAX, f32::min);
         assert!(

@@ -790,6 +790,12 @@ fn start(r: &mut Rows) {
     let side = Row::Side("ClassicSideLeft");
     r.add("Side column with the user and places", None, side)
         .when(|s, _| s.replace_start_menu && s.start_layout == 1);
+    r.choice(
+        "Search box position",
+        "StartSearchPosition",
+        &["Top", "Bottom"],
+    )
+    .when(|s, _| s.replace_start_menu && s.start_layout == 1);
     r.toggle("Recent files", None, "StartShowRecent")
         .when(|s, _| s.replace_start_menu && s.start_layout <= 1);
     r.toggle("All apps as a grid", None, "StartAppsGrid")

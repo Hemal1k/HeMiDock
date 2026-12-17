@@ -729,6 +729,7 @@ Magnification and highlight	Zvětšení a zvýraznění
 Search button	Tlačítko Hledat
 Task view button	Tlačítko Zobrazení úloh
 Side column with the user and places	Boční sloupec s uživatelem a místy
+Search box position	Umístění vyhledávání
 Start menu side column	Boční sloupec v nabídce Start
 Quick search	Rychlé hledání
 A search box in the middle of the screen	Vyhledávací pole uprostřed obrazovky
