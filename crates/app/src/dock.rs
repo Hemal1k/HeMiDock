@@ -431,35 +431,51 @@ impl Look {
         starting: &HashMap<String, Instant>,
         c: &Palette,
     ) {
-        {
-            let mark = |w: f32, color| {
-                // at the edge of the screen: under the icon, over it at the top, beside it at a side
-                let place = match self.settings.dock_position {
-                    1 => Rect::new(r.x + 1.0, r.y + (r.h - w) / 2.0, 3.0, w),
-                    2 => Rect::new(r.x + r.w - 4.0, r.y + (r.h - w) / 2.0, 3.0, w),
-                    3 => Rect::new(r.x + (r.w - w) / 2.0, r.y + 1.0, w, 3.0),
-                    _ => Rect::new(r.x + (r.w - w) / 2.0, r.y + r.h - 4.0, w, 3.0),
-                };
-                p.fill(place, 1.5, color);
-                place
+        // more windows of the app: a small dot beside its mark (the user picked it of 4 variants, 2026-12-17)
+        let more = e.windows.len() > 1;
+        // marks in a row along the edge, centred on the icon: (length, offset along the edge)
+        let put = |w: f32, along: f32, color| {
+            let place = match self.settings.dock_position {
+                1 => Rect::new(r.x + 1.0, r.y + (r.h - w) / 2.0 + along, 3.0, w),
+                2 => Rect::new(r.x + r.w - 4.0, r.y + (r.h - w) / 2.0 + along, 3.0, w),
+                3 => Rect::new(r.x + (r.w - w) / 2.0 + along, r.y + 1.0, w, 3.0),
+                _ => Rect::new(r.x + (r.w - w) / 2.0 + along, r.y + r.h - 4.0, w, 3.0),
             };
-            let runs = !e.windows.is_empty() || starting.contains_key(e.key());
-            if let Some(progress) = e.progress() {
-                let mut done = mark(self.sizes.icon, c.text3);
-                if done.h > done.w {
-                    done.h *= progress;
-                } else {
-                    done.w *= progress;
-                }
-                p.fill(done, 1.5, c.accent);
-            } else if !self.settings.show_running_indicator || !runs {
-            } else if e.flashing() {
-                mark(14.0, c.caution);
-            } else if e.active() {
-                mark(14.0, c.accent);
-            } else {
-                mark(5.0, c.text2);
+            p.fill(place, 1.5, color);
+            place
+        };
+        let row = |ws: &[f32], color| {
+            const GAP: f32 = 3.0;
+            let total: f32 = ws.iter().sum::<f32>() + GAP * (ws.len() as f32 - 1.0);
+            let mut at = -total / 2.0;
+            for w in ws {
+                put(*w, at + w / 2.0, color);
+                at += w + GAP;
             }
+        };
+        let mark = |w: f32, color| {
+            if more {
+                row(&[w, 3.0], color)
+            } else {
+                row(&[w], color)
+            }
+        };
+        let runs = !e.windows.is_empty() || starting.contains_key(e.key());
+        if let Some(progress) = e.progress() {
+            let mut done = put(self.sizes.icon, 0.0, c.text3);
+            if done.h > done.w {
+                done.h *= progress;
+            } else {
+                done.w *= progress;
+            }
+            p.fill(done, 1.5, c.accent);
+        } else if !self.settings.show_running_indicator || !runs {
+        } else if e.flashing() {
+            mark(14.0, c.caution);
+        } else if e.active() {
+            mark(14.0, c.accent);
+        } else {
+            mark(5.0, c.text2);
         }
     }
 
