@@ -8,6 +8,24 @@ pub mod anchor;
 pub const CARD_RADIUS: f32 = 10.0;
 pub const ITEM_RADIUS: f32 = 8.0;
 pub const CONTROL_RADIUS: f32 = 4.0;
+
+/// The fill of a card (CardBackgroundFillColorDefault), the same on every part of the app.
+pub fn card_fill(c: &Palette) -> Color {
+    if c.light {
+        Color(0xB3FF_FFFF)
+    } else {
+        Color(0x0DFF_FFFF)
+    }
+}
+
+/// The line around a card (CardStrokeColorDefault).
+pub fn card_stroke(c: &Palette) -> Color {
+    if c.light {
+        Color(0x0F00_0000)
+    } else {
+        Color(0x1900_0000)
+    }
+}
 mod drop;
 pub mod fade;
 mod gfx;

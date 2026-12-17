@@ -499,22 +499,6 @@ fn band(c: &Palette) -> Color {
     }
 }
 
-fn card_fill(c: &Palette) -> Color {
-    if c.light {
-        Color(0xB3FF_FFFF)
-    } else {
-        Color(0x0DFF_FFFF)
-    }
-}
-
-fn card_stroke(c: &Palette) -> Color {
-    if c.light {
-        Color(0x0F00_0000)
-    } else {
-        Color(0x1900_0000)
-    }
-}
-
 fn on_accent(c: &Palette) -> Color {
     if c.light {
         Color(0xFFFF_FFFF)

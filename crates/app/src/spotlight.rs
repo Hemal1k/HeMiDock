@@ -30,7 +30,8 @@ const ICON: f32 = 28.0;
 
 const NAME: Style = Style::new(Font::Text, 14.0, Align::Start);
 const SUB: Style = Style::new(Font::Text, 12.0, Align::Start);
-const GROUP_STYLE: Style = Style::new(Font::Semibold, 14.0, Align::Start);
+/// The head of a group, as the heads of the calendar.
+const GROUP_STYLE: Style = Style::new(Font::Semibold, 12.5, Align::Start);
 
 fn row_height(r: &Row) -> f32 {
     match r {
@@ -158,7 +159,8 @@ impl Spotlight {
     fn list_height(&self) -> f32 {
         let total: f32 = self.rows.borrow().iter().map(row_height).sum();
         if total > 0.0 {
-            total.min(MOST) + 16.0
+            // the card (6 inside it) and the margin under it, as the calendar
+            total.min(MOST) + 24.0
         } else {
             0.0
         }
@@ -166,7 +168,7 @@ impl Spotlight {
 
     fn height(&self) -> f32 {
         let list = self.list_height();
-        FIELD + if list > 0.0 { 1.0 + list } else { 0.0 }
+        FIELD + list
     }
 
     /// `at`: the middle of its top edge.
@@ -227,13 +229,13 @@ impl Spotlight {
         Rect::new(46.0, 0.0, WIDTH - 62.0, FIELD)
     }
 
+    /// The results on a card under the field (the user, 2026-12-17: the look of the calendar everywhere).
+    fn card_rect(&self) -> Rect {
+        Rect::new(12.0, FIELD, WIDTH - 24.0, self.list_height() - 12.0)
+    }
+
     fn list_rect(&self) -> Rect {
-        Rect::new(
-            8.0,
-            FIELD + 1.0 + 8.0,
-            WIDTH - 16.0,
-            self.list_height() - 16.0,
-        )
+        self.card_rect().inset(6.0)
     }
 
     fn redraw(&self) -> Result<()> {
@@ -272,7 +274,9 @@ impl Spotlight {
         if self.list_height() <= 0.0 {
             return;
         }
-        p.fill(Rect::new(0.0, FIELD, WIDTH, 1.0), 0.0, c.divider);
+        let card = self.card_rect();
+        p.fill(card, CARD_RADIUS, card_fill(c));
+        p.outline(card, CARD_RADIUS, card_stroke(c));
         let list = self.list_rect();
         let rows = self.rows.borrow();
         let chosen_row = self.items().get(self.selected.get()).copied();

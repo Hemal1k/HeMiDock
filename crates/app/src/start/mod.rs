@@ -90,7 +90,6 @@ fn start_width(s: &Settings) -> f32 {
     }
 }
 
-/// The background of the side column (LayerFillColorDefault of WinUI).
 fn side_fill(c: &Palette) -> Color {
     if c.light {
         Color(0x80FF_FFFF)
@@ -397,6 +396,8 @@ struct Frame {
     power: Vec<(Spot, Rect)>,
     /// Full screen: the card of an opened folder in the middle (the list is inside it).
     card: Option<Rect>,
+    /// The cards behind the parts (two columns).
+    cards: Vec<Rect>,
 }
 
 fn frame(s: &Settings, width: f32, height: f32, searching: bool) -> Frame {
@@ -421,16 +422,16 @@ fn wide_frame(
     let (margin, bottom_margin, size) = if full {
         (48.0, 24.0, 44.0)
     } else {
-        (20.0, 12.0, 40.0)
+        (12.0, 12.0, 40.0)
     };
     let field = if full {
         Rect::new((width - 460.0) / 2.0, 48.0, 460.0, FIELD)
     } else {
-        Rect::new(20.0, 18.0, width - 40.0, FIELD)
+        Rect::new(12.0, 12.0, width - 24.0, FIELD)
     };
     let bar = s.start_show_user || s.start_show_power;
     let bar_y = height - bottom_margin - size;
-    let top = field.y + FIELD + if full { 24.0 } else { 12.0 };
+    let top = field.y + FIELD + if full { 24.0 } else { 10.0 };
     let bottom = if bar {
         bar_y - 10.0
     } else {
@@ -442,10 +443,21 @@ fn wide_frame(
         (true, true) => 640.0f32.min(width - 2.0 * margin),
         (true, false) => tile.columns as f32 * tile.w + 8.0,
     };
-    let list = Rect::new((width - list_w) / 2.0, top, list_w, bottom - top);
-    let user = s
-        .start_show_user
-        .then(|| Rect::new(margin, bar_y, 240.0, size));
+    // Modern: the list on a card, as the calendar (the user, 2026-12-17); full screen: the tiles on the glass
+    let mut cards = vec![];
+    let list = if full {
+        Rect::new((width - list_w) / 2.0, top, list_w, bottom - top)
+    } else {
+        let card = Rect::new(12.0, top, width - 24.0, bottom - top);
+        cards.push(card);
+        card.inset(6.0)
+    };
+    // the user and the power button on cards of their own
+    let user = s.start_show_user.then(|| {
+        let r = Rect::new(margin, bar_y, 240.0, size);
+        cards.push(r);
+        r
+    });
     let power = if s.start_show_power {
         let r = Rect::new(width - margin - size, bar_y, size, size);
         vec![(Spot::PowerMenu, r)]
@@ -466,81 +478,103 @@ fn wide_frame(
         lines: vec![],
         power,
         card: None,
+        cards,
     }
 }
 
+/// Two columns in cards, as the calendar (the user, 2026-12-17): the user, each group of places, the apps and "All
+/// apps" each on a card; the search and the power buttons under them.
 fn columns_frame(s: &Settings, height: f32, searching: bool, tile: TileSize) -> Frame {
+    const M: f32 = 12.0;
+    const G: f32 = 10.0;
     let side_w = s.classic_side_width.clamp(160, 320) as f32;
-    let (side_x, main_x) = if s.classic_side_left {
-        (0.0, side_w)
+    let (side, main) = if s.classic_side_left {
+        (
+            Rect::new(M, M, side_w - M - G / 2.0, height - 2.0 * M),
+            Rect::new(
+                side_w + G / 2.0,
+                M,
+                WIDTH - side_w - M - G / 2.0,
+                height - 2.0 * M,
+            ),
+        )
     } else {
-        (WIDTH - side_w, 0.0)
+        (
+            Rect::new(
+                WIDTH - side_w + G / 2.0,
+                M,
+                side_w - M - G / 2.0,
+                height - 2.0 * M,
+            ),
+            Rect::new(M, M, WIDTH - side_w - M - G / 2.0, height - 2.0 * M),
+        )
     };
-    let side = Rect::new(side_x, 0.0, side_w, height);
-    let main = Rect::new(main_x + 10.0, 12.0, WIDTH - side_w - 20.0, height - 24.0);
-    let field = Rect::new(main.x + 2.0, main.y + main.h - FIELD, main.w - 4.0, FIELD);
-    let switch_top = field.y - 8.0 - SWITCH - 7.0;
-    let switch =
-        (!searching).then(|| Rect::new(main.x + 4.0, switch_top + 7.0, main.w - 8.0, SWITCH));
-    let list_bottom = if searching {
-        field.y - 8.0
-    } else {
-        switch_top - 6.0
-    };
-    let list = Rect::new(main.x, main.y, main.w, list_bottom - main.y);
-
-    let inner = Rect::new(side.x + 10.0, 14.0, side.w - 20.0, height - 26.0);
-    let mut y = inner.y;
-    let mut lines = vec![];
-    let user = s.start_show_user.then(|| {
-        let r = Rect::new(inner.x, y, inner.w, 56.0);
-        y += 56.0 + 10.0;
-        lines.push(Rect::new(inner.x + 6.0, y, inner.w - 12.0, 1.0));
-        y += 9.0;
-        r
+    let mut cards = vec![];
+    let field = Rect::new(main.x, main.y + main.h - FIELD, main.w, FIELD);
+    let mut apps_bottom = field.y - G;
+    let switch = (!searching).then(|| {
+        let card = Rect::new(main.x, apps_bottom - SWITCH - 12.0, main.w, SWITCH + 12.0);
+        cards.push(card);
+        apps_bottom = card.y - G;
+        card.inset(6.0)
     });
-    let mut places = vec![];
-    for (g, group) in shown_places(s).iter().enumerate() {
-        if g > 0 {
-            lines.push(Rect::new(inner.x + 6.0, y + 6.0, inner.w - 12.0, 1.0));
-            y += 13.0;
-        }
-        for i in 0..group.len() {
-            places.push(((g, i), Rect::new(inner.x, y, inner.w, PLACE)));
-            y += PLACE;
-        }
-    }
+    let apps = Rect::new(main.x, main.y, main.w, apps_bottom - main.y);
+    cards.push(apps);
+    let list = apps.inset(6.0);
+
     let mut power = vec![];
     let items: Vec<&str> = if s.start_show_power {
         shown_power(s).concat()
     } else {
         vec![]
     };
+    let power_y = side.y + side.h - POWER;
     if !items.is_empty() {
-        let bottom = inner.y + inner.h - POWER;
         let main_item = items.iter().any(|&p| p != "Lock");
         let lock = items.contains(&"Lock");
         let more = items.len() > usize::from(main_item) + usize::from(lock);
-        let mut right = inner.x + inner.w;
+        let mut right = side.x + side.w;
         if more {
             right -= SMALL_POWER;
             power.push((
                 Spot::PowerMenu,
-                Rect::new(right, bottom, SMALL_POWER, POWER),
+                Rect::new(right, power_y, SMALL_POWER, POWER),
             ));
-            right -= 4.0;
+            right -= 6.0;
         }
         if lock {
             right -= SMALL_POWER;
-            power.push((Spot::Lock, Rect::new(right, bottom, SMALL_POWER, POWER)));
-            right -= 4.0;
+            power.push((Spot::Lock, Rect::new(right, power_y, SMALL_POWER, POWER)));
+            right -= 6.0;
         }
         if main_item {
             power.push((
                 Spot::PowerMain,
-                Rect::new(inner.x, bottom, right - inner.x, POWER),
+                Rect::new(side.x, power_y, right - side.x, POWER),
             ));
         }
+    }
+    let mut y = side.y;
+    let user = s.start_show_user.then(|| {
+        let card = Rect::new(side.x, y, side.w, 56.0 + 12.0);
+        cards.push(card);
+        y += card.h + G;
+        card.inset(6.0)
+    });
+    let mut places = vec![];
+    for (g, group) in shown_places(s).iter().enumerate() {
+        let card = Rect::new(side.x, y, side.w, group.len() as f32 * PLACE + 12.0);
+        cards.push(card);
+        for i in 0..group.len() {
+            let r = Rect::new(
+                card.x + 6.0,
+                card.y + 6.0 + i as f32 * PLACE,
+                card.w - 12.0,
+                PLACE,
+            );
+            places.push(((g, i), r));
+        }
+        y += card.h + G;
     }
     Frame {
         look: Look::TwoColumns,
@@ -553,9 +587,10 @@ fn columns_frame(s: &Settings, height: f32, searching: bool, tile: TileSize) -> 
         field,
         user,
         places,
-        lines,
+        lines: vec![],
         card: None,
         power,
+        cards,
     }
 }
 
@@ -1543,8 +1578,12 @@ impl Start {
             let all = Rect::new(0.0, 0.0, f.width, f.height);
             p.fill(all, 0.0, Color(0x8C14_1418));
         }
+        for card in &f.cards {
+            p.fill(*card, CARD_RADIUS, card_fill(c));
+            p.outline(*card, CARD_RADIUS, card_stroke(c));
+        }
         // the side column
-        if let Some(side) = f.side {
+        if let Some(side) = f.side.filter(|_| f.cards.is_empty()) {
             p.fill(side, 0.0, side_fill(c));
             let edge = if s.classic_side_left {
                 side.x + side.w - 1.0
@@ -1554,7 +1593,13 @@ impl Start {
             p.fill(Rect::new(edge, 0.0, 1.0, f.height), 0.0, c.divider);
         }
         if let Some(r) = f.user {
-            lit(Spot::User, r, None);
+            // a card of its own (the bottom of Modern and full screen) or a row on a card
+            let radius = if f.cards.contains(&r) {
+                CARD_RADIUS
+            } else {
+                CONTROL_RADIUS
+            };
+            hot.fill(p, Spot::User, r, radius, c.hover);
             // 40 in the side column, 32 and 36 at the bottom of the other looks
             let d = if r.h >= 56.0 { 40.0 } else { r.h - 8.0 };
             let circle = Rect::new(r.x + 8.0, r.y + (r.h - d) / 2.0, d, d);
@@ -1605,7 +1650,9 @@ impl Start {
         // the power button of the other looks: a plain button with the sign of power
         let wide = f.side.is_none();
         for &(spot, r) in &f.power {
-            lit(spot, r, (!wide).then_some(c.control));
+            p.fill(r, CARD_RADIUS, card_fill(c));
+            p.outline(r, CARD_RADIUS, card_stroke(c));
+            hot.fill(p, spot, r, CARD_RADIUS, c.hover);
             if wide {
                 p.glyph('\u{E7E8}', r, 18.0, c.text);
                 continue;
@@ -1688,7 +1735,9 @@ impl Start {
     fn paint_field(&self, p: &Painter, f: &Frame, c: &Palette) {
         let hot = self.fade.hover();
         if let Some(r) = f.switch {
-            p.fill(Rect::new(r.x, r.y - 7.0, r.w, 1.0), 0.0, c.divider);
+            if f.cards.is_empty() {
+                p.fill(Rect::new(r.x, r.y - 7.0, r.w, 1.0), 0.0, c.divider);
+            }
             let all = self.model.borrow().page == Page::All;
             let (text, glyph) = if all {
                 ("Back", '\u{E76B}')

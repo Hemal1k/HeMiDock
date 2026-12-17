@@ -16,12 +16,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN};
 use windows::core::Result;
 
 use super::pages::{self, Facts, List, Page, Row};
-use crate::control::{
-    card_fill, card_stroke, on_accent, paint_slider, slider_bar, wifi::paint_switch,
-};
+use crate::control::{on_accent, paint_slider, slider_bar, wifi::paint_switch};
 use shell::keys;
 use std::sync::atomic::Ordering;
-use ui::{CARD_RADIUS, CONTROL_RADIUS};
+use ui::{CARD_RADIUS, CONTROL_RADIUS, card_fill, card_stroke};
 
 pub const TITLE: &str = "HeMiDock settings";
 

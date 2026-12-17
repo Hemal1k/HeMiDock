@@ -2,7 +2,7 @@
 //! a ready-made look, the basic options, what the app can do), Skip / Back / Next at the bottom. Everything applies at
 //! once on the dock behind it; closed, the settings say the guide was done.
 
-use crate::control::{card_fill, on_accent, paint_slider, slider_bar, wifi::paint_switch};
+use crate::control::{on_accent, paint_slider, slider_bar, wifi::paint_switch};
 use crate::settings::pages;
 use config::Settings;
 use logic::text::t;

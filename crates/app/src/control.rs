@@ -286,23 +286,6 @@ fn move_to(s: &mut Settings, moved: &str, target: &str) {
     *stored = list.join("|");
 }
 
-/// The card of a part (CardBackgroundFillColorDefault and its stroke).
-pub(crate) fn card_fill(c: &Palette) -> Color {
-    if c.light {
-        Color(0xB3FF_FFFF)
-    } else {
-        Color(0x0DFF_FFFF)
-    }
-}
-
-pub(crate) fn card_stroke(c: &Palette) -> Color {
-    if c.light {
-        Color(0x0F00_0000)
-    } else {
-        Color(0x1900_0000)
-    }
-}
-
 /// The circle of a quick button that is off (ControlAltFillColorSecondary).
 fn circle_off(c: &Palette) -> Color {
     if c.light {
