@@ -671,7 +671,7 @@ impl Guide {
 
     fn card(p: &Painter, r: Rect, radius: f32, c: &Palette) {
         p.fill(r, radius, card_fill(c));
-        p.outline(r, radius, c.control_stroke);
+        p.outline(r, radius, card_stroke(c));
     }
 
     fn paint_piece(&self, p: &Painter, r: Rect, piece: Piece, c: &Palette) {
@@ -778,9 +778,9 @@ impl Guide {
                 match &o.control {
                     Control::Toggle(key) => paint_switch(p, control, self.value(key) > 0.5, lit, c),
                     Control::Choice(key, list) => {
-                        p.fill(control, 4.0, c.control);
-                        p.outline(control, 4.0, c.control_stroke);
-                        hot.fill(p, Spot::Opt(n), control, 4.0, c.hover);
+                        p.fill(control, CONTROL_RADIUS, c.control);
+                        p.outline(control, CONTROL_RADIUS, c.control_stroke);
+                        hot.fill(p, Spot::Opt(n), control, CONTROL_RADIUS, c.hover);
                         let chosen = self.value(key) as usize;
                         let text = list.get(chosen).map_or("", String::as_str);
                         let at =

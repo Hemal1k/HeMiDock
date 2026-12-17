@@ -199,8 +199,8 @@ impl ColorPicker {
         p.text(t("Choose a colour"), title, TITLE, c.text);
         let (hue, s, v) = self.hsv.get();
         // the spectrum and its mark
-        p.picture_round(&self.spectrum, SPECTRUM, 6.0);
-        p.outline(SPECTRUM, 6.0, c.control_stroke);
+        p.picture_round(&self.spectrum, SPECTRUM, ITEM_RADIUS);
+        p.outline(SPECTRUM, ITEM_RADIUS, c.control_stroke);
         let mx = SPECTRUM.x + hue / 360.0 * SPECTRUM.w;
         let my = SPECTRUM.y + (1.0 - s) * SPECTRUM.h;
         let ring = Rect::new(mx - 7.0, my - 7.0, 14.0, 14.0);
@@ -221,21 +221,23 @@ impl ColorPicker {
         p.outline(thumb, 9.0, c.control_stroke);
         p.fill(thumb.inset(5.0), 4.0, c.accent);
         // the colour and its text
-        p.fill(PREVIEW, 6.0, Color(0xFF00_0000 | self.rgb()));
-        p.outline(PREVIEW, 6.0, c.control_stroke);
-        p.fill(FIELD, 6.0, c.control);
-        p.outline(FIELD, 6.0, c.control_stroke);
+        p.fill(PREVIEW, ITEM_RADIUS, Color(0xFF00_0000 | self.rgb()));
+        p.outline(PREVIEW, ITEM_RADIUS, c.control_stroke);
+        p.fill(FIELD, CONTROL_RADIUS, c.control);
+        p.outline(FIELD, CONTROL_RADIUS, c.control_stroke);
         let line = Rect::new(FIELD.x + 1.0, FIELD.y + FIELD.h - 2.0, FIELD.w - 2.0, 2.0);
         p.fill(line, 1.0, c.accent);
         let inner = Rect::new(FIELD.x + 11.0, FIELD.y, FIELD.w - 22.0, FIELD.h);
         p.clip(inner, |p| self.field.borrow().paint(p, inner, "", c));
         let [ok, cancel] = buttons(w, h);
-        p.fill(ok, 6.0, c.accent);
-        self.fade.hover().fill(p, 0, ok, 6.0, c.hover);
+        p.fill(ok, CONTROL_RADIUS, c.accent);
+        self.fade.hover().fill(p, 0, ok, CONTROL_RADIUS, c.hover);
         p.text(t("OK"), ok, BUTTON, on_accent(c));
-        p.fill(cancel, 6.0, c.control);
-        p.outline(cancel, 6.0, c.control_stroke);
-        self.fade.hover().fill(p, 1, cancel, 6.0, c.hover);
+        p.fill(cancel, CONTROL_RADIUS, c.control);
+        p.outline(cancel, CONTROL_RADIUS, c.control_stroke);
+        self.fade
+            .hover()
+            .fill(p, 1, cancel, CONTROL_RADIUS, c.hover);
         p.text(t("Cancel"), cancel, BUTTON, c.text);
     }
 

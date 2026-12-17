@@ -595,9 +595,9 @@ pub fn paint_desks(
     for (i, &r) in rects.iter().enumerate() {
         let current = i == desks.current;
         if current {
-            p.fill(r, 4.0, c.control);
+            p.fill(r, CONTROL_RADIUS, c.control);
         }
-        hot.fill(p, i, r, 4.0, c.hover);
+        hot.fill(p, i, r, CONTROL_RADIUS, c.hover);
         if i < desks.names.len() {
             let font = if current { Font::Semibold } else { Font::Text };
             p.text(

@@ -1569,9 +1569,9 @@ impl Start {
         let hot = self.fade.hover();
         let lit = |spot: Spot, r: Rect, fill: Option<Color>| {
             if let Some(fill) = fill {
-                p.fill(r, 4.0, fill);
+                p.fill(r, CONTROL_RADIUS, fill);
             }
-            hot.fill(p, spot, r, 4.0, c.hover);
+            hot.fill(p, spot, r, CONTROL_RADIUS, c.hover);
         };
         // a dark veil over the glass of the full screen
         if f.look == Look::FullScreen {
@@ -1683,7 +1683,7 @@ impl Start {
             let places = index_places(f.list, letters.len());
             for (i, ((l, on), r)) in letters.iter().zip(places).enumerate() {
                 if *on {
-                    hot.fill(p, Spot::Index(i), r, 4.0, c.hover);
+                    hot.fill(p, Spot::Index(i), r, CONTROL_RADIUS, c.hover);
                 }
                 let ink = if *on { c.text } else { c.text.with_alpha(77) };
                 p.text(l, r, INDEX_STYLE, ink);
@@ -1751,13 +1751,13 @@ impl Start {
                 SWITCH_STYLE,
                 c.text,
             );
-            hot.fill(p, Spot::Switch, r, 4.0, c.hover);
+            hot.fill(p, Spot::Switch, r, CONTROL_RADIUS, c.hover);
             let glyph_x = if all { r.x + 10.0 } else { r.x + r.w - 20.0 };
             p.glyph(glyph, Rect::new(glyph_x, r.y, 10.0, r.h), 10.0, c.text);
         }
         let field = f.field;
-        p.fill(field, 4.0, c.control);
-        p.outline(field, 4.0, c.control_stroke);
+        p.fill(field, CONTROL_RADIUS, c.control);
+        p.outline(field, CONTROL_RADIUS, c.control_stroke);
         p.fill(
             Rect::new(field.x + 1.0, field.y + field.h - 2.0, field.w - 2.0, 2.0),
             1.0,
@@ -1776,7 +1776,7 @@ impl Start {
 
     /// A group of pins as a tile: the icons of its first four apps on a square, like a folder of a phone.
     fn paint_group(&self, p: &Painter, key: &str, r: Rect, c: &Palette) {
-        p.fill(r, 8.0, c.control);
+        p.fill(r, ITEM_RADIUS, c.control);
         let keys: Vec<String> = {
             let m = self.model.borrow();
             let items = m.own(key).map(|o| o.items.clone()).unwrap_or_default();
@@ -1836,7 +1836,7 @@ impl Start {
                 };
                 for (j, item) in items.iter().enumerate() {
                     let b = Rect::new(r.x + 4.0 + j as f32 * tile.w, r.y, tile.w, r.h).inset(2.0);
-                    hover.fill(p, Spot::Tile(i, j), b, 4.0, c.hover);
+                    hover.fill(p, Spot::Tile(i, j), b, CONTROL_RADIUS, c.hover);
                     let size = tile.icon;
                     let icon = Rect::new(b.x + (b.w - size) / 2.0, b.y + 8.0, size, size);
                     let px = (size * p.scale).round() as u32;
@@ -1861,7 +1861,7 @@ impl Start {
             Row::Letter(l) => {
                 let w = p.gfx.measure(l, LETTER_STYLE).ceil() + 16.0;
                 let b = Rect::new(r.x + 4.0, r.y + 10.0, w, r.h - 12.0);
-                hover.fill(p, spot, b, 4.0, c.hover);
+                hover.fill(p, spot, b, CONTROL_RADIUS, c.hover);
                 p.text(l, Rect::new(b.x + 8.0, b.y, w, b.h), LETTER_STYLE, c.text);
             }
             Row::Heading(h) => {
@@ -1879,7 +1879,7 @@ impl Start {
                 );
                 if self.view_heading(row) {
                     let (b, text) = self.view_button(p.gfx, r);
-                    hover.fill(p, Spot::View, b, 4.0, c.hover);
+                    hover.fill(p, Spot::View, b, CONTROL_RADIUS, c.hover);
                     p.text(text, b, VIEW_STYLE, c.text2);
                 }
             }
@@ -1906,9 +1906,9 @@ impl Start {
                 let indent = if item.indent { 22.0 } else { 0.0 };
                 let b = Rect::new(r.x + indent, r.y, r.w - indent, r.h);
                 if self.selected.get() == Some(i) {
-                    p.fill(b, 4.0, c.hover);
+                    p.fill(b, CONTROL_RADIUS, c.hover);
                 }
-                hover.fill(p, spot, b, 4.0, c.hover);
+                hover.fill(p, spot, b, CONTROL_RADIUS, c.hover);
                 let icon = Rect::new(b.x + 8.0, b.y + (b.h - ICON) / 2.0, ICON, ICON);
                 self.paint_icon(p, item, icon, px, c);
                 let chevron = if let What::Folder(open) = item.what {

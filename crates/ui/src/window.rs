@@ -647,7 +647,7 @@ impl Window {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, Rc::as_ptr(&window) as isize);
             // rounded as the flyouts of Windows 11, with a thin line (not the dock), and the shadow as set
             if !normal {
-                window.set_shape(8.0, kind != WindowKind::Bar)?;
+                window.set_shape(crate::ITEM_RADIUS, kind != WindowKind::Bar)?;
             }
             ui.windows.borrow_mut().push(hwnd.0 as isize);
             Ok(window)
@@ -742,8 +742,8 @@ impl Window {
     pub fn set_frame(&self, round: u8, line: bool) {
         let radius = match round {
             0 => 0.0,
-            1 => 4.0,
-            _ => 8.0,
+            1 => crate::CONTROL_RADIUS / 2.0,
+            _ => crate::ITEM_RADIUS,
         };
         let _ = self.set_shape(radius, line);
     }
@@ -935,7 +935,7 @@ impl Window {
             .borrow()
             .as_ref()
             .map(|s| (s.radius, s.outline.is_some()));
-        let (radius, line) = shape.unwrap_or((8.0, true));
+        let (radius, line) = shape.unwrap_or((crate::ITEM_RADIUS, true));
         // a new shape: its clip and outline follow the panel
         *self.shape.borrow_mut() = None;
         self.set_shape(radius, line)?;
@@ -1048,7 +1048,12 @@ impl Window {
         if !self.ui.shadow.get() {
             return Ok(());
         }
-        let radius = self.shape.borrow().as_ref().map_or(8.0, |sh| sh.radius) * s;
+        let radius = self
+            .shape
+            .borrow()
+            .as_ref()
+            .map_or(crate::ITEM_RADIUS, |sh| sh.radius)
+            * s;
         let m = p.margin as f32;
         let strength = if self.ui.palette().light { 0.13 } else { 0.38 };
         let pixels = shadow_pixels(m, radius, strength);

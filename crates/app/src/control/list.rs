@@ -335,7 +335,7 @@ impl Page {
     pub fn paint(&self, p: &Painter, c: &Palette, hot: Hover<Spot>, dragged: Option<f32>) {
         let f = self.frame(p.gfx);
         let lit = |spot: Spot, r: Rect| {
-            hot.fill(p, spot, r, 4.0, c.hover);
+            hot.fill(p, spot, r, CONTROL_RADIUS, c.hover);
         };
         let back = Rect::new(PAD, PAD, 32.0, 32.0);
         lit(Spot::Back, back);
@@ -383,8 +383,8 @@ impl Page {
             p.text(&minutes_text(minutes), value, VALUE, c.text);
         }
         if let Some(r) = f.confirm {
-            p.fill(r, 4.0, c.control);
-            p.outline(r, 4.0, c.control_stroke);
+            p.fill(r, CONTROL_RADIUS, c.control);
+            p.outline(r, CONTROL_RADIUS, c.control_stroke);
             lit(Spot::Confirm, r);
             p.text(t("Confirm"), r, BUTTON, c.text);
         }

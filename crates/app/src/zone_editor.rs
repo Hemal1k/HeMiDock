@@ -252,8 +252,8 @@ impl ZoneEditor {
             c.text,
         );
         let field = Self::name_field();
-        p.fill(field, 6.0, c.control);
-        p.outline(field, 6.0, c.control_stroke);
+        p.fill(field, CONTROL_RADIUS, c.control);
+        p.outline(field, CONTROL_RADIUS, c.control_stroke);
         let line = Rect::new(field.x + 1.0, field.y + field.h - 2.0, field.w - 2.0, 2.0);
         p.fill(line, 1.0, c.accent);
         let text = Rect::new(field.x + 11.0, field.y, field.w - 22.0, field.h);
@@ -294,21 +294,23 @@ impl ZoneEditor {
         self.paint_canvas(p, c);
         for (spot, name) in [(Spot::Back, "Back"), (Spot::Again, "Start again")] {
             let r = self.spot_rect(gfx, spot);
-            p.fill(r, 6.0, c.control);
-            p.outline(r, 6.0, c.control_stroke);
-            self.fade.hover().fill(p, spot, r, 6.0, c.hover);
+            p.fill(r, CONTROL_RADIUS, c.control);
+            p.outline(r, CONTROL_RADIUS, c.control_stroke);
+            self.fade.hover().fill(p, spot, r, CONTROL_RADIUS, c.hover);
             p.text(t(name), r, BUTTON, c.text);
         }
         let ok = self.spot_rect(gfx, Spot::Ok);
-        p.fill(ok, 6.0, c.accent);
-        self.fade.hover().fill(p, Spot::Ok, ok, 6.0, c.hover);
-        p.text(t("OK"), ok, BUTTON, on_accent(c));
-        let cancel = self.spot_rect(gfx, Spot::Cancel);
-        p.fill(cancel, 6.0, c.control);
-        p.outline(cancel, 6.0, c.control_stroke);
+        p.fill(ok, CONTROL_RADIUS, c.accent);
         self.fade
             .hover()
-            .fill(p, Spot::Cancel, cancel, 6.0, c.hover);
+            .fill(p, Spot::Ok, ok, CONTROL_RADIUS, c.hover);
+        p.text(t("OK"), ok, BUTTON, on_accent(c));
+        let cancel = self.spot_rect(gfx, Spot::Cancel);
+        p.fill(cancel, CONTROL_RADIUS, c.control);
+        p.outline(cancel, CONTROL_RADIUS, c.control_stroke);
+        self.fade
+            .hover()
+            .fill(p, Spot::Cancel, cancel, CONTROL_RADIUS, c.hover);
         p.text(t("Cancel"), cancel, BUTTON, c.text);
     }
 
@@ -324,10 +326,10 @@ impl ZoneEditor {
                 (z.w as f32 * cw - 4.0).max(0.0),
                 (z.h as f32 * ch - 4.0).max(0.0),
             );
-            p.fill(r, 6.0, c.control);
-            p.outline(r, 6.0, c.accent);
+            p.fill(r, ITEM_RADIUS, c.control);
+            p.outline(r, ITEM_RADIUS, c.accent);
             let inside = Rect::new(r.x + 1.0, r.y + 1.0, r.w - 2.0, r.h - 2.0);
-            p.outline(inside, 5.0, c.accent);
+            p.outline(inside, ITEM_RADIUS - 1.0, c.accent);
             let middle = r.y + r.h / 2.0;
             let number = Rect::new(r.x, middle - 20.0, r.w, 20.0);
             p.text(&(i + 1).to_string(), number, ZONE, c.text);

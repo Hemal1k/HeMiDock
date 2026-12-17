@@ -927,9 +927,9 @@ fn paint_saver(p: &Painter, r: Rect, saver: Option<bool>, named: bool, hot: bool
     } else {
         (c.control, c.text)
     };
-    p.fill(r, 4.0, fill);
+    p.fill(r, CONTROL_RADIUS, fill);
     if !saving {
-        p.outline(r, 4.0, c.control_stroke);
+        p.outline(r, CONTROL_RADIUS, c.control_stroke);
     }
     let ink = if saver.is_none() {
         ink.with_alpha(100)
@@ -937,7 +937,7 @@ fn paint_saver(p: &Painter, r: Rect, saver: Option<bool>, named: bool, hot: bool
         ink
     };
     if hot && saver.is_some() {
-        p.fill(r, 4.0, c.hover);
+        p.fill(r, CONTROL_RADIUS, c.hover);
     }
     if !named {
         return p.glyph('\u{EBB4}', r, 14.0, ink);
@@ -1806,7 +1806,7 @@ impl Control {
         let f = page_frame(page);
         let hot = self.fade.hover();
         let lit = |spot: Spot, r: Rect| {
-            hot.fill(p, spot, r, 4.0, c.hover);
+            hot.fill(p, spot, r, CONTROL_RADIUS, c.hover);
         };
         let dragged = self.held();
         lit(Spot::Back, f.back);
@@ -2195,7 +2195,7 @@ impl Control {
         let now = &st.status;
         let hot = self.fade.hover();
         let lit = |spot: Spot, r: Rect| {
-            hot.fill(p, spot, r, 4.0, c.hover);
+            hot.fill(p, spot, r, CONTROL_RADIUS, c.hover);
         };
         let card = |r: Rect| {
             p.fill(r, CARD_RADIUS, card_fill(c));
@@ -2408,7 +2408,7 @@ impl Control {
                 let buttons = player_buttons(p.gfx, row, &playing.players);
                 for (n, (b, (name, icon))) in buttons.iter().zip(&playing.players).enumerate() {
                     if shown == Some(n) {
-                        p.fill(*b, 4.0, c.control);
+                        p.fill(*b, CONTROL_RADIUS, c.control);
                     }
                     lit(Spot::Player(n), *b);
                     let mut x = b.x + 8.0;
@@ -2459,9 +2459,9 @@ impl Control {
                 } else {
                     (c.control, c.text)
                 };
-                p.fill(b, 4.0, fill);
+                p.fill(b, CONTROL_RADIUS, fill);
                 if !on {
-                    p.outline(b, 4.0, c.control_stroke);
+                    p.outline(b, CONTROL_RADIUS, c.control_stroke);
                 }
                 lit(Spot::Power(m), b);
                 let (glyph, name) = match m {
@@ -2496,9 +2496,9 @@ impl Control {
                 } else {
                     (c.control, c.text)
                 };
-                p.fill(b, 4.0, fill);
+                p.fill(b, CONTROL_RADIUS, fill);
                 if !on {
-                    p.outline(b, 4.0, c.control_stroke);
+                    p.outline(b, CONTROL_RADIUS, c.control_stroke);
                 }
                 lit(Spot::Power(m), b);
                 let (glyph, name) = match m {
@@ -2555,7 +2555,7 @@ impl Control {
         }
         let edit = f.edit;
         if st.editing {
-            p.fill(edit, 4.0, c.accent);
+            p.fill(edit, CONTROL_RADIUS, c.accent);
             lit(Spot::Edit, edit);
             let ink = on_accent(c);
             p.glyph(

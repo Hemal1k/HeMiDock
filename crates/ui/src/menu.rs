@@ -346,7 +346,8 @@ impl Menu {
                 continue;
             };
             if hot == Some(i) {
-                p.fill(row.inset(2.0), 4.0, c.hover);
+                // inside the corners of the menu (`ITEM_RADIUS`, 2 in)
+                p.fill(row.inset(2.0), crate::ITEM_RADIUS - 2.0, c.hover);
             }
             let ink = if item.enabled { c.text } else { c.text3 };
             p.glyph(

@@ -305,9 +305,9 @@ impl Spotlight {
                     Row::Tiles(..) => {}
                     Row::Item(item) => {
                         if chosen_row == Some(i) {
-                            p.fill(r, 4.0, chosen(c));
+                            p.fill(r, CONTROL_RADIUS, chosen(c));
                         }
-                        self.fade.hover().fill(p, i, r, 4.0, c.hover);
+                        self.fade.hover().fill(p, i, r, CONTROL_RADIUS, c.hover);
                         let icon = Rect::new(r.x + 10.0, r.y + (r.h - ICON) / 2.0, ICON, ICON);
                         match item.what.sign() {
                             Some(sign) => p.glyph(sign, icon, 20.0, c.text),

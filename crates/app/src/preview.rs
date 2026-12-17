@@ -111,7 +111,7 @@ pub fn paint(
         let close = cards.close(i);
         let over = hot == Some((i, true));
         if over {
-            p.fill(close, 4.0, Color(0xFFC4_2B1C));
+            p.fill(close, CONTROL_RADIUS, Color(0xFFC4_2B1C));
         }
         let color = if over { Color::WHITE } else { c.text };
         p.glyph('\u{E8BB}', close, 10.0, color);

@@ -379,7 +379,7 @@ impl Page {
     pub fn paint(&self, p: &Painter, c: &Palette, hot: Hover<Spot>) {
         let f = self.frame(p.gfx);
         let lit = |spot: Spot, r: Rect| {
-            hot.fill(p, spot, r, 4.0, c.hover);
+            hot.fill(p, spot, r, CONTROL_RADIUS, c.hover);
         };
         let back = Rect::new(PAD, PAD, 32.0, 32.0);
         lit(Spot::Back, back);
@@ -426,7 +426,7 @@ impl Page {
                 Line::Network(n) => {
                     let network = &self.networks[n];
                     let on = connected == Some(network.ssid.as_str());
-                    hot.fill(p, Spot::Row(n), r, 4.0, c.hover);
+                    hot.fill(p, Spot::Row(n), r, CONTROL_RADIUS, c.hover);
                     let circle = Rect::new(r.x + 8.0, r.y + (r.h - 32.0) / 2.0, 32.0, 32.0);
                     let (fill, ink) = if on {
                         (c.accent, on_accent(c))
@@ -462,8 +462,8 @@ impl Page {
         }
         if let Some(r) = d.field {
             let r = up(r);
-            p.fill(r, 4.0, c.control);
-            p.outline(r, 4.0, c.control_stroke);
+            p.fill(r, CONTROL_RADIUS, c.control);
+            p.outline(r, CONTROL_RADIUS, c.control_stroke);
             p.fill(
                 Rect::new(r.x + 1.0, r.y + r.h - 2.0, r.w - 2.0, 2.0),
                 1.0,
@@ -500,14 +500,14 @@ impl Page {
             } else {
                 (c.accent, on_accent(c))
             };
-            p.fill(r, 4.0, fill);
+            p.fill(r, CONTROL_RADIUS, fill);
             if disconnect {
-                p.outline(r, 4.0, c.control_stroke);
+                p.outline(r, CONTROL_RADIUS, c.control_stroke);
             }
             if self.busy {
-                p.fill(r, 4.0, c.hover);
+                p.fill(r, CONTROL_RADIUS, c.hover);
             } else {
-                hot.fill(p, spot, r, 4.0, c.hover);
+                hot.fill(p, spot, r, CONTROL_RADIUS, c.hover);
             }
             p.text(text, r, BUTTON, ink);
         }

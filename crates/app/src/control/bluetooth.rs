@@ -462,7 +462,7 @@ impl Page {
     pub fn paint(&self, p: &Painter, c: &Palette, hot: Hover<Spot>) {
         let f = self.frame(p.gfx);
         let lit = |spot: Spot, r: Rect| {
-            hot.fill(p, spot, r, 4.0, c.hover);
+            hot.fill(p, spot, r, CONTROL_RADIUS, c.hover);
         };
         let back = Rect::new(PAD, PAD, 32.0, 32.0);
         lit(Spot::Back, back);
@@ -528,7 +528,7 @@ impl Page {
 
     fn paint_nearby(&self, p: &Painter, f: &Frame, c: &Palette, hot: Hover<Spot>) {
         let lit = |spot: Spot, r: Rect| {
-            hot.fill(p, spot, r, 4.0, c.hover);
+            hot.fill(p, spot, r, CONTROL_RADIUS, c.hover);
         };
         let list = self.nearby.as_deref().unwrap_or_default();
         for (part, r) in &f.near {
@@ -568,11 +568,11 @@ impl Page {
                     let text = Rect::new(r.x + 52.0, r.y, r.w - 60.0, 18.0);
                     p.text(question, text, NOTE, c.text);
                     let (yes, no) = answers(r);
-                    p.fill(yes, 4.0, c.accent);
+                    p.fill(yes, CONTROL_RADIUS, c.accent);
                     lit(Spot::Yes, yes);
                     p.text(t("Pair"), yes, BUTTON, on_accent(c));
-                    p.fill(no, 4.0, c.control);
-                    p.outline(no, 4.0, c.control_stroke);
+                    p.fill(no, CONTROL_RADIUS, c.control);
+                    p.outline(no, CONTROL_RADIUS, c.control_stroke);
                     lit(Spot::No, no);
                     p.text(t("Cancel"), no, BUTTON, c.text);
                 }

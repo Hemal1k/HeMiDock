@@ -1123,7 +1123,7 @@ impl Calendar {
                         p,
                         Spot::Event(n),
                         Rect::new(row.x - 6.0, row.y, row.w + 6.0, row.h),
-                        4.0,
+                        CONTROL_RADIUS,
                         c.hover,
                     );
                     p.fill(
@@ -1342,8 +1342,8 @@ impl Calendar {
     /// The whole card of the notifications in one picture (`picture`).
     #[cfg(test)]
     fn paint_notes(&self, p: &Painter, n: &Notes, c: &Palette) {
-        p.fill(n.card, 10.0, card_fill(c));
-        p.outline(n.card, 10.0, card_stroke(c));
+        p.fill(n.card, CARD_RADIUS, card_fill(c));
+        p.outline(n.card, CARD_RADIUS, card_stroke(c));
         self.paint_notes_head(p, n, c);
         let notes = self.notes.borrow();
         if notes.is_empty() {
@@ -1366,7 +1366,7 @@ impl Calendar {
     /// The head of the card of the notifications: its title, "Clear all" and the bell of Do not disturb.
     fn paint_notes_head(&self, p: &Painter, n: &Notes, c: &Palette) {
         let hot = self.fade.hover();
-        let lit = |spot: Spot, r: Rect| hot.fill(p, spot, r, 4.0, c.hover);
+        let lit = |spot: Spot, r: Rect| hot.fill(p, spot, r, CONTROL_RADIUS, c.hover);
         let head = Rect::new(n.card.x + 12.0, n.quiet.y, 200.0, n.quiet.h);
         let count = self.notes.borrow().len();
         let more = n.total > n.list.h + 1.0;
@@ -1415,8 +1415,8 @@ impl Calendar {
     fn paint_note(&self, p: &Painter, note: &Note, r: Rect, c: &Palette) {
         let hot = self.fade.hover();
         let px = (22.0 * self.window.scale()).round() as u32;
-        p.fill(r, 8.0, band(c));
-        hot.fill(p, Spot::Open(note.id), r, 8.0, c.hover);
+        p.fill(r, ITEM_RADIUS, band(c));
+        hot.fill(p, Spot::Open(note.id), r, ITEM_RADIUS, c.hover);
         let x = r.x + 10.0;
         let head = Rect::new(x, r.y + 6.0, r.w - 14.0, 24.0);
         let logo = Rect::new(head.x, head.y + 1.0, 22.0, 22.0);
@@ -1428,7 +1428,7 @@ impl Calendar {
             None => head.x,
         };
         let close = Rect::new(head.x + head.w - 24.0, head.y, 24.0, 24.0);
-        hot.fill(p, Spot::Dismiss(note.id), close, 4.0, c.hover);
+        hot.fill(p, Spot::Dismiss(note.id), close, CONTROL_RADIUS, c.hover);
         p.glyph('\u{E711}', close, 10.0, c.text);
         let time = notifications::time_text(note.time);
         let time_w = p.gfx.measure(&time, NOTE_TIME);
@@ -1566,7 +1566,7 @@ impl Calendar {
         let parts = Parts {
             width: f.width,
             scale,
-            card: Plate::new(ui, 10.0, scale)?,
+            card: Plate::new(ui, CARD_RADIUS, scale)?,
             head: Layer::new(ui, f.width, NOTES_HEAD + 14.0, scale)?,
             list: Group::new(ui, scale)?,
             empty: Layer::new(ui, f.notes.card.w, NOTES_EMPTY, scale)?,
@@ -1826,8 +1826,8 @@ impl Calendar {
         let v = self.view.get();
         let hot = self.fade.hover();
         let lit = |spot: Spot, r: Rect, radius: f32| hot.fill(p, spot, r, radius, c.hover);
-        p.fill(f.card, 10.0, card_fill(c));
-        p.outline(f.card, 10.0, card_stroke(c));
+        p.fill(f.card, CARD_RADIUS, card_fill(c));
+        p.outline(f.card, CARD_RADIUS, card_stroke(c));
         // today in the colour of the accent, with the sign of a calendar (the user, 2026-12-14)
         let text = today_text(v.today);
         let sign = 24.0;
@@ -1937,7 +1937,7 @@ impl Calendar {
                 b.grid.w,
                 CELL - 4.0,
             );
-            p.fill(r, 8.0, band(c));
+            p.fill(r, ITEM_RADIUS, band(c));
         }
         for i in 0..42usize {
             let (row, col) = (i / 7, i % 7);
@@ -1952,13 +1952,13 @@ impl Calendar {
             let d = Date::from_days(day);
             let today = day == v.today;
             if today {
-                p.fill(circle, 7.0, c.accent);
+                p.fill(circle, ITEM_RADIUS, c.accent);
             } else if v.selected == Some(day) {
-                p.outline(circle.inset(0.75), 7.0, c.text2);
+                p.outline(circle.inset(0.75), ITEM_RADIUS - 0.75, c.text2);
             }
             self.fade
                 .hover()
-                .fill(p, Spot::Day(day), circle, 7.0, c.hover);
+                .fill(p, Spot::Day(day), circle, ITEM_RADIUS, c.hover);
             let (style, ink) = match (today, d.month == v.month.month) {
                 (true, _) => (TODAY, on_accent(c)),
                 (false, true) => (DAY_TEXT, c.text),
@@ -2134,12 +2134,12 @@ fn paint_pick(
     c: &Palette,
 ) {
     if now {
-        p.fill(r, 8.0, c.accent);
+        p.fill(r, ITEM_RADIUS, c.accent);
     } else if shown {
-        p.outline(r.inset(0.75), 8.0, c.text2);
+        p.outline(r.inset(0.75), ITEM_RADIUS, c.text2);
     }
     if let Some(hover) = hot {
-        p.fill(r, 8.0, hover);
+        p.fill(r, ITEM_RADIUS, hover);
     }
     let (style, ink) = if now {
         (PICK_NOW, on_accent(c))

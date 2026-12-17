@@ -25,7 +25,7 @@ impl Item {
     pub fn paint(&self, p: &Painter, r: Rect, size: f32, hot: f32, c: &Palette) {
         if hot > 0.0 {
             let a = (c.hover.argb()[0] as f32 * hot).round() as u8;
-            p.fill(r, 4.0, c.hover.with_alpha(a));
+            p.fill(r, CONTROL_RADIUS, c.hover.with_alpha(a));
         }
         if let Some(picture) = &self.picture {
             let (x, y) = (r.x + (r.w - size) / 2.0, r.y + (r.h - size) / 2.0);

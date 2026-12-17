@@ -404,7 +404,7 @@ impl Look {
     fn attention(&self, p: &Painter, places: &Places) {
         for (r, e) in places.apps.iter().zip(&self.entries) {
             if e.flashing() {
-                p.fill(r.inset(2.0), 6.0, Color(0xB2F7_8C1E));
+                p.fill(r.inset(2.0), CONTROL_RADIUS, Color(0xB2F7_8C1E));
             }
         }
     }
@@ -524,7 +524,7 @@ impl Look {
                 badge - 8.0 - BADGE_AFTER,
                 18.0,
             );
-            p.fill(b, 5.0, c.accent.with_alpha(61));
+            p.fill(b, CONTROL_RADIUS, c.accent.with_alpha(61));
             p.text(&badge_text(n), b, BADGE, c.accent);
         }
         let time = self.time.borrow();
@@ -589,7 +589,7 @@ impl Look {
         c: &Palette,
     ) {
         if let Some(r) = hot.and_then(|h| place_of(places, h)) {
-            p.fill(r, 6.0, c.hover);
+            p.fill(r, CONTROL_RADIUS, c.hover);
         }
         if let Some(r) = places.start {
             p.at(r.x, r.y, |p| self.start(p, c));
@@ -2007,7 +2007,9 @@ impl Dock {
         let (ui, r) = (self.window.ui(), Rect::new(0.0, 0.0, r.w, r.h));
         let (colors, look) = (ui.palette(), self.look());
         layer.draw(ui, |p| {
-            self.fade.hover().fill(p, Part::Lang, r, 4.0, colors.hover);
+            self.fade
+                .hover()
+                .fill(p, Part::Lang, r, CONTROL_RADIUS, colors.hover);
             if let Some(lang) = &*self.language.borrow() {
                 lang.paint(p, &look.settings, r, &colors);
             }
@@ -2053,7 +2055,7 @@ impl Dock {
         layer.draw(ui, |p| {
             self.fade
                 .hover()
-                .fill(p, Part::Status, r, 4.0, colors.hover);
+                .fill(p, Part::Status, r, CONTROL_RADIUS, colors.hover);
             self.signs.borrow().paint(p, ui.gfx(), r, &colors);
         })
     }
@@ -2120,9 +2122,9 @@ impl Dock {
             }
             if let Some(r) = l.places.arrow {
                 if on_arrow {
-                    p.fill(r, 4.0, colors.hover);
+                    p.fill(r, CONTROL_RADIUS, colors.hover);
                 } else {
-                    hot.fill(p, Part::Arrow, r, 4.0, colors.hover);
+                    hot.fill(p, Part::Arrow, r, CONTROL_RADIUS, colors.hover);
                 }
                 crate::tray::paint_arrow(p, r, edge, colors.text);
             }
@@ -2349,7 +2351,7 @@ impl Dock {
             Ok(l)
         };
         let highlight = add(slot)?;
-        highlight.draw(ui, |p| p.fill(slot, 6.0, ui.palette().hover))?;
+        highlight.draw(ui, |p| p.fill(slot, CONTROL_RADIUS, ui.palette().hover))?;
         // the highlight of an icon comes and goes gradually, as in WinUI
         motion::soften_opacity(&highlight.visual()?, ui::fade::LENGTH * ui.speed())?;
         let whole = Rect::new(0.0, 0.0, pw, ph);
@@ -2835,7 +2837,9 @@ impl Dock {
         let colors = ui.palette();
         l.draw(ui, |p| {
             let r = Rect::new(0.0, 0.0, r.w, r.h);
-            self.fade.hover().fill(p, Part::Clock, r, 6.0, colors.hover);
+            self.fade
+                .hover()
+                .fill(p, Part::Clock, r, CONTROL_RADIUS, colors.hover);
             self.look().clock(p, r, &colors);
         })
     }

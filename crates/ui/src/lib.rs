@@ -4,10 +4,11 @@ mod acrylic;
 pub mod anchor;
 /// The corners of the whole app, after the window of the calendar (the user, 2026-12-17: the same everywhere): a
 /// card (a group on a flyout, a tile of the control center, a card of the settings), an item in one or a window of its
-/// own (a notification, a day, a flyout), and a small control (a button, a field, a highlight in a list).
+/// own (a notification, a day, a flyout), and a control (a button, a field, a list to choose from, a highlight under the
+/// mouse; the user, 2026-12-17: as round as the rest, not the 4 of Windows).
 pub const CARD_RADIUS: f32 = 10.0;
 pub const ITEM_RADIUS: f32 = 8.0;
-pub const CONTROL_RADIUS: f32 = 4.0;
+pub const CONTROL_RADIUS: f32 = 8.0;
 
 /// The fill of a card (CardBackgroundFillColorDefault), the same on every part of the app.
 pub fn card_fill(c: &Palette) -> Color {

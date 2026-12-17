@@ -1386,7 +1386,7 @@ fn paint(
     for &(hit, r) in hits {
         let own = matches!(hit, Hit::Tray(_) | Hit::Monitor | Hit::Desk(_) | Hit::Media);
         if !own {
-            hot.fill(p, hit, r, 4.0, c.hover);
+            hot.fill(p, hit, r, CONTROL_RADIUS, c.hover);
         }
     }
     let gfx = p.gfx;
@@ -1415,8 +1415,8 @@ fn paint(
                     continue;
                 };
                 let capsule = Rect::new(r.x + 4.0, r.y + 1.0, r.w - 8.0, r.h - 2.0);
-                p.fill(capsule, 6.0, c.control);
-                hot.fill(p, Hit::Media, capsule, 6.0, c.hover);
+                p.fill(capsule, CONTROL_RADIUS, c.control);
+                hot.fill(p, Hit::Media, capsule, CONTROL_RADIUS, c.hover);
                 let mut x = capsule.x + 10.0;
                 p.glyph(
                     '\u{EC4F}',
@@ -1452,8 +1452,8 @@ fn paint(
             "monitor" => {
                 // on a slightly lighter surface, so its text does not run into the icons
                 let capsule = Rect::new(r.x + 4.0, r.y + 1.0, r.w - 8.0, r.h - 2.0);
-                p.fill(capsule, 6.0, c.control);
-                hot.fill(p, Hit::Monitor, capsule, 6.0, c.hover);
+                p.fill(capsule, CONTROL_RADIUS, c.control);
+                hot.fill(p, Hit::Monitor, capsule, CONTROL_RADIUS, c.hover);
                 p.text(&v.monitor, capsule, MONITOR, c.text2);
             }
             "lang" => {
@@ -1511,7 +1511,7 @@ fn paint_clock(v: &View, p: &Painter, r: Rect, c: &Palette) {
             v.badge_width - 16.0,
             16.0,
         );
-        p.fill(badge, 4.5, c.accent.with_alpha(61));
+        p.fill(badge, CONTROL_RADIUS, c.accent.with_alpha(61));
         p.text(&badge_text(n), badge, BADGE, c.accent);
     }
 }

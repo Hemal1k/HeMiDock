@@ -19,7 +19,7 @@ use super::pages::{self, Facts, List, Page, Row};
 use crate::control::{on_accent, paint_slider, slider_bar, wifi::paint_switch};
 use shell::keys;
 use std::sync::atomic::Ordering;
-use ui::{CARD_RADIUS, CONTROL_RADIUS, card_fill, card_stroke};
+use ui::{CARD_RADIUS, CONTROL_RADIUS, ITEM_RADIUS, card_fill, card_stroke};
 
 pub const TITLE: &str = "HeMiDock settings";
 
@@ -816,9 +816,9 @@ impl SettingsWindow {
             let r = nav_row(n);
             let chosen = n == main && !searching;
             if chosen {
-                p.fill(r, 4.0, c.hover);
+                p.fill(r, CONTROL_RADIUS, c.hover);
             } else {
-                hot.fill(p, Spot::Nav(n), r, 4.0, c.hover);
+                hot.fill(p, Spot::Nav(n), r, CONTROL_RADIUS, c.hover);
             }
             if chosen {
                 let pill = Rect::new(r.x, r.y + (r.h - 16.0) / 2.0, 3.0, 16.0);
@@ -896,7 +896,7 @@ impl SettingsWindow {
             }
             for (n, (r, (page, item))) in view.found.iter().enumerate() {
                 card(*r);
-                hot.fill(p, Spot::Found(n), *r, 8.0, c.hover);
+                hot.fill(p, Spot::Found(n), *r, CARD_RADIUS, c.hover);
                 let it = &pages[*page].items[*item];
                 let title = Rect::new(r.x + 18.0, r.y + 9.0, r.w - 36.0, 20.0);
                 p.text(t(it.title), title, BODY, c.text);
@@ -910,7 +910,7 @@ impl SettingsWindow {
         };
         if let Some(r) = view.more {
             card(r);
-            hot.fill(p, Spot::More, r, 8.0, c.hover);
+            hot.fill(p, Spot::More, r, CARD_RADIUS, c.hover);
             p.text(
                 t("More options"),
                 Rect::new(r.x + 18.0, r.y, r.w - 60.0, r.h),
@@ -978,7 +978,7 @@ impl SettingsWindow {
                 _ => t(item.title),
             };
             if matches!(item.row, Row::Nav(_)) {
-                hot.fill(p, Spot::Row(placed.item), r, 8.0, c.hover);
+                hot.fill(p, Spot::Row(placed.item), r, CARD_RADIUS, c.hover);
             }
             p.text(name, title, BODY, c.text);
             let lit = hot.is(Spot::Row(placed.item));
@@ -1140,12 +1140,12 @@ impl SettingsWindow {
                 let parts = accent_parts(r);
                 for (k, hex) in pages::ACCENTS.iter().enumerate() {
                     let b = parts[k];
-                    p.fill(b, 6.0, hex_color(hex));
+                    p.fill(b, ITEM_RADIUS, hex_color(hex));
                     if *hex == now {
-                        p.outline(b.inset(1.0), 5.0, c.text);
+                        p.outline(b.inset(1.0), ITEM_RADIUS - 1.0, c.text);
                         p.glyph('\u{E73E}', b, 12.0, Color(0xFFFF_FFFF));
                     } else if hot.is(Spot::Swatch(i, k)) {
-                        p.outline(b, 6.0, c.text2);
+                        p.outline(b, ITEM_RADIUS, c.text2);
                     }
                 }
                 let choose = parts[10];

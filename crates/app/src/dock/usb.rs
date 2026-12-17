@@ -5,6 +5,7 @@ use super::{Dock, Part};
 use logic::text::{is_czech, t, t1};
 use shell::programs;
 use system::drives::{self, Device};
+use ui::CONTROL_RADIUS;
 use ui::{MenuItem, Rect};
 use windows::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_TOPMOST, MessageBoxW};
 use windows::core::{HSTRING, Result};
@@ -36,7 +37,9 @@ impl Dock {
         let (ui, r) = (self.window.ui(), Rect::new(0.0, 0.0, r.w, r.h));
         let colors = ui.palette();
         layer.draw(ui, |p| {
-            self.fade.hover().fill(p, Part::Usb, r, 4.0, colors.hover);
+            self.fade
+                .hover()
+                .fill(p, Part::Usb, r, CONTROL_RADIUS, colors.hover);
             p.glyph(GLYPH, r, 15.0, colors.text);
         })
     }

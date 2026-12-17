@@ -320,7 +320,7 @@ impl SecondDock {
             let hover = self.fade.hover();
             for (h, _) in hover.parts() {
                 if let Some(r) = place_of(places, h) {
-                    hover.fill(p, h, r, 6.0, c.hover);
+                    hover.fill(p, h, r, CONTROL_RADIUS, c.hover);
                 }
             }
             if let Some(r) = places.start {
