@@ -254,8 +254,6 @@ impl ZoneEditor {
         let field = Self::name_field();
         p.fill(field, CONTROL_RADIUS, c.control);
         p.outline(field, CONTROL_RADIUS, c.control_stroke);
-        let line = Rect::new(field.x + 1.0, field.y + field.h - 2.0, field.w - 2.0, 2.0);
-        p.fill(line, 1.0, c.accent);
         let text = Rect::new(field.x + 11.0, field.y, field.w - 22.0, field.h);
         p.clip(text, |p| self.field.borrow().paint(p, text, "", c));
         let hint = t(

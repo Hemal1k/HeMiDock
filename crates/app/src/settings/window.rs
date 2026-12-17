@@ -785,15 +785,6 @@ impl SettingsWindow {
         let search = search_box();
         p.fill(search, CONTROL_RADIUS, c.control);
         p.outline(search, CONTROL_RADIUS, c.control_stroke);
-        if self.focus.get() == Focus::Search {
-            let line = Rect::new(
-                search.x + 1.0,
-                search.y + search.h - 2.0,
-                search.w - 2.0,
-                2.0,
-            );
-            p.fill(line, 1.0, c.accent);
-        }
         let inner = Rect::new(search.x + 11.0, search.y, search.w - 44.0, search.h);
         if matches!(self.focus.get(), Focus::Row(_)) {
             p.text(t("Search"), inner, BODY, c.text2);
@@ -1048,8 +1039,6 @@ impl SettingsWindow {
                 p.outline(r, CONTROL_RADIUS, c.control_stroke);
                 let inner = Rect::new(r.x + 11.0, r.y, r.w - 22.0, r.h);
                 if self.focus.get() == Focus::Row(i) {
-                    let line = Rect::new(r.x + 1.0, r.y + r.h - 2.0, r.w - 2.0, 2.0);
-                    p.fill(line, 1.0, c.accent);
                     p.clip(inner, |p| self.field.borrow().paint(p, inner, "", c));
                 } else {
                     p.clip(inner, |p| p.text(&pages::text(s, key), inner, BODY, c.text));

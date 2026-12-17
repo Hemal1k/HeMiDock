@@ -464,11 +464,6 @@ impl Page {
             let r = up(r);
             p.fill(r, CONTROL_RADIUS, c.control);
             p.outline(r, CONTROL_RADIUS, c.control_stroke);
-            p.fill(
-                Rect::new(r.x + 1.0, r.y + r.h - 2.0, r.w - 2.0, 2.0),
-                1.0,
-                c.accent,
-            );
             let text = Rect::new(r.x + 10.0, r.y, r.w - 20.0, r.h);
             self.field.paint(p, text, "", c);
             let caret = text.x + self.field.caret_x(p.gfx).min(text.w);

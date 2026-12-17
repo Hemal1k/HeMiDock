@@ -225,8 +225,6 @@ impl ColorPicker {
         p.outline(PREVIEW, ITEM_RADIUS, c.control_stroke);
         p.fill(FIELD, CONTROL_RADIUS, c.control);
         p.outline(FIELD, CONTROL_RADIUS, c.control_stroke);
-        let line = Rect::new(FIELD.x + 1.0, FIELD.y + FIELD.h - 2.0, FIELD.w - 2.0, 2.0);
-        p.fill(line, 1.0, c.accent);
         let inner = Rect::new(FIELD.x + 11.0, FIELD.y, FIELD.w - 22.0, FIELD.h);
         p.clip(inner, |p| self.field.borrow().paint(p, inner, "", c));
         let [ok, cancel] = buttons(w, h);

@@ -1758,11 +1758,6 @@ impl Start {
         let field = f.field;
         p.fill(field, CONTROL_RADIUS, c.control);
         p.outline(field, CONTROL_RADIUS, c.control_stroke);
-        p.fill(
-            Rect::new(field.x + 1.0, field.y + field.h - 2.0, field.w - 2.0, 2.0),
-            1.0,
-            c.accent,
-        );
         p.glyph(
             '\u{E721}',
             Rect::new(field.x + 8.0, field.y, 18.0, field.h),

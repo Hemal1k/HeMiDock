@@ -158,8 +158,6 @@ impl Prompt {
         let field = Rect::new(24.0, 84.0, w - 48.0, 32.0);
         p.fill(field, CONTROL_RADIUS, c.control);
         p.outline(field, CONTROL_RADIUS, c.control_stroke);
-        let line = Rect::new(field.x + 1.0, field.y + field.h - 2.0, field.w - 2.0, 2.0);
-        p.fill(line, 1.0, c.accent);
         let inner = Rect::new(field.x + 11.0, field.y, field.w - 22.0, field.h);
         p.clip(inner, |p| self.field.borrow().paint(p, inner, "", c));
         let [ok, cancel] = buttons(w, h);
