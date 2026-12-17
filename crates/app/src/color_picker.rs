@@ -225,6 +225,10 @@ impl ColorPicker {
         p.outline(PREVIEW, ITEM_RADIUS, c.control_stroke);
         p.fill(FIELD, CONTROL_RADIUS, c.control);
         p.outline(FIELD, CONTROL_RADIUS, c.control_stroke);
+        // as in Windows: only while the field has the keyboard
+        if self.window.active() {
+            ui::field_line(p, FIELD, c);
+        }
         let inner = Rect::new(FIELD.x + 11.0, FIELD.y, FIELD.w - 22.0, FIELD.h);
         p.clip(inner, |p| self.field.borrow().paint(p, inner, "", c));
         let [ok, cancel] = buttons(w, h);
@@ -273,7 +277,7 @@ impl ColorPicker {
 
     fn handle(&self, e: Event) -> Result<()> {
         match e {
-            Event::Timer(FADE_TIMER) => self.redraw()?,
+            Event::Timer(FADE_TIMER) | Event::Active(_) => self.redraw()?,
             Event::Size | Event::Scale | Event::Theme => self.resize()?,
             Event::Close => self.done(false),
             Event::Key(VK_RETURN, _) => {

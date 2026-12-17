@@ -785,6 +785,9 @@ impl SettingsWindow {
         let search = search_box();
         p.fill(search, CONTROL_RADIUS, c.control);
         p.outline(search, CONTROL_RADIUS, c.control_stroke);
+        if self.focus.get() == Focus::Search && self.window.active() {
+            ui::field_line(p, search, c);
+        }
         let inner = Rect::new(search.x + 11.0, search.y, search.w - 44.0, search.h);
         if matches!(self.focus.get(), Focus::Row(_)) {
             p.text(t("Search"), inner, BODY, c.text2);
@@ -1039,6 +1042,7 @@ impl SettingsWindow {
                 p.outline(r, CONTROL_RADIUS, c.control_stroke);
                 let inner = Rect::new(r.x + 11.0, r.y, r.w - 22.0, r.h);
                 if self.focus.get() == Focus::Row(i) {
+                    ui::field_line(p, r, c);
                     p.clip(inner, |p| self.field.borrow().paint(p, inner, "", c));
                 } else {
                     p.clip(inner, |p| p.text(&pages::text(s, key), inner, BODY, c.text));
@@ -2109,9 +2113,11 @@ impl SettingsWindow {
             Event::Active(false) => {
                 if matches!(self.focus.get(), Focus::Row(_)) {
                     self.leave_field();
-                    self.redraw()?;
                 }
+                self.redraw()?;
             }
+            // the line under the search comes back with the keyboard
+            Event::Active(true) => self.redraw()?,
             Event::Move(x, _) if self.dragged.get().is_some() => {
                 if let Some((i, _)) = self.dragged.get()
                     && let Some(v) = self.slider_value(i, x)

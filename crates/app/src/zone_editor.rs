@@ -254,6 +254,10 @@ impl ZoneEditor {
         let field = Self::name_field();
         p.fill(field, CONTROL_RADIUS, c.control);
         p.outline(field, CONTROL_RADIUS, c.control_stroke);
+        // as in Windows: only while the field has the keyboard
+        if self.window.active() {
+            ui::field_line(p, field, c);
+        }
         let text = Rect::new(field.x + 11.0, field.y, field.w - 22.0, field.h);
         p.clip(text, |p| self.field.borrow().paint(p, text, "", c));
         let hint = t(
@@ -482,7 +486,7 @@ impl ZoneEditor {
 
     fn handle(&self, e: Event) -> Result<()> {
         match e {
-            Event::Timer(FADE_TIMER) => self.redraw()?,
+            Event::Timer(FADE_TIMER) | Event::Active(_) => self.redraw()?,
             Event::Size | Event::Scale | Event::Theme => self.resize()?,
             Event::Close => self.done(false),
             Event::Key(VK_RETURN, _) => self.done(true),

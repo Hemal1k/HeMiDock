@@ -226,7 +226,12 @@ impl Spotlight {
     }
 
     fn text_rect() -> Rect {
-        Rect::new(46.0, 0.0, WIDTH - 62.0, FIELD)
+        Rect::new(52.0, 0.0, WIDTH - 76.0, FIELD)
+    }
+
+    /// The field around the text, as the search of Start (the user, 2026-12-17: the same look, with the line).
+    fn field_rect() -> Rect {
+        Rect::new(12.0, 10.0, WIDTH - 24.0, FIELD - 20.0)
     }
 
     /// The results on a card under the field (the user, 2026-12-17: the look of the calendar everywhere).
@@ -267,7 +272,14 @@ impl Spotlight {
     }
 
     fn paint(&self, p: &Painter, px: u32, c: &Palette) {
-        p.glyph('\u{E721}', Rect::new(18.0, 0.0, 18.0, FIELD), 18.0, c.text2);
+        let field = Self::field_rect();
+        p.fill(field, CONTROL_RADIUS, c.control);
+        p.outline(field, CONTROL_RADIUS, c.control_stroke);
+        // as in Windows: only while the field has the keyboard
+        if self.window.active() {
+            field_line(p, field, c);
+        }
+        p.glyph('\u{E721}', Rect::new(24.0, 0.0, 18.0, FIELD), 16.0, c.text2);
         self.field
             .borrow()
             .paint(p, Self::text_rect(), t("Search"), c);
@@ -514,6 +526,7 @@ impl Handler for Spotlight {
             }
             Event::Key(k, m) => self.key(k, m),
             Event::Active(false) if self.window.focus_lost_early() => Ok(()),
+            Event::Active(true) => self.redraw(),
             Event::Active(false) | Event::Close => {
                 self.window.hide();
                 Ok(())

@@ -27,6 +27,15 @@ pub fn card_stroke(c: &Palette) -> Color {
         Color(0x1900_0000)
     }
 }
+
+/// The line of the accent along the bottom of a text field (the user, 2026-12-17: back, in the color of the theme and
+/// part of the field): the bottom two points of the field's own round shape, as in Windows, so it runs nearly the whole
+/// width and thins out along the round corners.
+pub fn field_line(p: &Painter, r: Rect, c: &Palette) {
+    p.clip(Rect::new(r.x, r.y + r.h - 2.0, r.w, 2.0), |p| {
+        p.fill(r, CONTROL_RADIUS, c.accent);
+    });
+}
 mod drop;
 pub mod fade;
 mod gfx;

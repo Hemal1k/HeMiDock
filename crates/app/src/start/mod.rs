@@ -482,8 +482,9 @@ fn wide_frame(
     }
 }
 
-/// Two columns in cards, as the calendar (the user, 2026-12-17): the user, each group of places, the apps and "All
-/// apps" each on a card; the search and the power buttons under them.
+/// Two columns, each one card, as the calendar (the user, 2026-12-17): the side card holds the user and the groups of
+/// places (lines between them), the power buttons under it; the main card holds the apps and "All apps", the search
+/// above it.
 fn columns_frame(s: &Settings, height: f32, searching: bool, tile: TileSize) -> Frame {
     const M: f32 = 12.0;
     const G: f32 = 10.0;
@@ -510,17 +511,20 @@ fn columns_frame(s: &Settings, height: f32, searching: bool, tile: TileSize) -> 
         )
     };
     let mut cards = vec![];
-    let field = Rect::new(main.x, main.y + main.h - FIELD, main.w, FIELD);
-    let mut apps_bottom = field.y - G;
-    let switch = (!searching).then(|| {
-        let card = Rect::new(main.x, apps_bottom - SWITCH - 12.0, main.w, SWITCH + 12.0);
-        cards.push(card);
-        apps_bottom = card.y - G;
-        card.inset(6.0)
-    });
-    let apps = Rect::new(main.x, main.y, main.w, apps_bottom - main.y);
+    let mut lines = vec![];
+    let field = Rect::new(main.x, main.y, main.w, FIELD);
+    let apps = Rect::new(main.x, field.y + FIELD + G, main.w, main.h - FIELD - G);
     cards.push(apps);
-    let list = apps.inset(6.0);
+    let inner = apps.inset(6.0);
+    let switch =
+        (!searching).then(|| Rect::new(inner.x, inner.y + inner.h - SWITCH, inner.w, SWITCH));
+    let list = match switch {
+        Some(sw) => {
+            lines.push(Rect::new(apps.x + 12.0, sw.y - 6.0, apps.w - 24.0, 1.0));
+            Rect::new(inner.x, inner.y, inner.w, sw.y - 12.0 - inner.y)
+        }
+        None => inner,
+    };
 
     let mut power = vec![];
     let items: Vec<&str> = if s.start_show_power {
@@ -554,27 +558,37 @@ fn columns_frame(s: &Settings, height: f32, searching: bool, tile: TileSize) -> 
             ));
         }
     }
-    let mut y = side.y;
+    // the side card: down to the power buttons (or the bottom), as tall as the main card beside it
+    let side_bottom = if power.is_empty() {
+        side.y + side.h
+    } else {
+        power_y - G
+    };
+    let mut y = side.y + 6.0;
+    let mut parts = 0;
     let user = s.start_show_user.then(|| {
-        let card = Rect::new(side.x, y, side.w, 56.0 + 12.0);
-        cards.push(card);
-        y += card.h + G;
-        card.inset(6.0)
+        let r = Rect::new(side.x + 6.0, y, side.w - 12.0, 56.0);
+        y += r.h;
+        parts += 1;
+        r
     });
     let mut places = vec![];
     for (g, group) in shown_places(s).iter().enumerate() {
-        let card = Rect::new(side.x, y, side.w, group.len() as f32 * PLACE + 12.0);
-        cards.push(card);
-        for i in 0..group.len() {
-            let r = Rect::new(
-                card.x + 6.0,
-                card.y + 6.0 + i as f32 * PLACE,
-                card.w - 12.0,
-                PLACE,
-            );
-            places.push(((g, i), r));
+        if group.is_empty() {
+            continue;
         }
-        y += card.h + G;
+        if parts > 0 {
+            lines.push(Rect::new(side.x + 12.0, y + 6.0, side.w - 24.0, 1.0));
+            y += 13.0;
+        }
+        parts += 1;
+        for i in 0..group.len() {
+            places.push(((g, i), Rect::new(side.x + 6.0, y, side.w - 12.0, PLACE)));
+            y += PLACE;
+        }
+    }
+    if parts > 0 {
+        cards.push(Rect::new(side.x, side.y, side.w, side_bottom - side.y));
     }
     Frame {
         look: Look::TwoColumns,
@@ -587,7 +601,7 @@ fn columns_frame(s: &Settings, height: f32, searching: bool, tile: TileSize) -> 
         field,
         user,
         places,
-        lines: vec![],
+        lines,
         card: None,
         power,
         cards,
@@ -1758,6 +1772,10 @@ impl Start {
         let field = f.field;
         p.fill(field, CONTROL_RADIUS, c.control);
         p.outline(field, CONTROL_RADIUS, c.control_stroke);
+        // as in Windows: only while the field has the keyboard
+        if self.window.active() {
+            ui::field_line(p, field, c);
+        }
         p.glyph(
             '\u{E721}',
             Rect::new(field.x + 8.0, field.y, 18.0, field.h),
@@ -2748,6 +2766,8 @@ impl Handler for Start {
             Event::Key(k, m) => self.key(k, m),
             Event::Active(false) if self.window.focus_lost_early() => return,
             Event::Active(false) if !self.menu.shown() => return self.close(),
+            // the line under the search: shown only while Start has the keyboard
+            Event::Active(_) => {}
             Event::Close => return self.close(),
             Event::Down(Button::Left, x, y) if self.press_grip(x, y) => return,
             Event::Move(_, _) if self.sizing.get().is_some() => {
@@ -2902,9 +2922,11 @@ mod tests {
     fn the_frame_fits() {
         let s = Settings::default();
         let f = frame(&s, WIDTH, 580.0, false);
+        // the search on top, the apps under it, "All apps" at the bottom of their card
+        assert!(f.field.y >= 12.0);
+        assert!(f.field.y + f.field.h < f.list.y);
         assert!(f.list.y + f.list.h < f.switch.unwrap().y);
-        assert!(f.switch.unwrap().y + f.switch.unwrap().h < f.field.y);
-        assert!(f.field.y + f.field.h <= 580.0 - 12.0);
+        assert!(f.switch.unwrap().y + f.switch.unwrap().h <= 580.0 - 12.0);
         let last_place = f.places.last().unwrap().1;
         let power = f.power.iter().map(|(_, r)| r.y).fold(f32::MAX, f32::min);
         assert!(
