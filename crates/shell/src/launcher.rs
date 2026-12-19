@@ -54,7 +54,6 @@ pub fn parse(text: &str) -> Vec<String> {
         .filter_map(|line| {
             let (id, version) = line.trim().split_once(' ')?;
             let name = match id {
-                "HeMiDark" => "HeMi Dark",
                 "HeMiLauncher" => "HeMi Launcher",
                 id => id,
             };
@@ -85,10 +84,10 @@ pub fn open() {
 mod tests {
     #[test]
     fn lines_of_the_launcher() {
-        let found = super::parse("HeMiPix 1.1.0\nHeMiDark  2.0\nbad\n\nHeMiLauncher 1.9.1\n");
+        let found = super::parse("HeMiPix 1.1.0\nHeMiPad  2.0\nbad\n\nHeMiLauncher 1.9.1\n");
         assert_eq!(
             found,
-            ["HeMiPix 1.1.0", "HeMi Dark 2.0", "HeMi Launcher 1.9.1"]
+            ["HeMiPix 1.1.0", "HeMiPad 2.0", "HeMi Launcher 1.9.1"]
         );
     }
 }
